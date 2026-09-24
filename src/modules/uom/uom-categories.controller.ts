@@ -6,6 +6,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 
@@ -14,11 +15,15 @@ import { PermissionGuard } from '../../auth/guards/permission.guard';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 
 import { CreateUomCategoryDto } from './dto/create-uom-category.dto';
+import { ListUomCategoriesQueryDto } from './dto/list-uom-categories-query.dto';
 import { UpdateUomCategoryDto } from './dto/update-uom-category.dto';
 
 import { UomCategoriesService } from './uom-categories.service';
 
-import type { UomCategory } from './uom-categories.types';
+import type {
+  UomCategory,
+  UomCategoryListResult,
+} from './uom-categories.types';
 
 @Controller('units-of-measure/categories')
 @UseGuards(JwtAuthGuard, PermissionGuard)
@@ -29,8 +34,10 @@ export class UomCategoriesController {
   @RequirePermission('uom.category.view', {
     scope: 'tenant',
   })
-  getCategories(): Promise<UomCategory[]> {
-    return this.uomCategoriesService.getCategories();
+  getCategories(
+    @Query() query: ListUomCategoriesQueryDto,
+  ): Promise<UomCategoryListResult> {
+    return this.uomCategoriesService.getCategories(query);
   }
 
   @Post()

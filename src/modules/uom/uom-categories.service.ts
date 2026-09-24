@@ -9,11 +9,16 @@ import {
 import { randomUUID } from 'node:crypto';
 
 import type { CreateUomCategoryDto } from './dto/create-uom-category.dto';
+import type { ListUomCategoriesQueryDto } from './dto/list-uom-categories-query.dto';
 import type { UpdateUomCategoryDto } from './dto/update-uom-category.dto';
 
 import { UomCategoriesRepository } from './uom-categories.repository';
 
-import type { UomCategory, UomDimension } from './uom-categories.types';
+import type {
+  UomCategory,
+  UomCategoryListResult,
+  UomDimension,
+} from './uom-categories.types';
 
 const ALLOWED_DIMENSIONS: readonly UomDimension[] = [
   'weight',
@@ -31,8 +36,32 @@ export class UomCategoriesService {
     private readonly uomCategoriesRepository: UomCategoriesRepository,
   ) {}
 
-  getCategories(): Promise<UomCategory[]> {
-    return this.uomCategoriesRepository.findAll();
+  async getCategories(
+    query: ListUomCategoriesQueryDto,
+  ): Promise<UomCategoryListResult> {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+
+    const offset = (page - 1) * limit;
+
+    const [items, total] = await Promise.all([
+      this.uomCategoriesRepository.findAll({
+        dimension: query.dimension,
+        limit,
+        offset,
+      }),
+
+      this.uomCategoriesRepository.count({
+        dimension: query.dimension,
+      }),
+    ]);
+
+    return {
+      items,
+      total,
+      page,
+      limit,
+    };
   }
 
   async getCategoryById(id: string): Promise<UomCategory> {

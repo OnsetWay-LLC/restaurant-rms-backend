@@ -5,6 +5,7 @@ import { DatabaseService } from '../../database/database.service';
 import type {
   CreateUomCategoryRecord,
   UomCategory,
+  UomCategoryListFilters,
   UpdateUomCategoryRecord,
 } from './uom-categories.types';
 
@@ -12,12 +13,41 @@ import type {
 export class UomCategoriesRepository {
   constructor(private readonly databaseService: DatabaseService) {}
 
-  findAll(): Promise<UomCategory[]> {
+  findAll(filters: UomCategoryListFilters): Promise<UomCategory[]> {
     const knex = this.databaseService.getConnection();
 
-    return knex<UomCategory>('uom_categories')
+    const query = knex<UomCategory>('uom_categories')
       .withSchema('app')
-      .orderBy('name', 'asc');
+      .select('*');
+
+    if (filters.dimension !== undefined) {
+      query.where({
+        dimension: filters.dimension,
+      });
+    }
+
+    return query
+      .orderBy('name', 'asc')
+      .limit(filters.limit)
+      .offset(filters.offset);
+  }
+
+  async count(
+    filters: Pick<UomCategoryListFilters, 'dimension'>,
+  ): Promise<number> {
+    const knex = this.databaseService.getConnection();
+
+    const query = knex<UomCategory>('uom_categories').withSchema('app');
+
+    if (filters.dimension !== undefined) {
+      query.where({
+        dimension: filters.dimension,
+      });
+    }
+
+    const result = await query.count<{ count: string }[]>('* as count').first();
+
+    return Number(result?.count ?? 0);
   }
 
   findById(id: string): Promise<UomCategory | undefined> {

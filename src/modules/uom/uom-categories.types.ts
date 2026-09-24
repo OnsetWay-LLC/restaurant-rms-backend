@@ -8,6 +8,8 @@ export interface UomCategory {
   name: string;
   dimension: UomDimension;
 
+  canonical_base_unit_id: string | null;
+
   is_system_defined: boolean;
   is_active: boolean;
 
@@ -30,4 +32,17 @@ export interface UpdateUomCategoryRecord {
   name?: string;
   is_active?: boolean;
   updated_at: Date;
+}
+
+export interface UomCategoryListFilters {
+  dimension?: UomDimension;
+  limit: number;
+  offset: number;
+}
+
+export interface UomCategoryListResult {
+  items: UomCategory[];
+  total: number;
+  page: number;
+  limit: number;
 }
