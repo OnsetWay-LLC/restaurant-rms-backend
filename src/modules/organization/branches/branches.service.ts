@@ -1,0 +1,356 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  ServiceUnavailableException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+
+import { randomUUID } from 'node:crypto';
+
+import { DatabaseService } from '../../../database/database.service';
+
+import { InstanceLimitsRepository } from '../entitlements/instance-limits.repository';
+
+import { RestaurantService } from '../restaurant/restaurant.service';
+
+import { BranchesRepository } from './branches.repository';
+
+import type { CreateBranchDto } from './dto/create-branch.dto';
+
+import type { UpdateBranchDto } from './dto/update-branch.dto';
+
+import type {
+  AccessibleBranch,
+  Branch,
+  UpdateBranchRecord,
+} from './branches.types';
+
+@Injectable()
+export class BranchesService {
+  constructor(
+    private readonly databaseService: DatabaseService,
+
+    private readonly restaurantService: RestaurantService,
+
+    private readonly instanceLimitsRepository: InstanceLimitsRepository,
+
+    private readonly branchesRepository: BranchesRepository,
+  ) {}
+
+  async createBranch(createBranchDto: CreateBranchDto): Promise<Branch> {
+    const restaurant = await this.restaurantService.getProfile();
+
+    /*
+     * Normalize user-entered values before:
+     *
+     * - duplicate checks
+     * - persistence
+     *
+     * This prevents values such as:
+     *
+     * amman
+     * AMMAN
+     * Amman
+     *
+     * from behaving differently where they should
+     * represent the same code.
+     */
+    const code = createBranchDto.code.trim().toUpperCase();
+
+    const name = createBranchDto.name.trim();
+
+    const currencyCode = createBranchDto.currency_code.trim().toUpperCase();
+
+    const countryCode = createBranchDto.country_code.trim().toUpperCase();
+
+    const timezoneCode = createBranchDto.timezone_code.trim();
+
+    const knex = this.databaseService.getConnection();
+
+    return knex.transaction(async (trx) => {
+      /*
+       * Lock the limits row until the transaction ends.
+       *
+       * This helps prevent concurrent branch creation
+       * requests from both passing the branch-limit check.
+       */
+      const limits =
+        await this.instanceLimitsRepository.findByRestaurantProfileIdForUpdate(
+          restaurant.id,
+          trx,
+        );
+
+      if (!limits) {
+        throw new ServiceUnavailableException({
+          code: 'INSTANCE_LIMITS_NOT_CONFIGURED',
+
+          message: 'Instance limits are not configured.',
+        });
+      }
+
+      const currentBranchCount =
+        await this.branchesRepository.countByRestaurant(restaurant.id, trx);
+
+      /*
+       * Current rule:
+       *
+       * active + inactive branches are both counted.
+       *
+       * We keep this behavior until product requirements
+       * explicitly define otherwise.
+       */
+      if (currentBranchCount >= limits.branches_limit) {
+        throw new ForbiddenException({
+          code: 'ENTITLEMENT_EXCEEDED',
+
+          message: 'Branch limit has been reached.',
+
+          limit: limits.branches_limit,
+        });
+      }
+
+      const existingBranch = await this.branchesRepository.findByCode(
+        restaurant.id,
+        code,
+        trx,
+      );
+
+      if (existingBranch) {
+        throw new ConflictException({
+          code: 'BRANCH_CODE_ALREADY_EXISTS',
+
+          message: 'Branch code already exists.',
+        });
+      }
+
+      let parentBranch: Branch | undefined;
+
+      if (createBranchDto.parent_branch_id) {
+        parentBranch = await this.branchesRepository.findById(
+          createBranchDto.parent_branch_id,
+          trx,
+        );
+
+        if (!parentBranch) {
+          throw new UnprocessableEntityException({
+            code: 'INVALID_PARENT_BRANCH',
+
+            message: 'Parent branch does not exist.',
+          });
+        }
+
+        if (parentBranch.restaurant_profile_id !== restaurant.id) {
+          throw new UnprocessableEntityException({
+            code: 'INVALID_PARENT_BRANCH',
+
+            message: 'Parent branch does not belong to this restaurant.',
+          });
+        }
+      }
+
+      if (
+        createBranchDto.is_head_office === true &&
+        createBranchDto.parent_branch_id
+      ) {
+        throw new UnprocessableEntityException({
+          code: 'INVALID_HEAD_OFFICE_PARENT',
+
+          message: 'Head office cannot have a parent branch.',
+        });
+      }
+
+      if (createBranchDto.is_head_office === true) {
+        const existingHeadOffice = await this.branchesRepository.findHeadOffice(
+          restaurant.id,
+          trx,
+        );
+
+        if (existingHeadOffice) {
+          throw new ConflictException({
+            code: 'HEAD_OFFICE_ALREADY_EXISTS',
+
+            message: 'A head office already exists for this restaurant.',
+          });
+        }
+      }
+
+      const branchId = randomUUID();
+
+      const branchPathLabel = `b_${branchId.replace(/-/g, '')}`;
+
+      const levelNo = parentBranch ? parentBranch.level_no + 1 : 0;
+
+      const hierarchyPath = parentBranch
+        ? `${parentBranch.hierarchy_path}.${branchPathLabel}`
+        : branchPathLabel;
+
+      return this.branchesRepository.create(
+        {
+          id: branchId,
+
+          restaurant_profile_id: restaurant.id,
+
+          parent_branch_id: createBranchDto.parent_branch_id ?? null,
+
+          hierarchy_path: hierarchyPath,
+
+          level_no: levelNo,
+
+          code,
+
+          name,
+
+          contract_type: createBranchDto.contract_type,
+
+          is_head_office: createBranchDto.is_head_office ?? false,
+
+          currency_code: currencyCode,
+
+          timezone_code: timezoneCode,
+
+          country_code: countryCode,
+
+          status: 'active',
+        },
+        trx,
+      );
+    });
+  }
+
+  async getAllBranches(): Promise<Branch[]> {
+    const restaurant = await this.restaurantService.getProfile();
+
+    return this.branchesRepository.findAll(restaurant.id);
+  }
+
+  /*
+   * Used by the runtime Branch Selector.
+   *
+   * branchIds MUST come from the authorization context,
+   * never from frontend input.
+   */
+  async getAccessibleBranches(
+    branchIds: string[],
+  ): Promise<AccessibleBranch[]> {
+    return this.branchesRepository.findAccessibleByIds(branchIds);
+  }
+
+  async getBranchById(id: string): Promise<Branch> {
+    const restaurant = await this.restaurantService.getProfile();
+
+    const branch = await this.branchesRepository.findById(id);
+
+    if (!branch || branch.restaurant_profile_id !== restaurant.id) {
+      throw new NotFoundException({
+        code: 'BRANCH_NOT_FOUND',
+
+        message: 'Branch was not found.',
+      });
+    }
+
+    return branch;
+  }
+
+  async updateBranch(
+    id: string,
+    updateBranchDto: UpdateBranchDto,
+  ): Promise<Branch> {
+    const restaurant = await this.restaurantService.getProfile();
+
+    const existingBranch = await this.branchesRepository.findById(id);
+
+    if (
+      !existingBranch ||
+      existingBranch.restaurant_profile_id !== restaurant.id
+    ) {
+      throw new NotFoundException({
+        code: 'BRANCH_NOT_FOUND',
+
+        message: 'Branch was not found.',
+      });
+    }
+
+    /*
+     * Normalize only fields actually provided.
+     */
+    const updateData: Omit<UpdateBranchRecord, 'updated_at'> = {};
+
+    if (updateBranchDto.code !== undefined) {
+      updateData.code = updateBranchDto.code.trim().toUpperCase();
+    }
+
+    if (updateBranchDto.name !== undefined) {
+      updateData.name = updateBranchDto.name.trim();
+    }
+
+    if (updateBranchDto.contract_type !== undefined) {
+      updateData.contract_type = updateBranchDto.contract_type;
+    }
+
+    if (updateBranchDto.currency_code !== undefined) {
+      updateData.currency_code = updateBranchDto.currency_code
+        .trim()
+        .toUpperCase();
+    }
+
+    if (updateBranchDto.timezone_code !== undefined) {
+      updateData.timezone_code = updateBranchDto.timezone_code.trim();
+    }
+
+    if (updateBranchDto.country_code !== undefined) {
+      updateData.country_code = updateBranchDto.country_code
+        .trim()
+        .toUpperCase();
+    }
+
+    if (updateBranchDto.status !== undefined) {
+      updateData.status = updateBranchDto.status;
+    }
+
+    if (Object.keys(updateData).length === 0) {
+      throw new BadRequestException({
+        code: 'BRANCH_UPDATE_EMPTY',
+
+        message: 'At least one branch field must be provided.',
+      });
+    }
+
+    /*
+     * Duplicate-code validation runs against
+     * the normalized value.
+     */
+    if (updateData.code && updateData.code !== existingBranch.code) {
+      const branchWithSameCode = await this.branchesRepository.findByCode(
+        restaurant.id,
+        updateData.code,
+      );
+
+      if (branchWithSameCode) {
+        throw new ConflictException({
+          code: 'BRANCH_CODE_ALREADY_EXISTS',
+
+          message: 'Branch code already exists.',
+        });
+      }
+    }
+
+    const updatedBranch = await this.branchesRepository.update(id, {
+      ...updateData,
+
+      updated_at: new Date(),
+    });
+
+    if (!updatedBranch) {
+      throw new NotFoundException({
+        code: 'BRANCH_NOT_FOUND',
+
+        message: 'Branch was not found.',
+      });
+    }
+
+    return updatedBranch;
+  }
+}

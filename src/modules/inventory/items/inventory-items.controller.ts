@@ -1,0 +1,50 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
+
+import { RequirePermission } from '../../../auth/decorators/require-permission.decorator';
+import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
+
+import { CreateInventoryItemDto } from './dto/create-inventory-item.dto';
+
+import { InventoryItemsService } from './inventory-items.service';
+
+import type { InventoryItem } from './inventory-items.types';
+
+@Controller('inventory/items')
+@UseGuards(JwtAuthGuard)
+export class InventoryItemsController {
+  constructor(private readonly inventoryItemsService: InventoryItemsService) {}
+
+  @Get()
+  @RequirePermission('inv.item.configure', {
+    scope: 'tenant',
+  })
+  getItems(): Promise<InventoryItem[]> {
+    return this.inventoryItemsService.getItems();
+  }
+
+  @Get(':id')
+  @RequirePermission('inv.item.configure', {
+    scope: 'tenant',
+  })
+  getItemById(
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ): Promise<InventoryItem> {
+    return this.inventoryItemsService.getItemById(id);
+  }
+
+  @Post()
+  @RequirePermission('inv.item.configure', {
+    scope: 'tenant',
+  })
+  createItem(@Body() dto: CreateInventoryItemDto): Promise<InventoryItem> {
+    return this.inventoryItemsService.createItem(dto);
+  }
+}

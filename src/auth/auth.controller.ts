@@ -1,0 +1,106 @@
+import {
+  Body,
+  Controller,
+  HttpCode,
+  HttpStatus,
+  Ip,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
+
+import type { AuthenticatedUserContext } from './authenticated-user.types';
+
+import { AuthService } from './auth.service';
+
+import { CurrentUser } from './decorators/current-user.decorator';
+
+import { ForgotPasswordDto } from './dto/forgot-password.dto';
+
+import { LoginDto } from './dto/login.dto';
+
+import { RefreshTokenDto } from './dto/refresh-token.dto';
+
+import { ResetPasswordDto } from './dto/reset-password.dto';
+
+import { ValidateResetTokenDto } from './dto/validate-reset-token.dto';
+
+import { JwtAuthGuard } from './guards/jwt-auth.guard';
+
+import { PasswordResetService } from './services/password-reset.service';
+
+@Controller('auth')
+export class AuthController {
+  constructor(
+    private readonly authService: AuthService,
+
+    private readonly passwordResetService: PasswordResetService,
+  ) {}
+
+  @Post('login')
+  @HttpCode(HttpStatus.OK)
+  login(
+    @Body()
+    loginDto: LoginDto,
+
+    @Ip()
+    clientIp: string,
+  ) {
+    return this.authService.login(loginDto, clientIp);
+  }
+
+  @Post('refresh')
+  @HttpCode(HttpStatus.OK)
+  refresh(
+    @Body()
+    refreshTokenDto: RefreshTokenDto,
+  ) {
+    return this.authService.refresh(refreshTokenDto);
+  }
+
+  @Post('forgot-password')
+  @HttpCode(HttpStatus.OK)
+  forgotPassword(
+    @Body()
+    dto: ForgotPasswordDto,
+  ) {
+    return this.passwordResetService.forgotPassword(dto.email);
+  }
+
+  @Post('reset-password/validate')
+  @HttpCode(HttpStatus.OK)
+  validateResetToken(
+    @Body()
+    dto: ValidateResetTokenDto,
+  ) {
+    return this.passwordResetService.validateToken(dto.token);
+  }
+
+  @Post('reset-password')
+  @HttpCode(HttpStatus.OK)
+  resetPassword(
+    @Body()
+    dto: ResetPasswordDto,
+  ) {
+    return this.passwordResetService.resetPassword(dto.token, dto.new_password);
+  }
+
+  @Post('logout')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  logout(
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+  ) {
+    return this.authService.logout(currentUser.claims.sid);
+  }
+
+  @Post('logout-all')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  logoutAll(
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+  ) {
+    return this.authService.logoutAll(currentUser.claims.sub);
+  }
+}

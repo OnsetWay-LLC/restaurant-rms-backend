@@ -1,0 +1,409 @@
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  ServiceUnavailableException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+
+import { randomUUID } from 'node:crypto';
+
+import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
+
+import { DatabaseService } from '../../../database/database.service';
+
+import { BranchesService } from '../../organization/branches/branches.service';
+
+import { InstanceLimitsRepository } from '../../organization/entitlements/instance-limits.repository';
+
+import { RestaurantService } from '../../organization/restaurant/restaurant.service';
+
+import { CreateWarehouseDto } from './dto/create-warehouse.dto';
+import { UpdateWarehouseDto } from './dto/update-warehouse.dto';
+
+import { WarehousesRepository } from './warehouses.repository';
+
+import type { Warehouse } from './warehouses.types';
+
+@Injectable()
+export class WarehousesService {
+  constructor(
+    private readonly databaseService: DatabaseService,
+
+    private readonly restaurantService: RestaurantService,
+
+    private readonly branchesService: BranchesService,
+
+    private readonly instanceLimitsRepository: InstanceLimitsRepository,
+
+    private readonly warehousesRepository: WarehousesRepository,
+  ) {}
+
+  async createWarehouse(
+    createWarehouseDto: CreateWarehouseDto,
+    currentUser: AuthenticatedUserContext,
+  ): Promise<Warehouse> {
+    const restaurant = await this.restaurantService.getProfile();
+
+    /*
+     * Parent warehouse cannot belong to branch.
+     */
+    if (
+      createWarehouseDto.warehouse_type === 'parent' &&
+      createWarehouseDto.branch_id
+    ) {
+      throw new UnprocessableEntityException({
+        code: 'INVALID_WAREHOUSE_BRANCH_ASSIGNMENT',
+
+        message: 'Parent warehouse cannot be assigned to a branch',
+      });
+    }
+
+    /*
+     * Child warehouse must belong to branch.
+     */
+    if (
+      createWarehouseDto.warehouse_type === 'child' &&
+      !createWarehouseDto.branch_id
+    ) {
+      throw new UnprocessableEntityException({
+        code: 'INVALID_WAREHOUSE_BRANCH_ASSIGNMENT',
+
+        message: 'Child warehouse must be assigned to a branch',
+      });
+    }
+
+    /*
+     * Authorization target:
+     *
+     * parent -> null -> tenant only
+     * child  -> branch_id -> tenant OR matching branch
+     */
+    this.assertPermission(
+      currentUser,
+      'inv.warehouse.create',
+      createWarehouseDto.branch_id ?? null,
+    );
+
+    /*
+     * Verify child branch exists.
+     */
+    if (createWarehouseDto.branch_id) {
+      await this.branchesService.getBranchById(createWarehouseDto.branch_id);
+    }
+
+    const knex = this.databaseService.getConnection();
+
+    return knex.transaction(async (trx) => {
+      const limits =
+        await this.instanceLimitsRepository.findByRestaurantProfileIdForUpdate(
+          restaurant.id,
+          trx,
+        );
+
+      if (!limits) {
+        throw new ServiceUnavailableException({
+          code: 'INSTANCE_LIMITS_NOT_CONFIGURED',
+
+          message: 'Instance limits are not configured',
+        });
+      }
+
+      const currentWarehouseCount =
+        await this.warehousesRepository.countByRestaurant(restaurant.id, trx);
+
+      if (currentWarehouseCount >= limits.warehouses_limit) {
+        throw new ForbiddenException({
+          code: 'ENTITLEMENT_EXCEEDED',
+
+          message: 'Warehouse limit has been reached',
+
+          limit: limits.warehouses_limit,
+        });
+      }
+
+      const existingWarehouse = await this.warehousesRepository.findByCode(
+        restaurant.id,
+        createWarehouseDto.code,
+        trx,
+      );
+
+      if (existingWarehouse) {
+        throw new ConflictException({
+          code: 'WAREHOUSE_CODE_ALREADY_EXISTS',
+
+          message: 'Warehouse code already exists',
+        });
+      }
+
+      return this.warehousesRepository.create(
+        {
+          id: randomUUID(),
+
+          restaurant_profile_id: restaurant.id,
+
+          branch_id: createWarehouseDto.branch_id ?? null,
+
+          code: createWarehouseDto.code,
+
+          name: createWarehouseDto.name,
+
+          warehouse_type: createWarehouseDto.warehouse_type,
+
+          costing_method:
+            createWarehouseDto.costing_method ?? 'weighted_average',
+
+          status: 'active',
+
+          is_active: true,
+
+          frozen_at: null,
+
+          frozen_reason: null,
+
+          frozen_by: null,
+        },
+        trx,
+      );
+    });
+  }
+
+  async getAllWarehouses(): Promise<Warehouse[]> {
+    const restaurant = await this.restaurantService.getProfile();
+
+    return this.warehousesRepository.findAll(restaurant.id);
+  }
+
+  async getWarehouseById(
+    id: string,
+    currentUser: AuthenticatedUserContext,
+  ): Promise<Warehouse> {
+    const warehouse = await this.findWarehouseOrThrow(id);
+
+    this.assertPermission(
+      currentUser,
+      'inv.warehouse.view',
+      warehouse.branch_id,
+    );
+
+    return warehouse;
+  }
+  async getWarehouseByIdInternal(id: string): Promise<Warehouse> {
+    return this.findWarehouseOrThrow(id);
+  }
+  async updateWarehouse(
+    id: string,
+    updateWarehouseDto: UpdateWarehouseDto,
+    currentUser: AuthenticatedUserContext,
+  ): Promise<Warehouse> {
+    const warehouse = await this.findWarehouseOrThrow(id);
+
+    this.assertPermission(
+      currentUser,
+      'inv.warehouse.update',
+      warehouse.branch_id,
+    );
+
+    if (updateWarehouseDto.code && updateWarehouseDto.code !== warehouse.code) {
+      const duplicate = await this.warehousesRepository.findByCode(
+        warehouse.restaurant_profile_id,
+        updateWarehouseDto.code,
+      );
+
+      if (duplicate) {
+        throw new ConflictException({
+          code: 'WAREHOUSE_CODE_ALREADY_EXISTS',
+
+          message: 'Warehouse code already exists',
+        });
+      }
+    }
+
+    const updatedWarehouse = await this.warehousesRepository.update(id, {
+      ...updateWarehouseDto,
+
+      updated_at: new Date(),
+    });
+
+    if (!updatedWarehouse) {
+      throw new NotFoundException({
+        code: 'WAREHOUSE_NOT_FOUND',
+
+        message: 'Warehouse not found',
+      });
+    }
+
+    return updatedWarehouse;
+  }
+
+  async freezeWarehouse(
+    id: string,
+    reason: string,
+    currentUser: AuthenticatedUserContext,
+  ): Promise<Warehouse> {
+    const warehouse = await this.findWarehouseOrThrow(id);
+
+    this.assertPermission(
+      currentUser,
+      'inv.warehouse.freeze',
+      warehouse.branch_id,
+    );
+
+    if (warehouse.status === 'frozen') {
+      throw new ConflictException({
+        code: 'WAREHOUSE_ALREADY_FROZEN',
+
+        message: 'Warehouse is already frozen',
+      });
+    }
+
+    const updatedWarehouse = await this.warehousesRepository.freeze(
+      id,
+      reason,
+      currentUser.claims.sub,
+    );
+
+    if (!updatedWarehouse) {
+      throw new Error('Warehouse could not be frozen');
+    }
+
+    return updatedWarehouse;
+  }
+
+  async unfreezeWarehouse(
+    id: string,
+    currentUser: AuthenticatedUserContext,
+  ): Promise<Warehouse> {
+    const warehouse = await this.findWarehouseOrThrow(id);
+
+    this.assertPermission(
+      currentUser,
+      'inv.warehouse.freeze',
+      warehouse.branch_id,
+    );
+
+    if (warehouse.status !== 'frozen') {
+      throw new ConflictException({
+        code: 'WAREHOUSE_NOT_FROZEN',
+
+        message: 'Warehouse is not frozen',
+      });
+    }
+
+    const updatedWarehouse = await this.warehousesRepository.unfreeze(id);
+
+    if (!updatedWarehouse) {
+      throw new Error('Warehouse could not be unfrozen');
+    }
+
+    return updatedWarehouse;
+  }
+
+  /*
+   * Internal resource lookup.
+   *
+   * Important:
+   * this function ONLY loads and validates ownership.
+   * It does not authorize.
+   */
+  private async findWarehouseOrThrow(id: string): Promise<Warehouse> {
+    const restaurant = await this.restaurantService.getProfile();
+
+    const warehouse = await this.warehousesRepository.findById(id);
+
+    if (!warehouse || warehouse.restaurant_profile_id !== restaurant.id) {
+      throw new NotFoundException({
+        code: 'WAREHOUSE_NOT_FOUND',
+
+        message: 'Warehouse not found',
+      });
+    }
+
+    return warehouse;
+  }
+
+  /*
+   * Resource-level authorization.
+   *
+   * branchId === null
+   *   -> parent warehouse
+   *   -> tenant authority required
+   *
+   * branchId !== null
+   *   -> child warehouse
+   *   -> tenant OR matching branch authority
+   */
+  private assertPermission(
+    currentUser: AuthenticatedUserContext,
+    permissionCode: string,
+    branchId: string | null,
+  ): void {
+    const applicableAssignments = currentUser.authorization.assignments.filter(
+      (assignment) => {
+        /*
+         * Tenant assignment applies everywhere.
+         */
+        if (assignment.scope_type === 'tenant') {
+          return true;
+        }
+
+        /*
+         * Parent warehouse has no branch.
+         *
+         * Therefore branch-scoped role cannot manage it.
+         */
+        if (branchId === null) {
+          return false;
+        }
+
+        /*
+         * Child warehouse.
+         *
+         * Only matching branch assignment applies.
+         */
+        if (assignment.scope_type === 'branch') {
+          return assignment.branch_id === branchId;
+        }
+
+        /*
+         * Station is narrower than warehouse/branch scope,
+         * so station assignment does not authorize warehouse operations.
+         */
+        return false;
+      },
+    );
+
+    const grants = applicableAssignments
+      .flatMap((assignment) => assignment.permissions)
+      .filter((permission) => permission.code === permissionCode);
+
+    /*
+     * DENY always wins.
+     */
+    const hasDeny = grants.some((grant) => grant.effect === 'deny');
+
+    if (hasDeny) {
+      throw this.permissionDenied(permissionCode);
+    }
+
+    /*
+     * At least one ALLOW is required.
+     */
+    const hasAllow = grants.some((grant) => grant.effect === 'allow');
+
+    if (!hasAllow) {
+      throw this.permissionDenied(permissionCode);
+    }
+  }
+
+  private permissionDenied(permissionCode: string): ForbiddenException {
+    return new ForbiddenException({
+      statusCode: 403,
+
+      code: 'PERMISSION_DENIED',
+
+      message: `Permission '${permissionCode}' is required.`,
+    });
+  }
+}

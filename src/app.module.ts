@@ -1,0 +1,32 @@
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { AppController } from './app.controller';
+import { AppService } from './app.service';
+import { DatabaseModule } from './database/database.module';
+import { AuthModule } from './auth/auth.module';
+import { SecurityIntegrationModule } from './integrations/security/security-integration.module';
+import { OrganizationModule } from './modules/organization/organization.module';
+import { WarehousesModule } from './modules/inventory/warehouses/warehouses.module';
+import { WarehouseSupplyLinksModule } from './modules/inventory/warehouse-supply-links/warehouse-supply-links.module';
+import { SecurityAccessModule } from './modules/security-access/security-access.module';
+import { UomModule } from './modules/uom/uom.module';
+import { InventoryItemsModule } from './modules/inventory/items/inventory-items.module';
+@Module({
+  imports: [
+    ConfigModule.forRoot({
+      isGlobal: true,
+    }),
+    DatabaseModule,
+    AuthModule,
+    SecurityIntegrationModule,
+    OrganizationModule,
+    WarehousesModule,
+    WarehouseSupplyLinksModule,
+    SecurityAccessModule,
+    UomModule,
+    InventoryItemsModule,
+  ],
+  controllers: [AppController],
+  providers: [AppService],
+})
+export class AppModule {}
