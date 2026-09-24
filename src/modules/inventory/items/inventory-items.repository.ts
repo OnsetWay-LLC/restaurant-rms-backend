@@ -58,14 +58,41 @@ export class InventoryItemsRepository {
     return row !== undefined;
   }
 
+  /*
+   * FR-UOM-003:
+   * Creating an inventory item must also create its
+   * base UOM link (role = base, factor_to_base = 1).
+   *
+   * Both rows are written in one transaction so an item
+   * can never exist without its base unit link.
+   */
   async create(data: CreateInventoryItemRecord): Promise<InventoryItem> {
     const knex = this.databaseService.getConnection();
 
-    const [item] = await knex<InventoryItemTable>('inv_items')
-      .withSchema('app')
-      .insert(data)
-      .returning('*');
+    return knex.transaction(async (trx) => {
+      const [item] = await trx<InventoryItemTable>('inv_items')
+        .withSchema('app')
+        .insert(data)
+        .returning('*');
 
-    return item;
+      if (!item) {
+        throw new Error('Failed to create inventory item.');
+      }
+
+      await trx('uom_item_units')
+        .withSchema('app')
+        .insert({
+          item_id: item.id,
+          unit_id: item.base_uom_id,
+          roles: ['base'],
+          parent_item_unit_id: null,
+          level_order: 0,
+          factor_to_parent: 1,
+          factor_to_base: 1,
+          is_active: true,
+        });
+
+      return item;
+    });
   }
 }
