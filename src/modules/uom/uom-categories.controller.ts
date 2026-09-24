@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 
 import { RequirePermission } from '../../auth/decorators/require-permission.decorator';
+import { PermissionGuard } from '../../auth/guards/permission.guard';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 
 import { CreateUomCategoryDto } from './dto/create-uom-category.dto';
@@ -20,7 +21,7 @@ import { UomCategoriesService } from './uom-categories.service';
 import type { UomCategory } from './uom-categories.types';
 
 @Controller('units-of-measure/categories')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PermissionGuard)
 export class UomCategoriesController {
   constructor(private readonly uomCategoriesService: UomCategoriesService) {}
 

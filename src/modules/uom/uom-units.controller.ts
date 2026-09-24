@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 
 import { RequirePermission } from '../../auth/decorators/require-permission.decorator';
+import { PermissionGuard } from '../../auth/guards/permission.guard';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 
 import { CreateUomUnitDto } from './dto/create-uom-unit.dto';
@@ -22,7 +23,7 @@ import { UomUnitsService } from './uom-units.service';
 import type { UomUnit, UomUnitListResult } from './uom-units.types';
 
 @Controller('units-of-measure/units')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PermissionGuard)
 export class UomUnitsController {
   constructor(private readonly uomUnitsService: UomUnitsService) {}
 

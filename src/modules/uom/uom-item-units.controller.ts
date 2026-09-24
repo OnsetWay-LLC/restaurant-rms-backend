@@ -17,6 +17,7 @@ import { IsInt, IsOptional, Max, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 
 import { RequirePermission } from '../../auth/decorators/require-permission.decorator';
+import { PermissionGuard } from '../../auth/guards/permission.guard';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 
 import { CreateItemUnitLinkDto } from './dto/create-item-unit-link.dto';
@@ -51,7 +52,7 @@ class ListItemUnitsQueryDto {
 }
 
 @Controller('units-of-measure/items')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PermissionGuard)
 export class UomItemUnitsController {
   constructor(private readonly uomItemUnitsService: UomItemUnitsService) {}
 

@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 
 import { RequirePermission } from '../../../auth/decorators/require-permission.decorator';
+import { PermissionGuard } from '../../../auth/guards/permission.guard';
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
 
 import { CreateInventoryItemDto } from './dto/create-inventory-item.dto';
@@ -18,7 +19,7 @@ import { InventoryItemsService } from './inventory-items.service';
 import type { InventoryItem } from './inventory-items.types';
 
 @Controller('inventory/items')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PermissionGuard)
 export class InventoryItemsController {
   constructor(private readonly inventoryItemsService: InventoryItemsService) {}
 

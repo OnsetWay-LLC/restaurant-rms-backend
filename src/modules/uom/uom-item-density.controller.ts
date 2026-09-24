@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 
 import { RequirePermission } from '../../auth/decorators/require-permission.decorator';
+import { PermissionGuard } from '../../auth/guards/permission.guard';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 
 import { SetItemDensityDto } from './dto/set-item-density.dto';
@@ -21,7 +22,7 @@ import type {
 } from './uom-item-density.types';
 
 @Controller('units-of-measure/items')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PermissionGuard)
 export class UomItemDensityController {
   constructor(private readonly uomItemDensityService: UomItemDensityService) {}
 
