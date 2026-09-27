@@ -2,10 +2,12 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Put,
   Query,
@@ -22,10 +24,12 @@ import { PermissionGuard } from '../../auth/guards/permission.guard';
 
 import { AssignUserRoleDto } from './dto/assign-user-role.dto';
 import { CreateRoleDto } from './dto/create-role.dto';
+import { CreateSecurityUserDto } from './dto/create-security-user.dto';
 import { ListSecurityUsersQueryDto } from './dto/list-security-users-query.dto';
 import { ListUserRolesQueryDto } from './dto/list-user-roles-query.dto';
 import { UpdateRoleParentDto } from './dto/update-role-parent.dto';
 import { UpdateRolePermissionsDto } from './dto/update-role-permissions.dto';
+import { UpdateSecurityUserDto } from './dto/update-security-user.dto';
 
 import { SecurityAccessService } from './security-access.service';
 
@@ -126,6 +130,52 @@ export class SecurityAccessController {
     query: ListSecurityUsersQueryDto,
   ) {
     return this.securityAccessService.getUsers(query);
+  }
+
+  /*
+   * FR-SEC-001 — Create user.
+   */
+  @Post('users')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermission('sec.user.create', {
+    scope: 'tenant',
+  })
+  createUser(
+    @Body()
+    dto: CreateSecurityUserDto,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+  ) {
+    return this.securityAccessService.createUser(dto, currentUser.claims.sub);
+  }
+
+  /*
+   * FR-SEC-001 — Update / deactivate user (requires Idempotency-Key).
+   */
+  @Patch('users/:id')
+  @RequirePermission('sec.user.update', {
+    scope: 'tenant',
+  })
+  updateUser(
+    @Param('id', ParseUUIDPipe)
+    userId: string,
+
+    @Body()
+    dto: UpdateSecurityUserDto,
+
+    @Headers('idempotency-key')
+    idempotencyKey: string | undefined,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+  ) {
+    return this.securityAccessService.updateUser(
+      userId,
+      dto,
+      idempotencyKey,
+      currentUser.claims.sub,
+    );
   }
 
   /*

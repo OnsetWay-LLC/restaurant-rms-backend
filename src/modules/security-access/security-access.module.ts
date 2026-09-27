@@ -6,6 +6,8 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 
 import { PermissionGuard } from '../../auth/guards/permission.guard';
 
+import { PasswordService } from '../../auth/services/password.service';
+
 import { DatabaseModule } from '../../database/database.module';
 
 import { RestaurantModule } from '../organization/restaurant/restaurant.module';
@@ -25,6 +27,12 @@ import { SecurityAccessService } from './security-access.service';
     SecurityAccessRepository,
 
     SecurityAccessService,
+
+    /*
+     * Stateless argon2 helper used to hash the initial password
+     * when creating users (FR-SEC-001).
+     */
+    PasswordService,
 
     /*
      * These guards are used directly

@@ -4,6 +4,7 @@ import type { Knex } from 'knex';
 import { DatabaseService } from '../../database/database.service';
 
 import type {
+  CreateSecurityUserRecord,
   RolePermissionRecord,
   SecurityPermissionRecord,
   SecurityRoleRecord,
@@ -11,6 +12,7 @@ import type {
   SecurityUserListItem,
   SecurityUserProfile,
   SecurityUserRoleAssignmentRow,
+  UpdateSecurityUserRecord,
   UserRoleScopeAssignmentRecord,
 } from './security-access.types';
 
@@ -528,6 +530,71 @@ export class SecurityAccessRepository {
       .where('usa.effective_from', '<=', knex.fn.now())
       .where('r.is_active', true)
       .orderBy('r.code', 'asc');
+  }
+
+  transaction<T>(handler: (trx: Knex.Transaction) => Promise<T>): Promise<T> {
+    return this.databaseService.getConnection().transaction(handler);
+  }
+
+  /*
+   * FR-SEC-001 — uniqueness checks (case-insensitive).
+   */
+  async userExistsByField(
+    field: 'username' | 'email' | 'phone',
+    value: string,
+    excludeUserId?: string,
+  ): Promise<boolean> {
+    const knex = this.databaseService.getConnection();
+
+    const query = knex('sec_users')
+      .withSchema(APP_SCHEMA)
+      .select('id')
+      .whereRaw('lower(??) = lower(?)', [field, value]);
+
+    if (excludeUserId) {
+      query.whereNot('id', excludeUserId);
+    }
+
+    const row = (await query.first()) as { id: string } | undefined;
+
+    return row !== undefined;
+  }
+
+  async branchExists(branchId: string): Promise<boolean> {
+    const rows = await this.findBranchesByIds([branchId]);
+
+    return rows.length > 0;
+  }
+
+  async createUser(
+    data: CreateSecurityUserRecord,
+  ): Promise<SecurityUserProfile> {
+    const knex = this.databaseService.getConnection();
+
+    const [user] = await knex('sec_users')
+      .withSchema(APP_SCHEMA)
+      .insert(data)
+      .returning<SecurityUserProfile[]>([...USER_PROFILE_COLUMNS]);
+
+    if (!user) {
+      throw new Error('Failed to create user.');
+    }
+
+    return user;
+  }
+
+  async updateUser(
+    userId: string,
+    data: UpdateSecurityUserRecord,
+    trx: Knex.Transaction,
+  ): Promise<SecurityUserProfile | undefined> {
+    const [user] = await trx('sec_users')
+      .withSchema(APP_SCHEMA)
+      .where('id', userId)
+      .update(data)
+      .returning<SecurityUserProfile[]>([...USER_PROFILE_COLUMNS]);
+
+    return user;
   }
 
   async findUserProfileById(

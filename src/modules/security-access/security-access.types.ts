@@ -191,3 +191,31 @@ export interface SecurityUserRoleAssignment {
   created_by: string | null;
   created_at: Date;
 }
+
+/*
+ * ============================================
+ * USERS (FR-SEC-001 — create / update)
+ * ============================================
+ */
+export interface CreateSecurityUserRecord {
+  username: string;
+  full_name: string;
+  email: string | null;
+  phone: string | null;
+  default_branch_id: string | null;
+  password_hash: string;
+  password_changed_at: Date;
+  must_change_password: boolean;
+  status: SecurityUserStatus;
+  created_by: string;
+}
+
+export interface UpdateSecurityUserRecord {
+  full_name?: string;
+  default_branch_id?: string | null;
+  status?: SecurityUserStatus;
+  deactivated_at?: Date | null;
+  deactivated_reason?: string | null;
+  updated_by: string;
+  updated_at: Date;
+}

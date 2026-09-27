@@ -17,18 +17,23 @@ import type {
   AuthorizationScopeType,
 } from '../../auth/authorization/authorization.types';
 
+import { AuthSessionsRepository } from '../../auth/auth-sessions.repository';
 import { AuthUsersRepository } from '../../auth/auth-users.repository';
+import { PasswordService } from '../../auth/services/password.service';
 
 import type { AssignUserRoleDto } from './dto/assign-user-role.dto';
 import type { CreateRoleDto } from './dto/create-role.dto';
+import type { CreateSecurityUserDto } from './dto/create-security-user.dto';
 import type { ListSecurityUsersQueryDto } from './dto/list-security-users-query.dto';
 import type { ListUserRolesQueryDto } from './dto/list-user-roles-query.dto';
 import type { UpdateRoleParentDto } from './dto/update-role-parent.dto';
 import type { UpdateRolePermissionsDto } from './dto/update-role-permissions.dto';
+import type { UpdateSecurityUserDto } from './dto/update-security-user.dto';
 
 import { SecurityAccessRepository } from './security-access.repository';
 import type {
   SecurityApplicationCode,
+  UpdateSecurityUserRecord,
   SecurityUserListResult,
   SecurityUserProfile,
   SecurityUserRoleAssignment,
@@ -50,6 +55,27 @@ const APPLICATION_ACCESS_PERMISSIONS: Array<{
     permission_code: 'app.kds.access',
   },
 ];
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function hasPostgresCode(error: unknown, code: string): boolean {
+  if (typeof error !== 'object' || error === null || !('code' in error)) {
+    return false;
+  }
+
+  return (error as { code?: unknown }).code === code;
+}
+
+function getConstraint(error: unknown): string {
+  if (typeof error !== 'object' || error === null) {
+    return '';
+  }
+
+  const constraint = (error as { constraint?: unknown }).constraint;
+
+  return typeof constraint === 'string' ? constraint : '';
+}
+
 @Injectable()
 export class SecurityAccessService {
   constructor(
@@ -58,6 +84,10 @@ export class SecurityAccessService {
     private readonly authUsersRepository: AuthUsersRepository,
 
     private readonly authorizationContextService: AuthorizationContextService,
+
+    private readonly authSessionsRepository: AuthSessionsRepository,
+
+    private readonly passwordService: PasswordService,
   ) {}
 
   getPermissions() {
@@ -129,6 +159,217 @@ export class SecurityAccessService {
     }
 
     return user;
+  }
+
+  /*
+   * FR-SEC-001 — create user.
+   * The initial password is set by the creator and the user must
+   * change it on first login (must_change_password = true).
+   */
+  async createUser(
+    dto: CreateSecurityUserDto,
+    actorUserId: string,
+  ): Promise<SecurityUserProfile> {
+    const username = dto.username.trim();
+    const email = dto.email ? dto.email.trim().toLowerCase() : null;
+    const phone = dto.phone ? dto.phone.trim() : null;
+
+    if (await this.repository.userExistsByField('username', username)) {
+      throw this.usernameExists();
+    }
+
+    if (email && (await this.repository.userExistsByField('email', email))) {
+      throw this.emailExists();
+    }
+
+    if (phone && (await this.repository.userExistsByField('phone', phone))) {
+      throw this.phoneExists();
+    }
+
+    if (dto.default_branch_id) {
+      await this.assertBranchExists(dto.default_branch_id);
+    }
+
+    const passwordHash = await this.passwordService.hash(dto.password);
+
+    try {
+      return await this.repository.createUser({
+        username,
+        full_name: dto.full_name.trim(),
+        email,
+        phone,
+        default_branch_id: dto.default_branch_id ?? null,
+        password_hash: passwordHash,
+        password_changed_at: new Date(),
+        must_change_password: true,
+        status: 'active',
+        created_by: actorUserId,
+      });
+    } catch (error) {
+      throw this.mapUserUniqueViolation(error);
+    }
+  }
+
+  /*
+   * FR-SEC-001 — update / deactivate user.
+   * No hard delete: deactivation is status suspended / terminated.
+   * Deactivation revokes every active session of the user.
+   */
+  async updateUser(
+    userId: string,
+    dto: UpdateSecurityUserDto,
+    idempotencyKey: string | undefined,
+    actorUserId: string,
+  ): Promise<SecurityUserProfile> {
+    if (!idempotencyKey || !UUID_PATTERN.test(idempotencyKey)) {
+      throw new BadRequestException([
+        'Idempotency-Key header is required and must be a UUID.',
+      ]);
+    }
+
+    if (
+      dto.status === undefined &&
+      dto.full_name === undefined &&
+      dto.default_branch_id === undefined
+    ) {
+      throw new BadRequestException([
+        'At least one of status, full_name or default_branch_id is required.',
+      ]);
+    }
+
+    const current = await this.repository.findUserProfileById(userId);
+
+    if (!current) {
+      throw new NotFoundException({
+        code: 'USER_NOT_FOUND',
+        message: 'User was not found.',
+      });
+    }
+
+    /*
+     * A user cannot change their own account status
+     * (prevents an administrator from locking themselves out).
+     */
+    if (
+      dto.status !== undefined &&
+      dto.status !== current.status &&
+      userId === actorUserId
+    ) {
+      throw new ForbiddenException({
+        code: 'SEC_SELF_STATUS_CHANGE_DENIED',
+        message: 'You cannot change the status of your own account.',
+      });
+    }
+
+    if (dto.default_branch_id) {
+      await this.assertBranchExists(dto.default_branch_id);
+    }
+
+    const now = new Date();
+
+    const record: UpdateSecurityUserRecord = {
+      updated_by: actorUserId,
+      updated_at: now,
+    };
+
+    if (dto.full_name !== undefined) {
+      record.full_name = dto.full_name.trim();
+    }
+
+    if (dto.default_branch_id !== undefined) {
+      record.default_branch_id = dto.default_branch_id;
+    }
+
+    const statusChanged =
+      dto.status !== undefined && dto.status !== current.status;
+
+    const deactivating =
+      statusChanged &&
+      (dto.status === 'suspended' || dto.status === 'terminated');
+
+    if (statusChanged) {
+      record.status = dto.status;
+
+      if (dto.status === 'active') {
+        record.deactivated_at = null;
+        record.deactivated_reason = null;
+      } else {
+        record.deactivated_at = now;
+      }
+    }
+
+    return this.repository.transaction(async (trx) => {
+      const updated = await this.repository.updateUser(userId, record, trx);
+
+      if (!updated) {
+        throw new NotFoundException({
+          code: 'USER_NOT_FOUND',
+          message: 'User was not found.',
+        });
+      }
+
+      if (deactivating) {
+        await this.authSessionsRepository.revokeAllByUser(
+          userId,
+          actorUserId,
+          trx,
+        );
+      }
+
+      return updated;
+    });
+  }
+
+  private async assertBranchExists(branchId: string): Promise<void> {
+    if (!(await this.repository.branchExists(branchId))) {
+      throw new UnprocessableEntityException({
+        code: 'BRANCH_NOT_FOUND',
+        message: 'Default branch was not found.',
+      });
+    }
+  }
+
+  private mapUserUniqueViolation(error: unknown): unknown {
+    if (!hasPostgresCode(error, '23505')) {
+      return error;
+    }
+
+    const constraint = getConstraint(error);
+
+    if (constraint.includes('username')) {
+      return this.usernameExists();
+    }
+
+    if (constraint.includes('email')) {
+      return this.emailExists();
+    }
+
+    if (constraint.includes('phone')) {
+      return this.phoneExists();
+    }
+
+    return error;
+  }
+
+  private usernameExists(): ConflictException {
+    return new ConflictException({
+      code: 'SEC_USERNAME_EXISTS',
+      message: 'This username is already registered.',
+    });
+  }
+
+  private emailExists(): ConflictException {
+    return new ConflictException({
+      code: 'SEC_USER_EMAIL_EXISTS',
+      message: 'This email is already registered.',
+    });
+  }
+
+  private phoneExists(): ConflictException {
+    return new ConflictException({
+      code: 'SEC_USER_PHONE_EXISTS',
+      message: 'This phone number is already registered.',
+    });
   }
 
   async getUserRoleAssignments(
