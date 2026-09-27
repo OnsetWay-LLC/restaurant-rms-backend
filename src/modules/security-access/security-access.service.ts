@@ -22,6 +22,7 @@ import { AuthUsersRepository } from '../../auth/auth-users.repository';
 import { PasswordService } from '../../auth/services/password.service';
 
 import type { AssignUserRoleDto } from './dto/assign-user-role.dto';
+import type { ChangePasswordDto } from './dto/change-password.dto';
 import type { CreateRoleDto } from './dto/create-role.dto';
 import type { CreateSecurityUserDto } from './dto/create-security-user.dto';
 import type { ListSecurityUsersQueryDto } from './dto/list-security-users-query.dto';
@@ -318,6 +319,63 @@ export class SecurityAccessService {
 
       return updated;
     });
+  }
+
+  /*
+   * FR-SEC-007 — a user changes their own password.
+   * Optional: must_change_password is informational only and is
+   * cleared here. No other endpoint is blocked by it.
+   */
+  async changePassword(
+    userId: string,
+    dto: ChangePasswordDto,
+    actorUserId: string,
+  ): Promise<{ message: string; must_change_password: boolean }> {
+    if (userId !== actorUserId) {
+      throw new ForbiddenException({
+        code: 'SEC_CHANGE_PASSWORD_SELF_ONLY',
+        message: 'You can only change your own password.',
+      });
+    }
+
+    const user = await this.authUsersRepository.findById(userId);
+
+    if (!user) {
+      throw new NotFoundException({
+        code: 'USER_NOT_FOUND',
+        message: 'User was not found.',
+      });
+    }
+
+    const currentValid =
+      !!user.password_hash &&
+      (await this.passwordService.verify(
+        user.password_hash,
+        dto.current_password,
+      ));
+
+    if (!currentValid) {
+      throw new UnprocessableEntityException({
+        code: 'SEC_CURRENT_PASSWORD_INVALID',
+        message: 'Current password is incorrect.',
+      });
+    }
+
+    if (dto.new_password === dto.current_password) {
+      throw new UnprocessableEntityException({
+        code: 'SEC_PASSWORD_REUSE_DENIED',
+        message: 'New password must be different from the current password.',
+      });
+    }
+
+    const passwordHash = await this.passwordService.hash(dto.new_password);
+
+    await this.repository.updateUserPassword(userId, passwordHash);
+
+    return {
+      message: 'Password changed successfully.',
+      must_change_password: false,
+    };
   }
 
   private async assertBranchExists(branchId: string): Promise<void> {

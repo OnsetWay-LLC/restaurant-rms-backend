@@ -23,6 +23,7 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { PermissionGuard } from '../../auth/guards/permission.guard';
 
 import { AssignUserRoleDto } from './dto/assign-user-role.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { CreateRoleDto } from './dto/create-role.dto';
 import { CreateSecurityUserDto } from './dto/create-security-user.dto';
 import { ListSecurityUsersQueryDto } from './dto/list-security-users-query.dto';
@@ -174,6 +175,30 @@ export class SecurityAccessController {
       userId,
       dto,
       idempotencyKey,
+      currentUser.claims.sub,
+    );
+  }
+
+  /*
+   * FR-SEC-007 — Change own password.
+   * No permission code: any authenticated user may change their own
+   * password; the service rejects changing another user's password.
+   */
+  @Post('users/:id/change-password')
+  @HttpCode(HttpStatus.OK)
+  changePassword(
+    @Param('id', ParseUUIDPipe)
+    userId: string,
+
+    @Body()
+    dto: ChangePasswordDto,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+  ) {
+    return this.securityAccessService.changePassword(
+      userId,
+      dto,
       currentUser.claims.sub,
     );
   }

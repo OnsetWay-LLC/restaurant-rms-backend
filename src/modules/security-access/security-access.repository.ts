@@ -597,6 +597,26 @@ export class SecurityAccessRepository {
     return user;
   }
 
+  /*
+   * FR-SEC-007 — store a new password hash and clear
+   * must_change_password.
+   */
+  async updateUserPassword(
+    userId: string,
+    passwordHash: string,
+  ): Promise<void> {
+    const knex = this.databaseService.getConnection();
+    const now = new Date();
+
+    await knex('sec_users').withSchema(APP_SCHEMA).where('id', userId).update({
+      password_hash: passwordHash,
+      password_changed_at: now,
+      must_change_password: false,
+      updated_by: userId,
+      updated_at: now,
+    });
+  }
+
   async findUserProfileById(
     userId: string,
   ): Promise<SecurityUserProfile | undefined> {
