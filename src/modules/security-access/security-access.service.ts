@@ -21,11 +21,18 @@ import { AuthUsersRepository } from '../../auth/auth-users.repository';
 
 import type { AssignUserRoleDto } from './dto/assign-user-role.dto';
 import type { CreateRoleDto } from './dto/create-role.dto';
+import type { ListSecurityUsersQueryDto } from './dto/list-security-users-query.dto';
+import type { ListUserRolesQueryDto } from './dto/list-user-roles-query.dto';
 import type { UpdateRoleParentDto } from './dto/update-role-parent.dto';
 import type { UpdateRolePermissionsDto } from './dto/update-role-permissions.dto';
 
 import { SecurityAccessRepository } from './security-access.repository';
-import type { SecurityApplicationCode } from './security-access.types';
+import type {
+  SecurityApplicationCode,
+  SecurityUserListResult,
+  SecurityUserProfile,
+  SecurityUserRoleAssignment,
+} from './security-access.types';
 const APPLICATION_ACCESS_PERMISSIONS: Array<{
   code: SecurityApplicationCode;
   permission_code: string;
@@ -55,6 +62,132 @@ export class SecurityAccessService {
 
   getPermissions() {
     return this.repository.getPermissions();
+  }
+
+  /*
+   * ============================================
+   * USERS (FR-SEC-001 — read endpoints)
+   * ============================================
+   */
+
+  async getUsers(
+    query: ListSecurityUsersQueryDto,
+  ): Promise<SecurityUserListResult> {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+
+    const offset = (page - 1) * limit;
+
+    const filters = {
+      search: query.search,
+      status: query.status,
+    };
+
+    const [users, total] = await Promise.all([
+      this.repository.findUsers({
+        ...filters,
+        limit,
+        offset,
+      }),
+
+      this.repository.countUsers(filters),
+    ]);
+
+    const roleRows = await this.repository.findActiveRoleCodesByUserIds(
+      users.map((user) => user.id),
+    );
+
+    const rolesByUserId = new Map<string, string[]>();
+
+    for (const row of roleRows) {
+      const roles = rolesByUserId.get(row.user_id) ?? [];
+
+      roles.push(row.role_code);
+
+      rolesByUserId.set(row.user_id, roles);
+    }
+
+    return {
+      items: users.map((user) => ({
+        ...user,
+        roles: rolesByUserId.get(user.id) ?? [],
+      })),
+      total,
+      page,
+      limit,
+    };
+  }
+
+  async getUserProfile(userId: string): Promise<SecurityUserProfile> {
+    const user = await this.repository.findUserProfileById(userId);
+
+    if (!user) {
+      throw new NotFoundException({
+        code: 'USER_NOT_FOUND',
+        message: 'User was not found.',
+      });
+    }
+
+    return user;
+  }
+
+  async getUserRoleAssignments(
+    userId: string,
+    query: ListUserRolesQueryDto,
+  ): Promise<{
+    user_id: string;
+    items: SecurityUserRoleAssignment[];
+  }> {
+    const user = await this.repository.findUserProfileById(userId);
+
+    if (!user) {
+      throw new NotFoundException({
+        code: 'USER_NOT_FOUND',
+        message: 'User was not found.',
+      });
+    }
+
+    const rows = await this.repository.findUserRoleAssignmentsDetailed(
+      userId,
+      query.include_revoked ?? false,
+    );
+
+    return {
+      user_id: user.id,
+
+      items: rows.map((row) => ({
+        assignment_id: row.assignment_id,
+
+        role: {
+          id: row.role_id,
+          code: row.role_code,
+          name: row.role_name,
+        },
+
+        scope_type: row.scope_type,
+
+        branch:
+          row.branch_id !== null &&
+          row.branch_code !== null &&
+          row.branch_name !== null
+            ? {
+                id: row.branch_id,
+                code: row.branch_code,
+                name: row.branch_name,
+              }
+            : null,
+
+        station_id: row.station_id,
+
+        is_active: row.effective_to === null,
+
+        effective_from: row.effective_from,
+        effective_to: row.effective_to,
+
+        created_by: row.created_by,
+        created_at: row.created_at,
+      })),
+    };
   }
 
   async getRoles() {

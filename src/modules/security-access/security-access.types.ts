@@ -73,3 +73,121 @@ export interface SecurityApplicationAccess {
    */
   branch_ids: string[];
 }
+
+/*
+ * ============================================
+ * USERS (FR-SEC-001 — read endpoints)
+ * ============================================
+ *
+ * Secrets are never part of these shapes:
+ * password_hash, pin_hash and mfa_secret_ref
+ * are not selected by the repository.
+ */
+export type SecurityUserStatus = 'active' | 'suspended' | 'terminated';
+
+export interface SecurityUserListItem {
+  id: string;
+  username: string;
+  email: string | null;
+  phone: string | null;
+  full_name: string;
+  status: SecurityUserStatus;
+  default_branch_id: string | null;
+  mfa_enabled: boolean;
+  last_login_at: Date | null;
+  created_at: Date;
+
+  /*
+   * Codes of the roles directly assigned to the user
+   * through currently active scope assignments.
+   */
+  roles: string[];
+}
+
+export interface SecurityUserListFilters {
+  search?: string;
+  status?: SecurityUserStatus;
+  limit: number;
+  offset: number;
+}
+
+export interface SecurityUserListResult {
+  items: SecurityUserListItem[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
+export interface SecurityUserProfile {
+  id: string;
+  employee_id: string | null;
+  username: string;
+  email: string | null;
+  phone: string | null;
+  full_name: string;
+  status: SecurityUserStatus;
+  default_branch_id: string | null;
+  locale_code: string | null;
+  mfa_enabled: boolean;
+  must_change_password: boolean;
+  last_login_at: Date | null;
+  locked_until: Date | null;
+  deactivated_at: Date | null;
+  deactivated_reason: string | null;
+  created_at: Date;
+  updated_at: Date | null;
+}
+
+/*
+ * One row per scope assignment, joined with role and branch
+ * so the frontend does not need extra lookups.
+ */
+export interface SecurityUserRoleAssignmentRow {
+  assignment_id: string;
+
+  role_id: string;
+  role_code: string;
+  role_name: string;
+
+  scope_type: SecurityScopeType;
+
+  branch_id: string | null;
+  branch_code: string | null;
+  branch_name: string | null;
+
+  station_id: string | null;
+
+  effective_from: Date;
+  effective_to: Date | null;
+
+  created_by: string | null;
+  created_at: Date;
+}
+
+export interface SecurityUserRoleAssignment {
+  assignment_id: string;
+
+  role: {
+    id: string;
+    code: string;
+    name: string;
+  };
+
+  scope_type: SecurityScopeType;
+
+  branch: {
+    id: string;
+    code: string;
+    name: string;
+  } | null;
+
+  station_id: string | null;
+
+  is_active: boolean;
+
+  effective_from: Date;
+  effective_to: Date | null;
+
+  created_by: string | null;
+  created_at: Date;
+}

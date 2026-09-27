@@ -8,6 +8,7 @@ import {
   ParseUUIDPipe,
   Post,
   Put,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 
@@ -21,6 +22,8 @@ import { PermissionGuard } from '../../auth/guards/permission.guard';
 
 import { AssignUserRoleDto } from './dto/assign-user-role.dto';
 import { CreateRoleDto } from './dto/create-role.dto';
+import { ListSecurityUsersQueryDto } from './dto/list-security-users-query.dto';
+import { ListUserRolesQueryDto } from './dto/list-user-roles-query.dto';
 import { UpdateRoleParentDto } from './dto/update-role-parent.dto';
 import { UpdateRolePermissionsDto } from './dto/update-role-permissions.dto';
 
@@ -109,6 +112,53 @@ export class SecurityAccessController {
       dto,
       currentUser.claims.sub,
     );
+  }
+
+  /*
+   * FR-SEC-001 — Users list (read-only).
+   */
+  @Get('users')
+  @RequirePermission('sec.user.view', {
+    scope: 'tenant',
+  })
+  getUsers(
+    @Query()
+    query: ListSecurityUsersQueryDto,
+  ) {
+    return this.securityAccessService.getUsers(query);
+  }
+
+  /*
+   * FR-SEC-001 — User profile (read-only).
+   * Secrets (password/PIN hashes, MFA secret) are never returned.
+   */
+  @Get('users/:id')
+  @RequirePermission('sec.user.view', {
+    scope: 'tenant',
+  })
+  getUser(
+    @Param('id', ParseUUIDPipe)
+    userId: string,
+  ) {
+    return this.securityAccessService.getUserProfile(userId);
+  }
+
+  /*
+   * FR-SEC-023 — User role/scope assignments.
+   * Provides assignment_id values used by the revoke endpoint.
+   */
+  @Get('users/:id/roles')
+  @RequirePermission('sec.scope.view', {
+    scope: 'tenant',
+  })
+  getUserRoles(
+    @Param('id', ParseUUIDPipe)
+    userId: string,
+
+    @Query()
+    query: ListUserRolesQueryDto,
+  ) {
+    return this.securityAccessService.getUserRoleAssignments(userId, query);
   }
 
   @Post('users/:id/roles')

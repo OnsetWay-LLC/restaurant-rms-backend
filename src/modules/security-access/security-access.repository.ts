@@ -7,8 +7,57 @@ import type {
   RolePermissionRecord,
   SecurityPermissionRecord,
   SecurityRoleRecord,
+  SecurityUserListFilters,
+  SecurityUserListItem,
+  SecurityUserProfile,
+  SecurityUserRoleAssignmentRow,
   UserRoleScopeAssignmentRecord,
 } from './security-access.types';
+
+/*
+ * Safe user columns.
+ *
+ * Never add password_hash, pin_hash or mfa_secret_ref here.
+ */
+const USER_LIST_COLUMNS = [
+  'id',
+  'username',
+  'email',
+  'phone',
+  'full_name',
+  'status',
+  'default_branch_id',
+  'mfa_enabled',
+  'last_login_at',
+  'created_at',
+] as const;
+
+const USER_PROFILE_COLUMNS = [
+  'id',
+  'employee_id',
+  'username',
+  'email',
+  'phone',
+  'full_name',
+  'status',
+  'default_branch_id',
+  'locale_code',
+  'mfa_enabled',
+  'must_change_password',
+  'last_login_at',
+  'locked_until',
+  'deactivated_at',
+  'deactivated_reason',
+  'created_at',
+  'updated_at',
+] as const;
+
+export type SecurityUserListRow = Omit<SecurityUserListItem, 'roles'>;
+
+export interface UserRoleCodeRow {
+  user_id: string;
+  role_code: string;
+}
 
 const APP_SCHEMA = 'app';
 
@@ -391,5 +440,143 @@ export class SecurityAccessRepository {
       ]);
 
     return assignment;
+  }
+
+  /*
+   * ============================================
+   * USERS (FR-SEC-001 — read endpoints)
+   * ============================================
+   */
+
+  private applyUserListFilters(
+    query: Knex.QueryBuilder,
+    filters: Pick<SecurityUserListFilters, 'search' | 'status'>,
+  ): void {
+    if (filters.status !== undefined) {
+      query.where('status', filters.status);
+    }
+
+    if (filters.search !== undefined && filters.search.trim().length > 0) {
+      /*
+       * Escape LIKE wildcards so user input is matched literally.
+       */
+      const escaped = filters.search.trim().replace(/[\\%_]/g, '\\$&');
+
+      const pattern = `%${escaped}%`;
+
+      query.where((builder) => {
+        builder
+          .whereILike('username', pattern)
+          .orWhereILike('email', pattern)
+          .orWhereILike('full_name', pattern)
+          .orWhereILike('phone', pattern);
+      });
+    }
+  }
+
+  async findUsers(
+    filters: SecurityUserListFilters,
+  ): Promise<SecurityUserListRow[]> {
+    const knex = this.databaseService.getConnection();
+
+    const query = knex('sec_users')
+      .withSchema(APP_SCHEMA)
+      .select<SecurityUserListRow[]>([...USER_LIST_COLUMNS]);
+
+    this.applyUserListFilters(query, filters);
+
+    return query
+      .orderBy('full_name', 'asc')
+      .orderBy('id', 'asc')
+      .limit(filters.limit)
+      .offset(filters.offset);
+  }
+
+  async countUsers(
+    filters: Pick<SecurityUserListFilters, 'search' | 'status'>,
+  ): Promise<number> {
+    const knex = this.databaseService.getConnection();
+
+    const query = knex('sec_users').withSchema(APP_SCHEMA);
+
+    this.applyUserListFilters(query, filters);
+
+    const result = await query.count<{ count: string }[]>('* as count').first();
+
+    return Number(result?.count ?? 0);
+  }
+
+  /*
+   * Active directly-assigned role codes for many users at once
+   * (avoids one query per user in the list endpoint).
+   */
+  async findActiveRoleCodesByUserIds(
+    userIds: string[],
+  ): Promise<UserRoleCodeRow[]> {
+    if (userIds.length === 0) {
+      return [];
+    }
+
+    const knex = this.databaseService.getConnection();
+
+    return knex('sec_user_scope_assignments as usa')
+      .withSchema(APP_SCHEMA)
+      .innerJoin('sec_roles as r', 'r.id', 'usa.role_id')
+      .distinct<UserRoleCodeRow[]>('usa.user_id', 'r.code as role_code')
+      .whereIn('usa.user_id', userIds)
+      .whereNull('usa.effective_to')
+      .where('usa.effective_from', '<=', knex.fn.now())
+      .where('r.is_active', true)
+      .orderBy('r.code', 'asc');
+  }
+
+  async findUserProfileById(
+    userId: string,
+  ): Promise<SecurityUserProfile | undefined> {
+    const knex = this.databaseService.getConnection();
+
+    return knex('sec_users')
+      .withSchema(APP_SCHEMA)
+      .select([...USER_PROFILE_COLUMNS])
+      .where('id', userId)
+      .first<SecurityUserProfile | undefined>();
+  }
+
+  async findUserRoleAssignmentsDetailed(
+    userId: string,
+    includeRevoked: boolean,
+  ): Promise<SecurityUserRoleAssignmentRow[]> {
+    const knex = this.databaseService.getConnection();
+
+    const query = knex('sec_user_scope_assignments as usa')
+      .withSchema(APP_SCHEMA)
+      .innerJoin('sec_roles as r', 'r.id', 'usa.role_id')
+      .leftJoin('branches as b', 'b.id', 'usa.branch_id')
+      .select<SecurityUserRoleAssignmentRow[]>(
+        'usa.id as assignment_id',
+        'r.id as role_id',
+        'r.code as role_code',
+        'r.name as role_name',
+        'usa.scope_type',
+        'usa.branch_id',
+        'b.code as branch_code',
+        'b.name as branch_name',
+        'usa.station_id',
+        'usa.effective_from',
+        'usa.effective_to',
+        'usa.created_by',
+        'usa.created_at',
+      )
+      .where('usa.user_id', userId);
+
+    if (!includeRevoked) {
+      query.whereNull('usa.effective_to');
+    }
+
+    return query
+      .orderByRaw('usa.effective_to IS NOT NULL')
+      .orderBy('r.code', 'asc')
+      .orderBy('b.code', 'asc')
+      .orderBy('usa.effective_from', 'desc');
   }
 }
