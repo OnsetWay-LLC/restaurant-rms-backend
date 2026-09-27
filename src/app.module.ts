@@ -11,6 +11,7 @@ import { WarehouseSupplyLinksModule } from './modules/inventory/warehouse-supply
 import { SecurityAccessModule } from './modules/security-access/security-access.module';
 import { UomModule } from './modules/uom/uom.module';
 import { InventoryItemsModule } from './modules/inventory/items/inventory-items.module';
+import { StockMovementsModule } from './modules/inventory/stock-movements/stock-movements.module';
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -25,6 +26,7 @@ import { InventoryItemsModule } from './modules/inventory/items/inventory-items.
     SecurityAccessModule,
     UomModule,
     InventoryItemsModule,
+    StockMovementsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -52,6 +52,24 @@ export class UomItemUnitsRepository {
     return row !== undefined;
   }
 
+  /*
+   * FR-UOM-003 — BASE_UNIT_LOCKED_HAS_MOVEMENTS:
+   * true when the item has at least one stock movement.
+   */
+  async itemHasStockMovements(itemId: string): Promise<boolean> {
+    const knex = this.databaseService.getConnection();
+
+    const row = await knex<StockMovementRow>('inv_stock_movements')
+      .withSchema('app')
+      .select('id')
+      .where({
+        item_id: itemId,
+      })
+      .first();
+
+    return row !== undefined;
+  }
+
   findCurrentBaseByItem(itemId: string): Promise<UomItemUnit | undefined> {
     const knex = this.databaseService.getConnection();
 
@@ -458,23 +476,18 @@ export class UomItemUnitsRepository {
       }
 
       /*
-       * INV Stock Movement is not
-       * implemented yet in this project.
-       *
-       * When the table appears later,
-       * this logic automatically starts
-       * checking real usage.
+       * Real usage check against the INV stock ledger.
        */
       const movementTableExists = await trx.schema
         .withSchema('app')
-        .hasTable('inv_stock_movement');
+        .hasTable('inv_stock_movements');
 
       const hasUsage = async (link: UomItemUnit): Promise<boolean> => {
         if (!movementTableExists) {
           return false;
         }
 
-        let query = trx<StockMovementRow>('inv_stock_movement')
+        let query = trx<StockMovementRow>('inv_stock_movements')
           .withSchema('app')
           .select('id')
           .where({

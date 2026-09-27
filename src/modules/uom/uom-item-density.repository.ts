@@ -88,7 +88,7 @@ export class UomItemDensityRepository {
 
     const movementTableExists = await knex.schema
       .withSchema('app')
-      .hasTable('inv_stock_movement');
+      .hasTable('inv_stock_movements');
 
     if (!movementTableExists) {
       return false;
@@ -158,16 +158,11 @@ export class UomItemDensityRepository {
       }
 
       /*
-       * Stock Movement module is not
-       * implemented yet.
-       *
-       * Once the table exists,
-       * historical protection starts
-       * automatically.
+       * Historical protection against the INV stock ledger.
        */
       const movementTableExists = await trx.schema
         .withSchema('app')
-        .hasTable('inv_stock_movement');
+        .hasTable('inv_stock_movements');
 
       let used = false;
 
@@ -360,7 +355,7 @@ export class UomItemDensityRepository {
      * cross-category conversion during
      * this density version's validity.
      */
-    let movementQuery = connection<StockMovementUsageRow>('inv_stock_movement')
+    let movementQuery = connection<StockMovementUsageRow>('inv_stock_movements')
       .withSchema('app')
       .select('id', 'item_id', 'uom_entered_id', 'server_received_at')
       .where({

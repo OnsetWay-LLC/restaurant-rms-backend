@@ -74,10 +74,24 @@ export class UomItemUnitsService {
     }
 
     /*
-     * BASE_UNIT_LOCKED_HAS_MOVEMENTS
-     * will be connected when
-     * inv_stock_movement is implemented.
+     * BASE_UNIT_LOCKED_HAS_MOVEMENTS — the base unit cannot be
+     * changed once the item has stock movements.
      */
+    const currentBase =
+      await this.uomItemUnitsRepository.findCurrentBaseByItem(itemId);
+
+    if (
+      currentBase &&
+      currentBase.unit_id !== unit.id &&
+      (await this.uomItemUnitsRepository.itemHasStockMovements(itemId))
+    ) {
+      throw new ConflictException({
+        code: 'BASE_UNIT_LOCKED_HAS_MOVEMENTS',
+        message:
+          'Base unit cannot be changed because the item has stock movements.',
+      });
+    }
+
     return this.uomItemUnitsRepository.setBaseUnit(itemId, unit.id);
   }
 
