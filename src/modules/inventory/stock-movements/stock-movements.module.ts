@@ -8,9 +8,10 @@ import { UomModule } from '../../uom/uom.module';
 import { StockMovementsController } from './stock-movements.controller';
 import { StockMovementsRepository } from './stock-movements.repository';
 import { StockMovementsService } from './stock-movements.service';
+import { RestaurantModule } from '../../organization/restaurant/restaurant.module';
 
 @Module({
-  imports: [DatabaseModule, AuthModule, UomModule],
+  imports: [DatabaseModule, AuthModule, UomModule, RestaurantModule],
 
   controllers: [StockMovementsController],
 
