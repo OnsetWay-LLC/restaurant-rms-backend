@@ -116,6 +116,63 @@ export class MailService {
     }
   }
 
+  async sendEmailVerification(
+    email: string,
+    verifyUrl: string,
+    expiresInHours: number,
+  ): Promise<void> {
+    try {
+      const transporter = this.createTransporter();
+
+      await transporter.sendMail({
+        from: this.getFromAddress(),
+
+        to: email,
+
+        subject: 'Onset Way - Verify Your Email',
+
+        text:
+          `Verify your email using this link: ${verifyUrl}. ` +
+          `It expires in ${expiresInHours} hours.`,
+
+        html: `
+          <div style="font-family: Arial, sans-serif;">
+            <h2>Onset Way Restaurant</h2>
+
+            <p>
+              An account was created for you. Please verify your email
+              address to activate sign-in.
+            </p>
+
+            <p>
+              <a
+                href="${verifyUrl}"
+                style="
+                  display: inline-block;
+                  padding: 12px 20px;
+                  background: #B45309;
+                  color: #ffffff;
+                  text-decoration: none;
+                  border-radius: 6px;
+                "
+              >
+                Verify Email
+              </a>
+            </p>
+
+            <p>This link expires in ${expiresInHours} hours.</p>
+          </div>
+        `,
+      });
+    } catch {
+      throw new ServiceUnavailableException({
+        code: 'EMAIL_DELIVERY_FAILED',
+
+        message: 'Unable to send verification email.',
+      });
+    }
+  }
+
   async sendPasswordReset(
     email: string,
     resetUrl: string,

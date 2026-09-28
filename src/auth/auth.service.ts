@@ -1,4 +1,5 @@
 import {
+  ForbiddenException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -57,6 +58,9 @@ type LoginTransactionResult =
       status: 'mfa_required';
       user: AuthUserRecord;
       deviceId: string | null;
+    }
+  | {
+      status: 'email_not_verified';
     };
 
 type RefreshTransactionResult =
@@ -241,6 +245,30 @@ export class AuthService {
           };
         }
 
+        /*
+         * Mandatory email verification: correct password but the
+         * email was never verified → sign-in refused.
+         * Checked after the password so it does not reveal accounts.
+         */
+        if (!user.email_verified_at) {
+          await this.loginAttemptsRepository.create(
+            {
+              user_id: user.id,
+              identifier: loginDto.email,
+              succeeded: false,
+              counts_toward_lockout: false,
+              factor: 'password',
+              ip_address: clientIp ?? null,
+              device_id: loginDto.device_id ?? null,
+            },
+            trx,
+          );
+
+          return {
+            status: 'email_not_verified',
+          };
+        }
+
         const authorizationContext =
           await this.authorizationContextService.getContext(user.id, trx);
 
@@ -354,6 +382,15 @@ export class AuthService {
         statusCode: HttpStatus.UNAUTHORIZED,
         code: 'INVALID_CREDENTIALS',
         message: 'Invalid email or password.',
+      });
+    }
+
+    if (result.status === 'email_not_verified') {
+      throw new ForbiddenException({
+        statusCode: HttpStatus.FORBIDDEN,
+        code: 'EMAIL_NOT_VERIFIED',
+        message:
+          'Your email is not verified. Please use the link sent to your email.',
       });
     }
 

@@ -89,6 +89,7 @@ export interface SecurityUserListItem {
   id: string;
   username: string;
   email: string | null;
+  email_verified_at: Date | null;
   phone: string | null;
   full_name: string;
   status: SecurityUserStatus;
@@ -123,6 +124,7 @@ export interface SecurityUserProfile {
   employee_id: string | null;
   username: string;
   email: string | null;
+  email_verified_at: Date | null;
   phone: string | null;
   full_name: string;
   status: SecurityUserStatus;
@@ -197,10 +199,18 @@ export interface SecurityUserRoleAssignment {
  * USERS (FR-SEC-001 — create / update)
  * ============================================
  */
+export type CreatedSecurityUser = SecurityUserProfile & {
+  /*
+   * false when the verification email could not be sent;
+   * the OWNER can resend it.
+   */
+  verification_email_sent: boolean;
+};
+
 export interface CreateSecurityUserRecord {
   username: string;
   full_name: string;
-  email: string | null;
+  email: string;
   phone: string | null;
   default_branch_id: string | null;
   password_hash: string;

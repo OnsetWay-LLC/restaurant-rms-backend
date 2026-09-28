@@ -180,6 +180,21 @@ export class SecurityAccessController {
   }
 
   /*
+   * Resend the email verification link.
+   */
+  @Post('users/:id/send-verification-email')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('sec.user.update', {
+    scope: 'tenant',
+  })
+  sendVerificationEmail(
+    @Param('id', ParseUUIDPipe)
+    userId: string,
+  ) {
+    return this.securityAccessService.sendVerificationEmail(userId);
+  }
+
+  /*
    * FR-SEC-007 — Change own password.
    * No permission code: any authenticated user may change their own
    * password; the service rejects changing another user's password.

@@ -7,6 +7,7 @@ export interface AuthUserRecord {
 
   username: string;
   email: string | null;
+  email_verified_at: Date | null;
   phone: string | null;
   full_name: string;
 

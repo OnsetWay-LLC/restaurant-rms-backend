@@ -19,6 +19,7 @@ import type {
 
 import { AuthSessionsRepository } from '../../auth/auth-sessions.repository';
 import { AuthUsersRepository } from '../../auth/auth-users.repository';
+import { EmailVerificationService } from '../../auth/services/email-verification.service';
 import { PasswordService } from '../../auth/services/password.service';
 
 import type { AssignUserRoleDto } from './dto/assign-user-role.dto';
@@ -33,6 +34,7 @@ import type { UpdateSecurityUserDto } from './dto/update-security-user.dto';
 
 import { SecurityAccessRepository } from './security-access.repository';
 import type {
+  CreatedSecurityUser,
   SecurityApplicationCode,
   UpdateSecurityUserRecord,
   SecurityUserListResult,
@@ -89,6 +91,8 @@ export class SecurityAccessService {
     private readonly authSessionsRepository: AuthSessionsRepository,
 
     private readonly passwordService: PasswordService,
+
+    private readonly emailVerificationService: EmailVerificationService,
   ) {}
 
   getPermissions() {
@@ -170,16 +174,16 @@ export class SecurityAccessService {
   async createUser(
     dto: CreateSecurityUserDto,
     actorUserId: string,
-  ): Promise<SecurityUserProfile> {
+  ): Promise<CreatedSecurityUser> {
     const username = dto.username.trim();
-    const email = dto.email ? dto.email.trim().toLowerCase() : null;
+    const email = dto.email.trim().toLowerCase();
     const phone = dto.phone ? dto.phone.trim() : null;
 
     if (await this.repository.userExistsByField('username', username)) {
       throw this.usernameExists();
     }
 
-    if (email && (await this.repository.userExistsByField('email', email))) {
+    if (await this.repository.userExistsByField('email', email)) {
       throw this.emailExists();
     }
 
@@ -193,8 +197,10 @@ export class SecurityAccessService {
 
     const passwordHash = await this.passwordService.hash(dto.password);
 
+    let created: SecurityUserProfile;
+
     try {
-      return await this.repository.createUser({
+      created = await this.repository.createUser({
         username,
         full_name: dto.full_name.trim(),
         email,
@@ -209,6 +215,33 @@ export class SecurityAccessService {
     } catch (error) {
       throw this.mapUserUniqueViolation(error);
     }
+
+    /*
+     * Mandatory email verification: the user cannot log in until the
+     * link is used. A delivery failure does not undo the creation;
+     * the OWNER can resend.
+     */
+    let verificationEmailSent = true;
+
+    try {
+      await this.emailVerificationService.sendVerification(created.id);
+    } catch {
+      verificationEmailSent = false;
+    }
+
+    return {
+      ...created,
+      verification_email_sent: verificationEmailSent,
+    };
+  }
+
+  /*
+   * Resend the verification link (OWNER).
+   */
+  sendVerificationEmail(
+    userId: string,
+  ): Promise<{ message: string; sent_to: string }> {
+    return this.emailVerificationService.sendVerification(userId);
   }
 
   /*

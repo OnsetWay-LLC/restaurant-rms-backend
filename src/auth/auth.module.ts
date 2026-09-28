@@ -38,6 +38,10 @@ import { RefreshTokenHistoryRepository } from './refresh-token-history.repositor
 
 import { EmailMfaService } from './services/email-mfa.service';
 
+import { EmailVerificationService } from './services/email-verification.service';
+
+import { EmailVerificationRepository } from './email-verification.repository';
+
 import { MfaService } from './services/mfa.service';
 
 import { PasswordResetService } from './services/password-reset.service';
@@ -88,6 +92,10 @@ import { TokenService } from './services/token.service';
 
     PasswordResetRepository,
 
+    EmailVerificationService,
+
+    EmailVerificationRepository,
+
     JwtAuthGuard,
 
     PermissionGuard,
@@ -111,6 +119,12 @@ import { TokenService } from './services/token.service';
     AuthSessionsRepository,
     AuthUsersRepository,
     AuthorizationContextService,
+
+    /*
+     * Used by SecurityAccessModule to send the verification email
+     * when a user is created, and for resend.
+     */
+    EmailVerificationService,
   ],
 })
 export class AuthModule {}

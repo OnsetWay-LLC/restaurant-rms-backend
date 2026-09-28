@@ -36,10 +36,13 @@ export class CreateSecurityUserDto {
   @MaxLength(200)
   full_name!: string;
 
-  @IsOptional()
+  /*
+   * Required: sign-in is by email and the address must be verified
+   * through the emailed link before the user can log in.
+   */
   @IsEmail()
   @MaxLength(255)
-  email?: string;
+  email!: string;
 
   @IsOptional()
   @IsString()

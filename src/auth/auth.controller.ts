@@ -24,7 +24,11 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 
 import { ValidateResetTokenDto } from './dto/validate-reset-token.dto';
 
+import { VerifyEmailDto } from './dto/verify-email.dto';
+
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
+
+import { EmailVerificationService } from './services/email-verification.service';
 
 import { PasswordResetService } from './services/password-reset.service';
 
@@ -34,6 +38,8 @@ export class AuthController {
     private readonly authService: AuthService,
 
     private readonly passwordResetService: PasswordResetService,
+
+    private readonly emailVerificationService: EmailVerificationService,
   ) {}
 
   @Post('login')
@@ -82,6 +88,19 @@ export class AuthController {
     dto: ResetPasswordDto,
   ) {
     return this.passwordResetService.resetPassword(dto.token, dto.new_password);
+  }
+
+  /*
+   * Public — the frontend page opened from the verification email
+   * sends the token here.
+   */
+  @Post('verify-email')
+  @HttpCode(HttpStatus.OK)
+  verifyEmail(
+    @Body()
+    dto: VerifyEmailDto,
+  ) {
+    return this.emailVerificationService.verifyEmail(dto.token);
   }
 
   @Post('logout')
