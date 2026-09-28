@@ -14,6 +14,9 @@ import {
 
 import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
 
+import type { DataScope } from '../../../auth/authorization/data-scope';
+
+import { CurrentDataScope } from '../../../auth/decorators/data-scope.decorator';
 import { CurrentUser } from '../../../auth/decorators/current-user.decorator';
 import { RequirePermission } from '../../../auth/decorators/require-permission.decorator';
 
@@ -38,7 +41,7 @@ export class StockMovementsController {
   @Post('movements')
   @HttpCode(HttpStatus.CREATED)
   @RequirePermission('inv.movement.create', {
-    scope: 'tenant',
+    scope: 'any',
   })
   createMovement(
     @Body()
@@ -49,11 +52,15 @@ export class StockMovementsController {
 
     @CurrentUser()
     currentUser: AuthenticatedUserContext,
+
+    @CurrentDataScope()
+    scope: DataScope,
   ) {
     return this.stockMovementsService.createMovement(
       dto,
       idempotencyKey,
       currentUser.claims.sub,
+      scope,
     );
   }
 
@@ -62,13 +69,16 @@ export class StockMovementsController {
    */
   @Get('movements')
   @RequirePermission('inv.movement.view', {
-    scope: 'tenant',
+    scope: 'any',
   })
   getMovements(
     @Query()
     query: ListStockMovementsQueryDto,
+
+    @CurrentDataScope()
+    scope: DataScope,
   ) {
-    return this.stockMovementsService.getMovements(query);
+    return this.stockMovementsService.getMovements(query, scope);
   }
 
   /*
@@ -76,13 +86,16 @@ export class StockMovementsController {
    */
   @Get('balances')
   @RequirePermission('inv.balance.view', {
-    scope: 'tenant',
+    scope: 'any',
   })
   getBalances(
     @Query()
     query: ListStockBalancesQueryDto,
+
+    @CurrentDataScope()
+    scope: DataScope,
   ) {
-    return this.stockMovementsService.getBalances(query);
+    return this.stockMovementsService.getBalances(query, scope);
   }
 
   /*
@@ -90,12 +103,15 @@ export class StockMovementsController {
    */
   @Get('items/:id/balance')
   @RequirePermission('inv.balance.view', {
-    scope: 'tenant',
+    scope: 'any',
   })
   getItemBalance(
     @Param('id', ParseUUIDPipe)
     itemId: string,
+
+    @CurrentDataScope()
+    scope: DataScope,
   ) {
-    return this.stockMovementsService.getItemBalance(itemId);
+    return this.stockMovementsService.getItemBalance(itemId, scope);
   }
 }

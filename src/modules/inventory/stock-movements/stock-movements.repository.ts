@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import type { Knex } from 'knex';
 
+import { applyBranchScope } from '../../../auth/authorization/data-scope';
+import type { DataScope } from '../../../auth/authorization/data-scope';
 import { DatabaseService } from '../../../database/database.service';
 
 import type {
@@ -180,6 +182,11 @@ export class StockMovementsRepository {
     if (filters.to) {
       query.where('server_received_at', '<=', filters.to);
     }
+
+    /*
+     * FR-SEC-004 — restrict to the user's visible branches.
+     */
+    applyBranchScope(query, 'branch_id', filters.scope);
   }
 
   async findMovements(
@@ -231,6 +238,8 @@ export class StockMovementsRepository {
       query.where('m.warehouse_id', filters.warehouse_id);
     }
 
+    applyBranchScope(query, 'm.branch_id', filters.scope);
+
     return query;
   }
 
@@ -277,13 +286,18 @@ export class StockMovementsRepository {
 
   async findItemWarehouseBalances(
     itemId: string,
+    scope: DataScope,
   ): Promise<ItemWarehouseBalance[]> {
-    const rows = (await this.databaseService
+    const query = this.databaseService
       .getConnection()(TABLE_NAME)
       .withSchema(APP_SCHEMA)
       .select('warehouse_id', 'branch_id')
       .sum('qty_signed as qty_on_hand')
-      .where({ item_id: itemId })
+      .where({ item_id: itemId });
+
+    applyBranchScope(query, 'branch_id', scope);
+
+    const rows = (await query
       .groupBy('warehouse_id', 'branch_id')
       .orderBy('warehouse_id', 'asc')) as ItemWarehouseBalance[];
 

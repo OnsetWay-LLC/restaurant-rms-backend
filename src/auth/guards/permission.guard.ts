@@ -12,6 +12,10 @@ import type { Request } from 'express';
 
 import type { AuthenticatedUserContext } from '../authenticated-user.types';
 
+import type { AuthorizationAssignment } from '../authorization/authorization.types';
+
+import type { DataScope } from '../authorization/data-scope';
+
 import {
   PermissionRequirement,
   PermissionValueSource,
@@ -20,6 +24,7 @@ import {
 
 type AuthenticatedRequest = Request & {
   auth?: AuthenticatedUserContext;
+  dataScope?: DataScope;
 };
 
 @Injectable()
@@ -48,6 +53,21 @@ export class PermissionGuard implements CanActivate {
 
     if (!auth) {
       throw new Error('PermissionGuard must run after JwtAuthGuard.');
+    }
+
+    /*
+     * scope 'any' — FR-SEC-004 / FR-SEC-023.
+     * Allowed when the permission is granted at tenant scope or on at
+     * least one branch. The visible branches are attached to the request
+     * for list filtering. Existing scopes below are unchanged.
+     */
+    if (requirement.scope === 'any') {
+      request.dataScope = this.resolveDataScope(
+        auth.authorization.assignments,
+        requirement.code,
+      );
+
+      return true;
     }
 
     let branchId: string | null = null;
@@ -155,6 +175,82 @@ export class PermissionGuard implements CanActivate {
     }
 
     return true;
+  }
+
+  /*
+   * Same precedence as the existing scopes:
+   * - tenant DENY blocks everything.
+   * - tenant ALLOW → all branches, minus branches with an explicit DENY.
+   * - otherwise → union of branches with ALLOW and without DENY.
+   * Station assignments do not grant branch-wide data visibility.
+   */
+  private resolveDataScope(
+    assignments: AuthorizationAssignment[],
+    permissionCode: string,
+  ): DataScope {
+    let tenantAllow = false;
+    let tenantDeny = false;
+
+    const branchAllow = new Set<string>();
+    const branchDeny = new Set<string>();
+
+    for (const assignment of assignments) {
+      if (assignment.scope_type === 'station') {
+        continue;
+      }
+
+      for (const grant of assignment.permissions) {
+        if (grant.code !== permissionCode) {
+          continue;
+        }
+
+        if (assignment.scope_type === 'tenant') {
+          if (grant.effect === 'deny') {
+            tenantDeny = true;
+          } else {
+            tenantAllow = true;
+          }
+
+          continue;
+        }
+
+        if (!assignment.branch_id) {
+          continue;
+        }
+
+        if (grant.effect === 'deny') {
+          branchDeny.add(assignment.branch_id);
+        } else {
+          branchAllow.add(assignment.branch_id);
+        }
+      }
+    }
+
+    if (tenantDeny) {
+      throw this.forbidden(permissionCode);
+    }
+
+    if (tenantAllow) {
+      return {
+        all_branches: true,
+        branch_ids: [],
+        excluded_branch_ids: [...branchDeny],
+      };
+    }
+
+    const branchIds = [...branchAllow].filter(
+      (branchId) => !branchDeny.has(branchId),
+    );
+
+    if (branchIds.length === 0) {
+      throw this.forbidden(permissionCode);
+    }
+
+    return {
+      all_branches: false,
+      branch_ids: branchIds,
+      excluded_branch_ids: [],
+    };
   }
 
   private readValue(

@@ -10,6 +10,8 @@ import {
 import Decimal from 'decimal.js';
 import type { Knex } from 'knex';
 
+import { assertBranchInScope } from '../../../auth/authorization/data-scope';
+import type { DataScope } from '../../../auth/authorization/data-scope';
 import { UomConversionService } from '../../uom/uom-conversion.service';
 
 import { CreateStockMovementDto } from './dto/create-stock-movement.dto';
@@ -96,6 +98,7 @@ export class StockMovementsService {
     dto: CreateStockMovementDto,
     idempotencyKey: string | undefined,
     actorUserId: string,
+    scope: DataScope,
   ): Promise<StockMovement> {
     const clientGeneratedId = this.validateIdempotencyKey(idempotencyKey);
 
@@ -108,6 +111,8 @@ export class StockMovementsService {
       );
 
     if (existing) {
+      assertBranchInScope(scope, existing.branch_id);
+
       return existing;
     }
 
@@ -118,7 +123,7 @@ export class StockMovementsService {
 
     try {
       return await this.stockMovementsRepository.transaction((trx) =>
-        this.postMovement(trx, prepared, clientGeneratedId, actorUserId),
+        this.postMovement(trx, prepared, clientGeneratedId, actorUserId, scope),
       );
     } catch (error) {
       if (hasPostgresCode(error, '23505')) {
@@ -134,6 +139,8 @@ export class StockMovementsService {
             );
 
           if (created) {
+            assertBranchInScope(scope, created.branch_id);
+
             return created;
           }
         }
@@ -153,7 +160,15 @@ export class StockMovementsService {
 
   async getMovements(
     query: ListStockMovementsQueryDto,
+    scope: DataScope,
   ): Promise<StockMovementListResult> {
+    /*
+     * FR-SEC-023 — explicit branch filter outside the scope → 403.
+     */
+    if (query.branch_id) {
+      assertBranchInScope(scope, query.branch_id);
+    }
+
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
 
@@ -164,6 +179,7 @@ export class StockMovementsService {
       movement_type: query.movement_type,
       from: query.from,
       to: query.to,
+      scope,
       limit,
       offset: (page - 1) * limit,
     };
@@ -181,7 +197,12 @@ export class StockMovementsService {
    */
   async getBalances(
     query: ListStockBalancesQueryDto,
+    scope: DataScope,
   ): Promise<StockBalanceListResult> {
+    if (query.branch_id) {
+      assertBranchInScope(scope, query.branch_id);
+    }
+
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
 
@@ -189,6 +210,7 @@ export class StockMovementsService {
       item_id: query.item_id,
       branch_id: query.branch_id,
       warehouse_id: query.warehouse_id,
+      scope,
       limit,
       offset: (page - 1) * limit,
     };
@@ -204,7 +226,13 @@ export class StockMovementsService {
   /*
    * FR-INV-002 — GET /inventory/items/:id/balance
    */
-  async getItemBalance(itemId: string): Promise<ItemBalanceResult> {
+  /*
+   * The total covers only the warehouses visible in the user's scope.
+   */
+  async getItemBalance(
+    itemId: string,
+    scope: DataScope,
+  ): Promise<ItemBalanceResult> {
     const item =
       await this.stockMovementsRepository.findItemForMovement(itemId);
 
@@ -216,7 +244,10 @@ export class StockMovementsService {
     }
 
     const warehouses =
-      await this.stockMovementsRepository.findItemWarehouseBalances(itemId);
+      await this.stockMovementsRepository.findItemWarehouseBalances(
+        itemId,
+        scope,
+      );
 
     const total = warehouses.reduce(
       (sum, row) => sum.plus(row.qty_on_hand),
@@ -365,6 +396,7 @@ export class StockMovementsService {
     prepared: PreparedMovement,
     clientGeneratedId: string,
     actorUserId: string,
+    scope: DataScope,
   ): Promise<StockMovement> {
     /*
      * Lock the item row: concurrent movements on the same item are
@@ -390,6 +422,12 @@ export class StockMovementsService {
         message: 'Warehouse not found',
       });
     }
+
+    /*
+     * FR-SEC-023 — movements only on warehouses of the user's branches.
+     * The parent warehouse (no branch) requires tenant scope.
+     */
+    assertBranchInScope(scope, warehouse.branch_id);
 
     /*
      * FR-WHS-012 / BR-WHS-16 — no movements on a frozen warehouse.

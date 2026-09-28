@@ -1,3 +1,5 @@
+import type { DataScope } from '../../../auth/authorization/data-scope';
+
 /*
  * FR-INV-001 — movement types (SRS enum).
  */
@@ -90,6 +92,7 @@ export interface StockMovementListFilters {
   movement_type?: StockMovementType;
   from?: Date;
   to?: Date;
+  scope: DataScope;
   limit: number;
   offset: number;
 }
@@ -105,6 +108,7 @@ export interface StockBalanceFilters {
   item_id?: string;
   branch_id?: string;
   warehouse_id?: string;
+  scope: DataScope;
   limit: number;
   offset: number;
 }
