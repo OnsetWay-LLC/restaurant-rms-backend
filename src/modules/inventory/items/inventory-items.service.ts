@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -7,13 +8,30 @@ import {
 
 import { randomUUID } from 'node:crypto';
 
+import Decimal from 'decimal.js';
+
 import { UomUnitsService } from '../../uom/uom-units.service';
 
 import type { CreateInventoryItemDto } from './dto/create-inventory-item.dto';
+import type { ListInventoryItemsQueryDto } from './dto/list-inventory-items-query.dto';
+import type { UpdateInventoryItemDto } from './dto/update-inventory-item.dto';
 
 import { InventoryItemsRepository } from './inventory-items.repository';
 
-import type { InventoryItem } from './inventory-items.types';
+import type {
+  InventoryItem,
+  InventoryItemListResult,
+  UpdateInventoryItemRecord,
+} from './inventory-items.types';
+
+function isUniqueViolation(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === '23505'
+  );
+}
 
 @Injectable()
 export class InventoryItemsService {
@@ -22,8 +40,26 @@ export class InventoryItemsService {
     private readonly uomUnitsService: UomUnitsService,
   ) {}
 
-  getItems(): Promise<InventoryItem[]> {
-    return this.inventoryItemsRepository.findAll();
+  async getItems(
+    query: ListInventoryItemsQueryDto,
+  ): Promise<InventoryItemListResult> {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+
+    const filters = {
+      search: query.search || undefined,
+      status: query.status,
+      branch_id: query.branch_id,
+      limit,
+      offset: (page - 1) * limit,
+    };
+
+    const [items, total] = await Promise.all([
+      this.inventoryItemsRepository.findMany(filters),
+      this.inventoryItemsRepository.count(filters),
+    ]);
+
+    return { items, total, page, limit };
   }
 
   async getItemById(id: string): Promise<InventoryItem> {
@@ -109,5 +145,94 @@ export class InventoryItemsService {
 
       status: 'active',
     });
+  }
+
+  /*
+   * PATCH /inventory/items/:id
+   *
+   * Editable: sku, name, status (active <-> archived).
+   * Archiving is blocked while the item still has stock,
+   * because stock movements reject archived items and the
+   * remaining qty could never be issued out.
+   */
+  async updateItem(
+    id: string,
+    dto: UpdateInventoryItemDto,
+  ): Promise<InventoryItem> {
+    const item = await this.getItemById(id);
+
+    const changes: UpdateInventoryItemRecord = {};
+
+    if (dto.sku !== undefined) {
+      const sku = dto.sku.trim().toUpperCase();
+
+      if (sku !== item.sku) {
+        const duplicate =
+          await this.inventoryItemsRepository.findBySkuExcludingId(sku, id);
+
+        if (duplicate) {
+          throw new ConflictException({
+            code: 'ITEM_SKU_DUPLICATE',
+            message: 'An inventory item with this SKU already exists.',
+          });
+        }
+
+        changes.sku = sku;
+      }
+    }
+
+    if (dto.name !== undefined) {
+      const name = dto.name.trim();
+
+      if (name !== item.name) {
+        changes.name = name;
+      }
+    }
+
+    if (dto.status !== undefined && dto.status !== item.status) {
+      if (dto.status === 'archived') {
+        const qty = await this.inventoryItemsRepository.getTotalStockQty(id);
+
+        if (!new Decimal(qty).isZero()) {
+          throw new ConflictException({
+            code: 'ITEM_HAS_STOCK',
+            message:
+              'Item cannot be archived while it still has stock on hand.',
+            qty_on_hand: new Decimal(qty).toFixed(4),
+          });
+        }
+      }
+
+      changes.status = dto.status;
+    }
+
+    if (Object.keys(changes).length === 0) {
+      throw new BadRequestException({
+        code: 'NOTHING_TO_UPDATE',
+        message: 'No changes were provided.',
+      });
+    }
+
+    try {
+      const updated = await this.inventoryItemsRepository.update(id, changes);
+
+      if (!updated) {
+        throw new NotFoundException({
+          code: 'ITEM_NOT_FOUND',
+          message: 'Inventory item was not found.',
+        });
+      }
+
+      return updated;
+    } catch (error: unknown) {
+      if (isUniqueViolation(error)) {
+        throw new ConflictException({
+          code: 'ITEM_SKU_DUPLICATE',
+          message: 'An inventory item with this SKU already exists.',
+        });
+      }
+
+      throw error;
+    }
   }
 }

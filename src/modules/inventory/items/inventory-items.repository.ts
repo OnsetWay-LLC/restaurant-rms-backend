@@ -6,6 +6,10 @@ import { DatabaseService } from '../../../database/database.service';
 import type {
   CreateInventoryItemRecord,
   InventoryItem,
+  InventoryItemCountRow,
+  InventoryItemListFilters,
+  InventoryItemStockRow,
+  UpdateInventoryItemRecord,
 } from './inventory-items.types';
 
 type InventoryItemTable = Knex.CompositeTableType<
@@ -17,13 +21,62 @@ type InventoryItemTable = Knex.CompositeTableType<
 export class InventoryItemsRepository {
   constructor(private readonly databaseService: DatabaseService) {}
 
-  findAll(): Promise<InventoryItem[]> {
+  /*
+   * Shared WHERE for list + count so both always match.
+   */
+  private applyListFilters(
+    query: Knex.QueryBuilder,
+    filters: InventoryItemListFilters,
+  ): void {
+    if (filters.search) {
+      /*
+       * Escape LIKE wildcards so "%" or "_" typed by the user
+       * are matched literally.
+       */
+      const pattern = `%${filters.search.replace(/[\\%_]/g, '\\$&')}%`;
+
+      query.where((builder) => {
+        builder
+          .whereRaw('sku ILIKE ?', [pattern])
+          .orWhereRaw('name ILIKE ?', [pattern]);
+      });
+    }
+
+    if (filters.status) {
+      query.where('status', filters.status);
+    }
+
+    if (filters.branch_id) {
+      query.where('branch_id', filters.branch_id);
+    }
+  }
+
+  findMany(filters: InventoryItemListFilters): Promise<InventoryItem[]> {
     const knex = this.databaseService.getConnection();
 
-    return knex<InventoryItemTable>('inv_items')
+    const query = knex<InventoryItemTable>('inv_items')
       .withSchema('app')
-      .select('*')
-      .orderBy('name', 'asc');
+      .select('*');
+
+    this.applyListFilters(query, filters);
+
+    return query
+      .orderBy('name', 'asc')
+      .orderBy('id', 'asc')
+      .limit(filters.limit)
+      .offset(filters.offset);
+  }
+
+  async count(filters: InventoryItemListFilters): Promise<number> {
+    const query = this.databaseService
+      .getConnection()('inv_items')
+      .withSchema('app');
+
+    this.applyListFilters(query, filters);
+
+    const rows = await query.count<InventoryItemCountRow[]>('* as count');
+
+    return Number(rows[0]?.count ?? 0);
   }
 
   findById(id: string): Promise<InventoryItem | undefined> {
@@ -42,6 +95,52 @@ export class InventoryItemsRepository {
       .withSchema('app')
       .whereRaw('UPPER(sku) = UPPER(?)', [sku])
       .first();
+  }
+
+  findBySkuExcludingId(
+    sku: string,
+    excludeId: string,
+  ): Promise<InventoryItem | undefined> {
+    const knex = this.databaseService.getConnection();
+
+    return knex<InventoryItemTable>('inv_items')
+      .withSchema('app')
+      .whereRaw('UPPER(sku) = UPPER(?)', [sku])
+      .whereNot({ id: excludeId })
+      .first();
+  }
+
+  /*
+   * Total on-hand qty (base unit) across all warehouses.
+   * Used to block archiving an item that still has stock.
+   */
+  async getTotalStockQty(itemId: string): Promise<string> {
+    const knex = this.databaseService.getConnection();
+
+    const rows = await knex('inv_stock_movements')
+      .withSchema('app')
+      .where({ item_id: itemId })
+      .sum<InventoryItemStockRow[]>('qty_signed as qty');
+
+    return rows[0]?.qty ?? '0';
+  }
+
+  async update(
+    id: string,
+    data: UpdateInventoryItemRecord,
+  ): Promise<InventoryItem | undefined> {
+    const knex = this.databaseService.getConnection();
+
+    const [item] = await knex('inv_items')
+      .withSchema('app')
+      .where({ id })
+      .update({
+        ...data,
+        updated_at: knex.fn.now(),
+      })
+      .returning<InventoryItem[]>('*');
+
+    return item;
   }
 
   async branchExists(branchId: string): Promise<boolean> {

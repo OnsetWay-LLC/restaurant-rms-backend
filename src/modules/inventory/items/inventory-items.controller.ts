@@ -4,7 +4,9 @@ import {
   Get,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 
@@ -13,10 +15,15 @@ import { PermissionGuard } from '../../../auth/guards/permission.guard';
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
 
 import { CreateInventoryItemDto } from './dto/create-inventory-item.dto';
+import { ListInventoryItemsQueryDto } from './dto/list-inventory-items-query.dto';
+import { UpdateInventoryItemDto } from './dto/update-inventory-item.dto';
 
 import { InventoryItemsService } from './inventory-items.service';
 
-import type { InventoryItem } from './inventory-items.types';
+import type {
+  InventoryItem,
+  InventoryItemListResult,
+} from './inventory-items.types';
 
 @Controller('inventory/items')
 @UseGuards(JwtAuthGuard, PermissionGuard)
@@ -27,8 +34,10 @@ export class InventoryItemsController {
   @RequirePermission('inv.item.configure', {
     scope: 'tenant',
   })
-  getItems(): Promise<InventoryItem[]> {
-    return this.inventoryItemsService.getItems();
+  getItems(
+    @Query() query: ListInventoryItemsQueryDto,
+  ): Promise<InventoryItemListResult> {
+    return this.inventoryItemsService.getItems(query);
   }
 
   @Get(':id')
@@ -47,5 +56,16 @@ export class InventoryItemsController {
   })
   createItem(@Body() dto: CreateInventoryItemDto): Promise<InventoryItem> {
     return this.inventoryItemsService.createItem(dto);
+  }
+
+  @Patch(':id')
+  @RequirePermission('inv.item.configure', {
+    scope: 'tenant',
+  })
+  updateItem(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: UpdateInventoryItemDto,
+  ): Promise<InventoryItem> {
+    return this.inventoryItemsService.updateItem(id, dto);
   }
 }

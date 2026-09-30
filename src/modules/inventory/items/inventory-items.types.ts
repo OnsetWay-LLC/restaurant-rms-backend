@@ -50,3 +50,36 @@ export interface CreateInventoryItemRecord {
 
   status: InventoryItemStatus;
 }
+
+/*
+ * PATCH /inventory/items/:id — only the fields that are
+ * safe to change after creation.
+ */
+export interface UpdateInventoryItemRecord {
+  sku?: string;
+  name?: string;
+  status?: InventoryItemStatus;
+}
+
+export interface InventoryItemListFilters {
+  search?: string;
+  status?: InventoryItemStatus;
+  branch_id?: string;
+  limit: number;
+  offset: number;
+}
+
+export interface InventoryItemListResult {
+  items: InventoryItem[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
+export interface InventoryItemCountRow {
+  count: string;
+}
+
+export interface InventoryItemStockRow {
+  qty: string | null;
+}
