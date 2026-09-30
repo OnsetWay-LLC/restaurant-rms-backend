@@ -12,6 +12,7 @@ import { SecurityAccessModule } from './modules/security-access/security-access.
 import { UomModule } from './modules/uom/uom.module';
 import { InventoryItemsModule } from './modules/inventory/items/inventory-items.module';
 import { StockMovementsModule } from './modules/inventory/stock-movements/stock-movements.module';
+import { PositionsModule } from './modules/hr/positions/positions.module';
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -27,6 +28,7 @@ import { StockMovementsModule } from './modules/inventory/stock-movements/stock-
     UomModule,
     InventoryItemsModule,
     StockMovementsModule,
+    PositionsModule,
   ],
   controllers: [AppController],
   providers: [AppService],
