@@ -1,4 +1,8 @@
-import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 
 import { ConfigService } from '@nestjs/config';
 
@@ -8,6 +12,25 @@ import type { Transporter } from 'nodemailer';
 
 @Injectable()
 export class MailService {
+  private readonly logger = new Logger(MailService.name);
+
+  /*
+   * Logs the real SMTP error (never the message body or credentials)
+   * so delivery failures can be diagnosed from the server terminal.
+   */
+  private logDeliveryError(kind: string, error: unknown): void {
+    const details =
+      typeof error === 'object' && error !== null
+        ? (error as { code?: unknown; responseCode?: unknown; message?: unknown })
+        : {};
+
+    this.logger.error(
+      `${kind} email failed: code=${String(details.code)} ` +
+        `responseCode=${String(details.responseCode)} ` +
+        `message=${String(details.message)}`,
+    );
+  }
+
   constructor(private readonly configService: ConfigService) {}
 
   private createTransporter(): Transporter {
@@ -104,6 +127,8 @@ export class MailService {
         `,
       });
     } catch (error) {
+      this.logDeliveryError('SMTP', error);
+
       if (error instanceof ServiceUnavailableException) {
         throw error;
       }
@@ -164,7 +189,9 @@ export class MailService {
           </div>
         `,
       });
-    } catch {
+    } catch (error) {
+      this.logDeliveryError('SMTP', error);
+
       throw new ServiceUnavailableException({
         code: 'EMAIL_DELIVERY_FAILED',
 
@@ -229,6 +256,8 @@ export class MailService {
         `,
       });
     } catch (error) {
+      this.logDeliveryError('SMTP', error);
+
       if (error instanceof ServiceUnavailableException) {
         throw error;
       }
