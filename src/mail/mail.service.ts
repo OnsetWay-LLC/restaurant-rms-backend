@@ -21,7 +21,11 @@ export class MailService {
   private logDeliveryError(kind: string, error: unknown): void {
     const details =
       typeof error === 'object' && error !== null
-        ? (error as { code?: unknown; responseCode?: unknown; message?: unknown })
+        ? (error as {
+            code?: unknown;
+            responseCode?: unknown;
+            message?: unknown;
+          })
         : {};
 
     this.logger.error(
