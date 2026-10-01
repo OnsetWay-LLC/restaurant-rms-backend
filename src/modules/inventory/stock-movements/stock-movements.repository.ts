@@ -5,10 +5,15 @@ import { applyBranchScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 import { DatabaseService } from '../../../database/database.service';
 
+import type { CreateInventoryBatchRecord } from '../batches/inventory-batches.types';
+
 import type {
+  AllowNegativeSettingRow,
+  BatchRemainingRow,
   CreateStockMovementRecord,
   ItemWarehouseBalance,
   LockedItemRow,
+  MovementBatchRow,
   MovementWarehouseRow,
   StockBalanceFilters,
   StockBalanceRow,
@@ -31,6 +36,10 @@ export interface CountRow {
 export class StockMovementsRepository {
   constructor(private readonly databaseService: DatabaseService) {}
 
+  getConnection(): Knex {
+    return this.databaseService.getConnection();
+  }
+
   transaction<T>(handler: (trx: Knex.Transaction) => Promise<T>): Promise<T> {
     return this.databaseService.getConnection().transaction(handler);
   }
@@ -45,7 +54,7 @@ export class StockMovementsRepository {
   ): Promise<LockedItemRow | undefined> {
     return trx<LockedItemRow>('inv_items')
       .withSchema(APP_SCHEMA)
-      .select('id', 'base_uom_id', 'status')
+      .select('id', 'base_uom_id', 'status', 'allow_negative_stock')
       .where({ id: itemId })
       .forUpdate()
       .first();
@@ -55,7 +64,7 @@ export class StockMovementsRepository {
     return this.databaseService
       .getConnection()<LockedItemRow>('inv_items')
       .withSchema(APP_SCHEMA)
-      .select('id', 'base_uom_id', 'status')
+      .select('id', 'base_uom_id', 'status', 'allow_negative_stock')
       .where({ id: itemId })
       .first();
   }
@@ -93,6 +102,119 @@ export class StockMovementsRepository {
       .withSchema(APP_SCHEMA)
       .where({ client_generated_id: clientGeneratedId })
       .first();
+  }
+
+  /*
+   * All rows of one request (FEFO split), first row first.
+   */
+  findByGroup(movementGroupId: string): Promise<StockMovement[]> {
+    return this.databaseService
+      .getConnection()<StockMovement>(TABLE_NAME)
+      .withSchema(APP_SCHEMA)
+      .where({ movement_group_id: movementGroupId })
+      .orderByRaw('client_generated_id IS NULL, id');
+  }
+
+  /*
+   * Project decision: negative stock needs the restaurant setting AND
+   * the item flag.
+   */
+  async getAllowNegativeSetting(trx: Knex.Transaction): Promise<boolean> {
+    const row = await trx<AllowNegativeSettingRow>('inv_settings')
+      .withSchema(APP_SCHEMA)
+      .select('allow_negative_stock')
+      .where({ id: 1 })
+      .first();
+
+    return row?.allow_negative_stock ?? false;
+  }
+
+  findBatch(
+    trx: Knex.Transaction,
+    batchId: string,
+  ): Promise<MovementBatchRow | undefined> {
+    return trx<MovementBatchRow>('inv_batches')
+      .withSchema(APP_SCHEMA)
+      .select('id', 'item_id', 'batch_no', 'expiry_date', 'is_blocked')
+      .where({ id: batchId })
+      .first();
+  }
+
+  findBatchesByIds(ids: string[]): Promise<MovementBatchRow[]> {
+    if (ids.length === 0) {
+      return Promise.resolve([]);
+    }
+
+    return this.databaseService
+      .getConnection()<MovementBatchRow>('inv_batches')
+      .withSchema(APP_SCHEMA)
+      .select('id', 'item_id', 'batch_no', 'expiry_date', 'is_blocked')
+      .whereIn('id', ids);
+  }
+
+  async insertBatch(
+    trx: Knex.Transaction,
+    data: CreateInventoryBatchRecord,
+  ): Promise<string> {
+    const [row] = await trx('inv_batches')
+      .withSchema(APP_SCHEMA)
+      .insert(data)
+      .returning<{ id: string }[]>('id');
+
+    if (!row) {
+      throw new Error('Failed to create batch.');
+    }
+
+    return row.id;
+  }
+
+  /*
+   * FR-INV-004 — remaining quantity of every batch of the item in the
+   * warehouse, in FEFO order (earliest expiry first).
+   */
+  async findBatchRemainings(
+    trx: Knex.Transaction,
+    itemId: string,
+    warehouseId: string,
+  ): Promise<BatchRemainingRow[]> {
+    const rows = (await trx
+      .from(`${APP_SCHEMA}.${TABLE_NAME} as m`)
+      .join(`${APP_SCHEMA}.inv_batches as b`, 'b.id', 'm.batch_id')
+      .where('m.item_id', itemId)
+      .where('m.warehouse_id', warehouseId)
+      .select(
+        'b.id as batch_id',
+        'b.batch_no',
+        'b.expiry_date',
+        'b.received_at',
+        'b.is_blocked',
+      )
+      .sum('m.qty_signed as qty')
+      .groupBy(
+        'b.id',
+        'b.batch_no',
+        'b.expiry_date',
+        'b.received_at',
+        'b.is_blocked',
+      )
+      .orderBy('b.expiry_date', 'asc')
+      .orderBy('b.received_at', 'asc')
+      .orderBy('b.id', 'asc')) as BatchRemainingRow[];
+
+    return rows;
+  }
+
+  async sumBatchWarehouse(
+    trx: Knex.Transaction,
+    batchId: string,
+    warehouseId: string,
+  ): Promise<string> {
+    const rows = await trx(TABLE_NAME)
+      .withSchema(APP_SCHEMA)
+      .where({ batch_id: batchId, warehouse_id: warehouseId })
+      .sum<SumRow[]>('qty_signed as qty');
+
+    return rows[0]?.qty ?? '0';
   }
 
   findReversalOf(
@@ -165,6 +287,10 @@ export class StockMovementsRepository {
 
     if (filters.warehouse_id) {
       query.where('warehouse_id', filters.warehouse_id);
+    }
+
+    if (filters.batch_id) {
+      query.where('batch_id', filters.batch_id);
     }
 
     if (filters.branch_id) {

@@ -1,18 +1,25 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   HttpException,
   Injectable,
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 
+import { randomUUID } from 'node:crypto';
+
 import Decimal from 'decimal.js';
 import type { Knex } from 'knex';
 
 import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
+import type { AuthorizationAssignment } from '../../../auth/authorization/authorization.types';
+import { hasPermissionForBranch } from '../../../auth/authorization/permission-check';
 import { UomConversionService } from '../../uom/uom-conversion.service';
+
+import { daysBetween, fetchRestaurantToday } from '../batches/batch-status';
 
 import { CreateStockMovementDto } from './dto/create-stock-movement.dto';
 import { ListStockBalancesQueryDto } from './dto/list-stock-balances-query.dto';
@@ -21,8 +28,14 @@ import { ListStockMovementsQueryDto } from './dto/list-stock-movements-query.dto
 import { StockMovementsRepository } from './stock-movements.repository';
 
 import type {
+  BatchRemainingRow,
   CreateStockMovementRecord,
   ItemBalanceResult,
+  LockedItemRow,
+  MovementAllocation,
+  MovementBatchRow,
+  MovementPostingResult,
+  MovementWarehouseRow,
   StockBalanceListResult,
   StockMovement,
   StockMovementListResult,
@@ -38,6 +51,8 @@ const UUID_PATTERN =
  */
 const MANUAL_SOURCE_TYPE = 'manual';
 const REVERSAL_SOURCE_TYPE = 'reversal';
+
+const OVERRIDE_FEFO_PERMISSION = 'inv.movement.override_fefo';
 
 /*
  * UOM conversion errors that mean "this unit cannot be used for
@@ -70,6 +85,15 @@ function getErrorCode(error: HttpException): string | undefined {
 }
 
 /*
+ * New batch to create with a positive movement (FR-INV-003).
+ */
+interface NewBatchInput {
+  batch_no: string;
+  expiry_date: string;
+  supplier_batch_ref: string | null;
+}
+
+/*
  * Prepared (validated + normalized) movement, before the transaction.
  */
 interface PreparedMovement {
@@ -82,6 +106,28 @@ interface PreparedMovement {
   reversed_movement_id: string | null;
   source_type: string;
   source_ref_id: string | null;
+
+  /*
+   * Existing batch chosen by the user (or copied by a reversal).
+   */
+  batch_id: string | null;
+  new_batch: NewBatchInput | null;
+  reason: string | null;
+}
+
+/*
+ * One row to insert: batch_id NULL = unbatched / negative remainder.
+ */
+interface AllocationPart {
+  batch_id: string | null;
+  qty: Decimal;
+}
+
+interface PostingContext {
+  clientGeneratedId: string;
+  actorUserId: string;
+  scope: DataScope;
+  assignments: AuthorizationAssignment[];
 }
 
 @Injectable()
@@ -92,28 +138,24 @@ export class StockMovementsService {
   ) {}
 
   /*
-   * FR-INV-001 / FR-INV-005 / BR-INV-02 / BR-INV-16 / FR-WHS-012
+   * FR-INV-001 / 003 / 004 / 005 / BR-INV-02 / BR-INV-16 / FR-WHS-012
    */
   async createMovement(
     dto: CreateStockMovementDto,
     idempotencyKey: string | undefined,
     actorUserId: string,
     scope: DataScope,
-  ): Promise<StockMovement> {
+    assignments: AuthorizationAssignment[],
+  ): Promise<MovementPostingResult> {
     const clientGeneratedId = this.validateIdempotencyKey(idempotencyKey);
 
     /*
-     * Same Idempotency-Key again → same movement, nothing new created.
+     * Same Idempotency-Key again → same result, nothing new created.
      */
-    const existing =
-      await this.stockMovementsRepository.findByClientGeneratedId(
-        clientGeneratedId,
-      );
+    const replay = await this.findReplay(clientGeneratedId, scope);
 
-    if (existing) {
-      assertBranchInScope(scope, existing.branch_id);
-
-      return existing;
+    if (replay) {
+      return replay;
     }
 
     const prepared =
@@ -121,9 +163,18 @@ export class StockMovementsService {
         ? await this.prepareReversal(dto, dto.reversed_movement_id)
         : await this.prepareNormalMovement(dto);
 
+    const context: PostingContext = {
+      clientGeneratedId,
+      actorUserId,
+      scope,
+      assignments,
+    };
+
+    let rows: StockMovement[];
+
     try {
-      return await this.stockMovementsRepository.transaction((trx) =>
-        this.postMovement(trx, prepared, clientGeneratedId, actorUserId, scope),
+      rows = await this.stockMovementsRepository.transaction((trx) =>
+        this.postMovement(trx, prepared, context),
       );
     } catch (error) {
       if (hasPostgresCode(error, '23505')) {
@@ -133,14 +184,9 @@ export class StockMovementsService {
          * Two requests with the same Idempotency-Key at the same time.
          */
         if (constraint === 'uq_inv_stock_movements_client_gen') {
-          const created =
-            await this.stockMovementsRepository.findByClientGeneratedId(
-              clientGeneratedId,
-            );
+          const created = await this.findReplay(clientGeneratedId, scope);
 
           if (created) {
-            assertBranchInScope(scope, created.branch_id);
-
             return created;
           }
         }
@@ -156,6 +202,8 @@ export class StockMovementsService {
 
       throw error;
     }
+
+    return this.buildResult(rows);
   }
 
   async getMovements(
@@ -174,6 +222,7 @@ export class StockMovementsService {
 
     const filters = {
       item_id: query.item_id,
+      batch_id: query.batch_id,
       warehouse_id: query.warehouse_id,
       branch_id: query.branch_id,
       movement_type: query.movement_type,
@@ -225,8 +274,6 @@ export class StockMovementsService {
 
   /*
    * FR-INV-002 — GET /inventory/items/:id/balance
-   */
-  /*
    * The total covers only the warehouses visible in the user's scope.
    */
   async getItemBalance(
@@ -272,6 +319,31 @@ export class StockMovementsService {
     return key.toLowerCase();
   }
 
+  private async findReplay(
+    clientGeneratedId: string,
+    scope: DataScope,
+  ): Promise<MovementPostingResult | undefined> {
+    const head =
+      await this.stockMovementsRepository.findByClientGeneratedId(
+        clientGeneratedId,
+      );
+
+    if (!head) {
+      return undefined;
+    }
+
+    assertBranchInScope(scope, head.branch_id);
+
+    /*
+     * Movements created before batches had no group id.
+     */
+    const rows = head.movement_group_id
+      ? await this.stockMovementsRepository.findByGroup(head.movement_group_id)
+      : [head];
+
+    return this.buildResult(rows);
+  }
+
   private async prepareNormalMovement(
     dto: CreateStockMovementDto,
   ): Promise<PreparedMovement> {
@@ -301,6 +373,16 @@ export class StockMovementsService {
       ]);
     }
 
+    const isInflow =
+      movementType === 'receive' ||
+      (movementType === 'adjustment' && qty.gt(0));
+
+    const batchInput = await this.validateBatchInput(
+      dto,
+      movementType,
+      isInflow,
+    );
+
     const item =
       await this.stockMovementsRepository.findItemForMovement(itemId);
 
@@ -318,14 +400,7 @@ export class StockMovementsService {
       qty.abs(),
     );
 
-    const signedQty =
-      movementType === 'receive'
-        ? baseQty
-        : movementType === 'adjustment'
-          ? qty.isNegative()
-            ? baseQty.negated()
-            : baseQty
-          : baseQty.negated();
+    const signedQty = isInflow ? baseQty : baseQty.negated();
 
     return {
       item_id: itemId,
@@ -337,12 +412,92 @@ export class StockMovementsService {
       reversed_movement_id: null,
       source_type: dto.source_type ?? MANUAL_SOURCE_TYPE,
       source_ref_id: dto.source_ref_id ?? null,
+      batch_id: batchInput.batch_id,
+      new_batch: batchInput.new_batch,
+      reason: dto.reason?.trim() || null,
+    };
+  }
+
+  /*
+   * FR-INV-003 — which batch fields each movement type accepts.
+   * Project decision: every item is batch-tracked, so every inflow
+   * needs a batch (new or existing) with an expiry date.
+   */
+  private async validateBatchInput(
+    dto: CreateStockMovementDto,
+    movementType: StockMovementType,
+    isInflow: boolean,
+  ): Promise<{ batch_id: string | null; new_batch: NewBatchInput | null }> {
+    const hasNewBatchData =
+      dto.batch_no !== undefined ||
+      dto.expiry_date !== undefined ||
+      dto.supplier_batch_ref !== undefined;
+
+    if (!isInflow) {
+      if (hasNewBatchData) {
+        throw new BadRequestException([
+          'batch_no, expiry_date and supplier_batch_ref are only allowed when stock is added.',
+        ]);
+      }
+
+      return { batch_id: dto.batch_id ?? null, new_batch: null };
+    }
+
+    if (movementType === 'receive' && dto.batch_id !== undefined) {
+      throw new BadRequestException([
+        'batch_id must not be sent with receive; every receipt creates a new batch.',
+      ]);
+    }
+
+    if (dto.batch_id !== undefined) {
+      if (hasNewBatchData) {
+        throw new BadRequestException([
+          'Send either batch_id or batch_no + expiry_date, not both.',
+        ]);
+      }
+
+      return { batch_id: dto.batch_id, new_batch: null };
+    }
+
+    const batchNo = dto.batch_no?.trim();
+
+    if (!batchNo || !dto.expiry_date) {
+      throw new UnprocessableEntityException({
+        code: 'BATCH_INFO_REQUIRED',
+        message: 'batch_no and expiry_date are required when adding stock.',
+      });
+    }
+
+    /*
+     * FR-INV-003 — the expiry date cannot be before the receipt date.
+     */
+    if (movementType === 'receive') {
+      const today = await fetchRestaurantToday(
+        this.stockMovementsRepository.getConnection(),
+      );
+
+      if (dto.expiry_date < today) {
+        throw new UnprocessableEntityException({
+          code: 'INVALID_EXPIRY_DATE',
+          message: 'expiry_date cannot be before the receipt date.',
+        });
+      }
+    }
+
+    return {
+      batch_id: null,
+      new_batch: {
+        batch_no: batchNo,
+        expiry_date: dto.expiry_date,
+        supplier_batch_ref: dto.supplier_batch_ref?.trim() || null,
+      },
     };
   }
 
   /*
    * BR-INV-02 — a new movement pointing to the original, with the
-   * opposite signed quantity. The original is never changed.
+   * opposite signed quantity, on the same batch. The original is
+   * never changed.
    */
   private async prepareReversal(
     dto: CreateStockMovementDto,
@@ -357,6 +512,10 @@ export class StockMovementsService {
         'uom_id',
         'source_type',
         'source_ref_id',
+        'batch_id',
+        'batch_no',
+        'expiry_date',
+        'supplier_batch_ref',
       ] as const
     ).filter((field) => dto[field] !== undefined);
 
@@ -388,19 +547,21 @@ export class StockMovementsService {
       reversed_movement_id: original.id,
       source_type: REVERSAL_SOURCE_TYPE,
       source_ref_id: null,
+      batch_id: original.batch_id,
+      new_batch: null,
+      reason: dto.reason?.trim() || null,
     };
   }
 
   private async postMovement(
     trx: Knex.Transaction,
     prepared: PreparedMovement,
-    clientGeneratedId: string,
-    actorUserId: string,
-    scope: DataScope,
-  ): Promise<StockMovement> {
+    context: PostingContext,
+  ): Promise<StockMovement[]> {
     /*
      * Lock the item row: concurrent movements on the same item are
-     * applied one after the other (FR-INV-001, no lost update).
+     * applied one after the other (FR-INV-001, NFR-INV-04 — no double
+     * FEFO allocation of the same batch quantity).
      */
     const item = await this.stockMovementsRepository.lockItem(
       trx,
@@ -427,11 +588,10 @@ export class StockMovementsService {
      * FR-SEC-023 — movements only on warehouses of the user's branches.
      * The parent warehouse (no branch) requires tenant scope.
      */
-    assertBranchInScope(scope, warehouse.branch_id);
+    assertBranchInScope(context.scope, warehouse.branch_id);
 
     /*
      * FR-WHS-012 / BR-WHS-16 — no movements on a frozen warehouse.
-     * (Count adjustments are FR-INV-007, not part of this phase.)
      */
     if (warehouse.status === 'frozen') {
       throw new ConflictException({
@@ -467,46 +627,383 @@ export class StockMovementsService {
       }
     }
 
-    /*
-     * BR-INV-16 — the balance can never become negative.
-     */
     const signed = new Decimal(prepared.qty_signed);
 
-    if (signed.isNegative()) {
-      const balance = new Decimal(
-        await this.stockMovementsRepository.sumItemWarehouse(
-          trx,
-          prepared.item_id,
-          prepared.warehouse_id,
-        ),
+    const parts = signed.gt(0)
+      ? await this.allocateInflow(trx, prepared, item, context.actorUserId)
+      : await this.allocateOutflow(trx, prepared, item, warehouse, context);
+
+    const movementGroupId = randomUUID();
+    const isSplit = parts.length > 1;
+
+    const rows: StockMovement[] = [];
+
+    for (const [index, part] of parts.entries()) {
+      const partSigned = signed.isNegative() ? part.qty.negated() : part.qty;
+
+      /*
+       * One row keeps the quantity/unit as entered. When FEFO splits a
+       * request, each row is recorded in the item base unit.
+       */
+      const qtyEntered = isSplit
+        ? prepared.movement_type === 'adjustment'
+          ? partSigned
+          : part.qty
+        : new Decimal(prepared.qty_entered);
+
+      const record: CreateStockMovementRecord = {
+        branch_id: warehouse.branch_id,
+        warehouse_id: warehouse.id,
+        item_id: prepared.item_id,
+        movement_type: prepared.movement_type,
+        qty_entered: qtyEntered.toFixed(4),
+        uom_entered_id: isSplit ? item.base_uom_id : prepared.uom_entered_id,
+        qty_signed: partSigned.toFixed(4),
+        batch_id: part.batch_id,
+        movement_group_id: movementGroupId,
+        reason: prepared.reason,
+        reversed_movement_id: prepared.reversed_movement_id,
+        source_type: prepared.source_type,
+        source_ref_id: prepared.source_ref_id,
+        client_generated_id: index === 0 ? context.clientGeneratedId : null,
+        created_by: context.actorUserId,
+      };
+
+      rows.push(await this.stockMovementsRepository.insert(trx, record));
+    }
+
+    return rows;
+  }
+
+  /*
+   * Stock added: receive / positive adjustment / reversal of an outflow.
+   */
+  private async allocateInflow(
+    trx: Knex.Transaction,
+    prepared: PreparedMovement,
+    item: LockedItemRow,
+    actorUserId: string,
+  ): Promise<AllocationPart[]> {
+    const qty = new Decimal(prepared.qty_signed);
+
+    if (prepared.new_batch) {
+      const batchId = await this.stockMovementsRepository.insertBatch(trx, {
+        item_id: item.id,
+        batch_no: prepared.new_batch.batch_no,
+        supplier_batch_ref: prepared.new_batch.supplier_batch_ref,
+        expiry_date: prepared.new_batch.expiry_date,
+        qty_received: qty.toFixed(4),
+        source_type: prepared.movement_type,
+        created_by: actorUserId,
+      });
+
+      return [{ batch_id: batchId, qty }];
+    }
+
+    if (prepared.batch_id && !prepared.reversed_movement_id) {
+      await this.getBatchOfItem(trx, prepared.batch_id, item.id);
+    }
+
+    return [{ batch_id: prepared.batch_id, qty }];
+  }
+
+  /*
+   * Stock removed: issue / waste / negative adjustment / reversal of an
+   * inflow. BR-INV-16 + project decision on negative stock.
+   */
+  private async allocateOutflow(
+    trx: Knex.Transaction,
+    prepared: PreparedMovement,
+    item: LockedItemRow,
+    warehouse: MovementWarehouseRow,
+    context: PostingContext,
+  ): Promise<AllocationPart[]> {
+    const needed = new Decimal(prepared.qty_signed).abs();
+
+    const allowNegative =
+      item.allow_negative_stock &&
+      (await this.stockMovementsRepository.getAllowNegativeSetting(trx));
+
+    const total = new Decimal(
+      await this.stockMovementsRepository.sumItemWarehouse(
+        trx,
+        item.id,
+        warehouse.id,
+      ),
+    );
+
+    const assertTotal = (): void => {
+      if (!allowNegative && total.minus(needed).isNegative()) {
+        throw this.insufficientStock(total, needed);
+      }
+    };
+
+    /*
+     * Reversal of an inflow: same batch as the original. A batch can
+     * never go below zero.
+     */
+    if (prepared.reversed_movement_id) {
+      assertTotal();
+
+      if (prepared.batch_id) {
+        await this.assertBatchQty(trx, prepared.batch_id, warehouse.id, needed);
+      }
+
+      return [{ batch_id: prepared.batch_id, qty: needed }];
+    }
+
+    const today = await fetchRestaurantToday(trx);
+    const isIssue = prepared.movement_type === 'issue';
+
+    const batches = await this.stockMovementsRepository.findBatchRemainings(
+      trx,
+      item.id,
+      warehouse.id,
+    );
+
+    /*
+     * FEFO candidates: not blocked, quantity left, and for an issue
+     * not expired (expired stock leaves only as waste/adjustment).
+     */
+    const usable = batches.filter(
+      (row) =>
+        !row.is_blocked &&
+        new Decimal(row.qty).gt(0) &&
+        (!isIssue || daysBetween(today, row.expiry_date) >= 0),
+    );
+
+    if (prepared.batch_id) {
+      assertTotal();
+
+      await this.validateExplicitBatch(
+        trx,
+        prepared,
+        item,
+        warehouse,
+        usable,
+        today,
+        needed,
+        context,
       );
 
-      if (balance.plus(signed).isNegative()) {
+      return [{ batch_id: prepared.batch_id, qty: needed }];
+    }
+
+    assertTotal();
+
+    /*
+     * FR-INV-004 — FEFO: earliest expiry first.
+     */
+    const parts: AllocationPart[] = [];
+    let remaining = needed;
+
+    for (const row of usable) {
+      if (!remaining.gt(0)) {
+        break;
+      }
+
+      const take = Decimal.min(remaining, new Decimal(row.qty));
+
+      parts.push({ batch_id: row.batch_id, qty: take });
+      remaining = remaining.minus(take);
+    }
+
+    /*
+     * Stock without a batch (movements from before batches existed).
+     */
+    const batchedTotal = batches.reduce(
+      (sum, row) => sum.plus(row.qty),
+      new Decimal(0),
+    );
+    const unbatched = total.minus(batchedTotal);
+
+    if (remaining.gt(0) && unbatched.gt(0)) {
+      const take = Decimal.min(remaining, unbatched);
+
+      parts.push({ batch_id: null, qty: take });
+      remaining = remaining.minus(take);
+    }
+
+    if (remaining.gt(0)) {
+      if (!allowNegative) {
+        /*
+         * Enough stock in total, but only in blocked/expired batches.
+         */
         throw new ConflictException({
-          code: 'INSUFFICIENT_STOCK',
-          message: 'Insufficient stock for this movement.',
-          qty_on_hand: balance.toFixed(4),
-          qty_requested: signed.abs().toFixed(4),
+          code: 'NO_AVAILABLE_BATCH',
+          message:
+            'Stock exists only in blocked or expired batches. Choose a batch explicitly or use waste.',
+          qty_on_hand: total.toFixed(4),
+          qty_available: needed.minus(remaining).toFixed(4),
+          qty_requested: needed.toFixed(4),
         });
+      }
+
+      /*
+       * Negative stock allowed (setting + item): the uncovered part is
+       * posted without a batch.
+       */
+      parts.push({ batch_id: null, qty: remaining });
+    }
+
+    return parts;
+  }
+
+  /*
+   * An outflow on a batch chosen by the user.
+   */
+  private async validateExplicitBatch(
+    trx: Knex.Transaction,
+    prepared: PreparedMovement,
+    item: LockedItemRow,
+    warehouse: MovementWarehouseRow,
+    usable: BatchRemainingRow[],
+    today: string,
+    needed: Decimal,
+    context: PostingContext,
+  ): Promise<void> {
+    const batchId = prepared.batch_id as string;
+    const batch = await this.getBatchOfItem(trx, batchId, item.id);
+
+    if (prepared.movement_type === 'issue') {
+      if (batch.is_blocked) {
+        throw new ConflictException({
+          code: 'BATCH_BLOCKED',
+          message: 'This batch is blocked and cannot be issued.',
+        });
+      }
+
+      if (daysBetween(today, batch.expiry_date) < 0) {
+        throw new UnprocessableEntityException({
+          code: 'BATCH_EXPIRED',
+          message: 'This batch is expired. Record it as waste instead.',
+        });
+      }
+
+      /*
+       * BR-INV-06 — choosing a batch other than the FEFO batch needs
+       * inv.movement.override_fefo and a reason.
+       */
+      const fefoBatchId = usable[0]?.batch_id;
+
+      if (fefoBatchId !== undefined && fefoBatchId !== batchId) {
+        const allowed = hasPermissionForBranch(
+          context.assignments,
+          OVERRIDE_FEFO_PERMISSION,
+          warehouse.branch_id,
+        );
+
+        if (!allowed) {
+          throw new ForbiddenException({
+            code: 'FEFO_OVERRIDE_NOT_ALLOWED',
+            message: `Permission '${OVERRIDE_FEFO_PERMISSION}' is required to issue from a batch other than the FEFO batch.`,
+            fefo_batch_id: fefoBatchId,
+          });
+        }
+
+        if (!prepared.reason || prepared.reason.length < 3) {
+          throw new UnprocessableEntityException({
+            code: 'OVERRIDE_REASON_REQUIRED',
+            message: 'A reason is required to override FEFO.',
+            fefo_batch_id: fefoBatchId,
+          });
+        }
       }
     }
 
-    const record: CreateStockMovementRecord = {
-      branch_id: warehouse.branch_id,
-      warehouse_id: warehouse.id,
-      item_id: prepared.item_id,
-      movement_type: prepared.movement_type,
-      qty_entered: prepared.qty_entered,
-      uom_entered_id: prepared.uom_entered_id,
-      qty_signed: prepared.qty_signed,
-      reversed_movement_id: prepared.reversed_movement_id,
-      source_type: prepared.source_type,
-      source_ref_id: prepared.source_ref_id,
-      client_generated_id: clientGeneratedId,
-      created_by: actorUserId,
-    };
+    await this.assertBatchQty(trx, batchId, warehouse.id, needed);
+  }
 
-    return this.stockMovementsRepository.insert(trx, record);
+  private async getBatchOfItem(
+    trx: Knex.Transaction,
+    batchId: string,
+    itemId: string,
+  ): Promise<MovementBatchRow> {
+    const batch = await this.stockMovementsRepository.findBatch(trx, batchId);
+
+    if (!batch || batch.item_id !== itemId) {
+      throw new NotFoundException({
+        code: 'BATCH_NOT_FOUND',
+        message: 'Batch was not found for this item.',
+      });
+    }
+
+    return batch;
+  }
+
+  private async assertBatchQty(
+    trx: Knex.Transaction,
+    batchId: string,
+    warehouseId: string,
+    needed: Decimal,
+  ): Promise<void> {
+    const available = new Decimal(
+      await this.stockMovementsRepository.sumBatchWarehouse(
+        trx,
+        batchId,
+        warehouseId,
+      ),
+    );
+
+    if (available.lessThan(needed)) {
+      throw new ConflictException({
+        code: 'INSUFFICIENT_BATCH_STOCK',
+        message: 'Not enough quantity in this batch in this warehouse.',
+        batch_id: batchId,
+        qty_in_batch: available.toFixed(4),
+        qty_requested: needed.toFixed(4),
+      });
+    }
+  }
+
+  private async buildResult(
+    rows: StockMovement[],
+  ): Promise<MovementPostingResult> {
+    const first = rows[0];
+
+    if (!first) {
+      throw new Error('Movement group has no rows.');
+    }
+
+    const batchIds = [
+      ...new Set(
+        rows
+          .map((row) => row.batch_id)
+          .filter((id): id is string => id !== null),
+      ),
+    ];
+
+    const batches =
+      await this.stockMovementsRepository.findBatchesByIds(batchIds);
+    const batchById = new Map(batches.map((batch) => [batch.id, batch]));
+
+    const allocations: MovementAllocation[] = rows.map((row) => {
+      const batch = row.batch_id ? batchById.get(row.batch_id) : undefined;
+
+      return {
+        movement_id: row.id,
+        batch_id: row.batch_id,
+        batch_no: batch?.batch_no ?? null,
+        expiry_date: batch?.expiry_date ?? null,
+        qty_signed: new Decimal(row.qty_signed).toFixed(4),
+      };
+    });
+
+    const total = rows.reduce(
+      (sum, row) => sum.plus(row.qty_signed),
+      new Decimal(0),
+    );
+
+    return {
+      movement_group_id: first.movement_group_id,
+      movement_type: first.movement_type,
+      item_id: first.item_id,
+      warehouse_id: first.warehouse_id,
+      branch_id: first.branch_id,
+      qty_signed_total: total.toFixed(4),
+      allocations,
+      movements: rows,
+    };
   }
 
   private async convertToBase(
@@ -557,6 +1054,18 @@ export class StockMovementsService {
     }
 
     return baseQty;
+  }
+
+  private insufficientStock(
+    onHand: Decimal,
+    requested: Decimal,
+  ): ConflictException {
+    return new ConflictException({
+      code: 'INSUFFICIENT_STOCK',
+      message: 'Insufficient stock for this movement.',
+      qty_on_hand: onHand.toFixed(4),
+      qty_requested: requested.toFixed(4),
+    });
   }
 
   private itemNotFoundOrInactive(): UnprocessableEntityException {

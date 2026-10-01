@@ -35,8 +35,10 @@ export class StockMovementsController {
   constructor(private readonly stockMovementsService: StockMovementsService) {}
 
   /*
-   * FR-INV-001 / FR-INV-005 — create a movement or a reversing
+   * FR-INV-001 / 003 / 004 / 005 — create a movement or a reversing
    * movement (reversed_movement_id). Requires Idempotency-Key.
+   * Returns the movement group (FEFO may split one request over
+   * several batches).
    */
   @Post('movements')
   @HttpCode(HttpStatus.CREATED)
@@ -61,6 +63,7 @@ export class StockMovementsController {
       idempotencyKey,
       currentUser.claims.sub,
       scope,
+      currentUser.authorization.assignments,
     );
   }
 

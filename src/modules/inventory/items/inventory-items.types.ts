@@ -14,6 +14,12 @@ export interface InventoryItem {
 
   requires_batch_tracking: boolean;
 
+  /*
+   * Project decision: negative stock needs this AND the restaurant
+   * setting (inv_settings.allow_negative_stock).
+   */
+  allow_negative_stock: boolean;
+
   costing_method: InventoryCostingMethod;
 
   moving_avg_cost: string;
@@ -40,6 +46,8 @@ export interface CreateInventoryItemRecord {
 
   requires_batch_tracking: boolean;
 
+  allow_negative_stock: boolean;
+
   costing_method: InventoryCostingMethod;
 
   moving_avg_cost: number;
@@ -59,6 +67,7 @@ export interface UpdateInventoryItemRecord {
   sku?: string;
   name?: string;
   status?: InventoryItemStatus;
+  allow_negative_stock?: boolean;
 }
 
 export interface InventoryItemListFilters {

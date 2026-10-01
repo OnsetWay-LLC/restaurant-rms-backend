@@ -1,5 +1,7 @@
 import {
+  IsDateString,
   IsIn,
+  IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
@@ -66,4 +68,40 @@ export class CreateStockMovementDto {
   @IsOptional()
   @IsUUID()
   source_ref_id?: string;
+
+  /*
+   * FR-INV-003 — batch data.
+   * receive: batch_no + expiry_date required (a new batch is created).
+   * adjustment (+): batch_id of an existing batch, or batch_no +
+   *                 expiry_date for a new batch.
+   * issue / waste / adjustment (-): optional batch_id; without it the
+   *                 quantity is allocated by FEFO (FR-INV-004).
+   */
+  @IsOptional()
+  @IsUUID()
+  batch_id?: string;
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  batch_no?: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  expiry_date?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  supplier_batch_ref?: string;
+
+  /*
+   * Free-text note. Required when an issue overrides FEFO
+   * (BR-INV-06).
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
 }

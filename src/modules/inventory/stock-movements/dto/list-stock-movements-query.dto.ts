@@ -40,6 +40,10 @@ export class ListStockMovementsQueryDto {
 
   @IsOptional()
   @IsUUID()
+  batch_id?: string;
+
+  @IsOptional()
+  @IsUUID()
   branch_id?: string;
 
   @IsOptional()

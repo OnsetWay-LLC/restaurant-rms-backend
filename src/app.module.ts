@@ -12,6 +12,8 @@ import { SecurityAccessModule } from './modules/security-access/security-access.
 import { UomModule } from './modules/uom/uom.module';
 import { InventoryItemsModule } from './modules/inventory/items/inventory-items.module';
 import { StockMovementsModule } from './modules/inventory/stock-movements/stock-movements.module';
+import { InventoryBatchesModule } from './modules/inventory/batches/inventory-batches.module';
+import { InventorySettingsModule } from './modules/inventory/settings/inventory-settings.module';
 import { PositionsModule } from './modules/hr/positions/positions.module';
 import { EmployeesModule } from './modules/hr/employees/employees.module';
 @Module({
@@ -29,6 +31,8 @@ import { EmployeesModule } from './modules/hr/employees/employees.module';
     UomModule,
     InventoryItemsModule,
     StockMovementsModule,
+    InventoryBatchesModule,
+    InventorySettingsModule,
     PositionsModule,
     EmployeesModule,
   ],

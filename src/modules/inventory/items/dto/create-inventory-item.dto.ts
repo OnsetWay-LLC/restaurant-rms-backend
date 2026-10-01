@@ -28,9 +28,20 @@ export class CreateInventoryItemDto {
   @IsUUID()
   base_uom_id!: string;
 
+  /*
+   * Project decision: every item is batch-tracked. Kept for backward
+   * compatibility; the value is ignored and always stored as true.
+   */
   @IsOptional()
   @IsBoolean()
   requires_batch_tracking?: boolean;
+
+  /*
+   * Negative stock for this item (also needs the restaurant setting).
+   */
+  @IsOptional()
+  @IsBoolean()
+  allow_negative_stock?: boolean;
 
   @IsOptional()
   @IsIn(['fifo', 'weighted_average'])

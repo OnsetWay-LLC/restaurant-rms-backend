@@ -45,6 +45,18 @@ export interface StockMovement {
   unit_cost: string | null;
   total_cost: string | null;
 
+  /*
+   * FR-INV-003 — batch of this row (NULL = legacy / unbatched stock).
+   */
+  batch_id: string | null;
+
+  /*
+   * All rows created by one API request share this id.
+   */
+  movement_group_id: string | null;
+
+  reason: string | null;
+
   transfer_group_id: string | null;
   reversed_movement_id: string | null;
 
@@ -75,18 +87,74 @@ export interface CreateStockMovementRecord {
   uom_entered_id: string;
   qty_signed: string;
 
+  batch_id: string | null;
+  movement_group_id: string;
+  reason: string | null;
+
   reversed_movement_id: string | null;
 
   source_type: string;
   source_ref_id: string | null;
 
-  client_generated_id: string;
+  /*
+   * Only the first row of a group carries the Idempotency-Key.
+   */
+  client_generated_id: string | null;
 
   created_by: string | null;
 }
 
+/*
+ * POST /inventory/movements response (FR-INV-004: one request may
+ * be split over several batches by FEFO).
+ */
+export interface MovementAllocation {
+  movement_id: string;
+  batch_id: string | null;
+  batch_no: string | null;
+  expiry_date: string | null;
+  qty_signed: string;
+}
+
+export interface MovementPostingResult {
+  movement_group_id: string | null;
+  movement_type: StockMovementType;
+  item_id: string;
+  warehouse_id: string;
+  branch_id: string | null;
+  qty_signed_total: string;
+  allocations: MovementAllocation[];
+  movements: StockMovement[];
+}
+
+/*
+ * Remaining quantity of one batch in one warehouse.
+ */
+export interface BatchRemainingRow {
+  batch_id: string;
+  batch_no: string;
+  expiry_date: string;
+  received_at: Date;
+  is_blocked: boolean;
+  qty: string;
+}
+
+export interface MovementBatchRow {
+  id: string;
+  item_id: string;
+  batch_no: string;
+  expiry_date: string;
+  is_blocked: boolean;
+}
+
+export interface AllowNegativeSettingRow {
+  id: number;
+  allow_negative_stock: boolean;
+}
+
 export interface StockMovementListFilters {
   item_id?: string;
+  batch_id?: string;
   warehouse_id?: string;
   branch_id?: string;
   movement_type?: StockMovementType;
@@ -150,6 +218,7 @@ export interface LockedItemRow {
   id: string;
   base_uom_id: string;
   status: 'active' | 'archived';
+  allow_negative_stock: boolean;
 }
 
 export interface MovementWarehouseRow {

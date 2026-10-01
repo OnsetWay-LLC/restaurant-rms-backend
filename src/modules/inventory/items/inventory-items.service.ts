@@ -133,7 +133,12 @@ export class InventoryItemsService {
 
       base_uom_id: baseUom.id,
 
-      requires_batch_tracking: dto.requires_batch_tracking ?? false,
+      /*
+       * Project decision: every item is batch-tracked (FR-INV-003).
+       */
+      requires_batch_tracking: true,
+
+      allow_negative_stock: dto.allow_negative_stock ?? false,
 
       costing_method: dto.costing_method ?? 'weighted_average',
 
@@ -204,6 +209,13 @@ export class InventoryItemsService {
       }
 
       changes.status = dto.status;
+    }
+
+    if (
+      dto.allow_negative_stock !== undefined &&
+      dto.allow_negative_stock !== item.allow_negative_stock
+    ) {
+      changes.allow_negative_stock = dto.allow_negative_stock;
     }
 
     if (Object.keys(changes).length === 0) {

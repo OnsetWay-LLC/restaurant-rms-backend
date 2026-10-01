@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   IsIn,
   IsNotEmpty,
   IsOptional,
@@ -31,4 +32,8 @@ export class UpdateInventoryItemDto {
   @IsOptional()
   @IsIn(['active', 'archived'])
   status?: InventoryItemStatus;
+
+  @IsOptional()
+  @IsBoolean()
+  allow_negative_stock?: boolean;
 }
