@@ -38,6 +38,7 @@ export interface CreateInventoryBatchRecord {
   supplier_batch_ref: string | null;
   expiry_date: string;
   qty_received: string;
+  unit_cost: string | null;
   source_type: string;
   created_by: string | null;
 }

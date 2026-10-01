@@ -68,6 +68,7 @@ export interface UpdateInventoryItemRecord {
   name?: string;
   status?: InventoryItemStatus;
   allow_negative_stock?: boolean;
+  costing_method?: InventoryCostingMethod;
 }
 
 export interface InventoryItemListFilters {

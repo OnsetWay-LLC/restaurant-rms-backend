@@ -9,6 +9,7 @@ import type { CreateInventoryBatchRecord } from '../batches/inventory-batches.ty
 
 import type {
   AllowNegativeSettingRow,
+  BatchCostRow,
   BatchRemainingRow,
   CreateStockMovementRecord,
   ItemWarehouseBalance,
@@ -19,6 +20,7 @@ import type {
   StockBalanceRow,
   StockMovement,
   StockMovementListFilters,
+  ValuationLayerRow,
 } from './stock-movements.types';
 
 const APP_SCHEMA = 'app';
@@ -54,7 +56,14 @@ export class StockMovementsRepository {
   ): Promise<LockedItemRow | undefined> {
     return trx<LockedItemRow>('inv_items')
       .withSchema(APP_SCHEMA)
-      .select('id', 'base_uom_id', 'status', 'allow_negative_stock')
+      .select(
+        'id',
+        'base_uom_id',
+        'status',
+        'allow_negative_stock',
+        'costing_method',
+        'moving_avg_cost',
+      )
       .where({ id: itemId })
       .forUpdate()
       .first();
@@ -64,7 +73,14 @@ export class StockMovementsRepository {
     return this.databaseService
       .getConnection()<LockedItemRow>('inv_items')
       .withSchema(APP_SCHEMA)
-      .select('id', 'base_uom_id', 'status', 'allow_negative_stock')
+      .select(
+        'id',
+        'base_uom_id',
+        'status',
+        'allow_negative_stock',
+        'costing_method',
+        'moving_avg_cost',
+      )
       .where({ id: itemId })
       .first();
   }
@@ -135,7 +151,14 @@ export class StockMovementsRepository {
   ): Promise<MovementBatchRow | undefined> {
     return trx<MovementBatchRow>('inv_batches')
       .withSchema(APP_SCHEMA)
-      .select('id', 'item_id', 'batch_no', 'expiry_date', 'is_blocked')
+      .select(
+        'id',
+        'item_id',
+        'batch_no',
+        'expiry_date',
+        'is_blocked',
+        'unit_cost',
+      )
       .where({ id: batchId })
       .first();
   }
@@ -148,8 +171,78 @@ export class StockMovementsRepository {
     return this.databaseService
       .getConnection()<MovementBatchRow>('inv_batches')
       .withSchema(APP_SCHEMA)
-      .select('id', 'item_id', 'batch_no', 'expiry_date', 'is_blocked')
+      .select(
+        'id',
+        'item_id',
+        'batch_no',
+        'expiry_date',
+        'is_blocked',
+        'unit_cost',
+      )
       .whereIn('id', ids);
+  }
+
+  findBatchCosts(
+    trx: Knex.Transaction,
+    ids: string[],
+  ): Promise<BatchCostRow[]> {
+    if (ids.length === 0) {
+      return Promise.resolve([]);
+    }
+
+    return trx<BatchCostRow>('inv_batches')
+      .withSchema(APP_SCHEMA)
+      .select('id', 'unit_cost')
+      .whereIn('id', ids);
+  }
+
+  /*
+   * FR-INV-006 — item quantity in all warehouses (weighted average).
+   */
+  async sumItem(trx: Knex.Transaction, itemId: string): Promise<string> {
+    const rows = await trx(TABLE_NAME)
+      .withSchema(APP_SCHEMA)
+      .where({ item_id: itemId })
+      .sum<SumRow[]>('qty_signed as qty');
+
+    return rows[0]?.qty ?? '0';
+  }
+
+  async updateItemMovingAverage(
+    trx: Knex.Transaction,
+    itemId: string,
+    movingAvgCost: string,
+  ): Promise<void> {
+    await trx('inv_items').withSchema(APP_SCHEMA).where({ id: itemId }).update({
+      moving_avg_cost: movingAvgCost,
+      updated_at: trx.fn.now(),
+    });
+  }
+
+  /*
+   * FR-INV-006 — valuation layers: every batch with stock left, in all
+   * warehouses visible to the user.
+   */
+  async findValuationLayers(
+    itemId: string,
+    scope: DataScope,
+  ): Promise<ValuationLayerRow[]> {
+    const query = this.databaseService
+      .getConnection()
+      .from(`${APP_SCHEMA}.${TABLE_NAME} as m`)
+      .join(`${APP_SCHEMA}.inv_batches as b`, 'b.id', 'm.batch_id')
+      .where('m.item_id', itemId)
+      .select('b.id as batch_id', 'b.batch_no', 'b.expiry_date', 'b.unit_cost')
+      .sum('m.qty_signed as qty_on_hand')
+      .groupBy('b.id', 'b.batch_no', 'b.expiry_date', 'b.unit_cost')
+      .havingRaw('SUM(m.qty_signed) <> 0')
+      .orderBy('b.expiry_date', 'asc');
+
+    applyBranchScope(query, 'm.branch_id', scope);
+
+    const rows = (await query) as ValuationLayerRow[];
+
+    return rows;
   }
 
   async insertBatch(

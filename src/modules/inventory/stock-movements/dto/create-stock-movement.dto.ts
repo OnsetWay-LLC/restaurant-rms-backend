@@ -104,4 +104,13 @@ export class CreateStockMovementDto {
   @IsString()
   @MaxLength(500)
   reason?: string;
+
+  /*
+   * FR-INV-006 — price of ONE entered unit (e.g. one carton).
+   * Required for receive; optional for a positive adjustment;
+   * not allowed when stock leaves (the cost is calculated).
+   */
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 4, allowNaN: false, allowInfinity: false })
+  unit_cost?: number;
 }

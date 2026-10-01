@@ -87,6 +87,12 @@ export interface CreateStockMovementRecord {
   uom_entered_id: string;
   qty_signed: string;
 
+  /*
+   * FR-INV-006 / BR-INV-09 — frozen at posting time.
+   */
+  unit_cost: string;
+  total_cost: string;
+
   batch_id: string | null;
   movement_group_id: string;
   reason: string | null;
@@ -145,6 +151,42 @@ export interface MovementBatchRow {
   batch_no: string;
   expiry_date: string;
   is_blocked: boolean;
+  unit_cost: string | null;
+}
+
+export interface BatchCostRow {
+  id: string;
+  unit_cost: string | null;
+}
+
+/*
+ * FR-INV-006 — GET /inventory/items/:id/valuation
+ */
+export interface ValuationLayer {
+  batch_id: string;
+  batch_no: string;
+  expiry_date: string;
+  unit_cost: string | null;
+  qty_on_hand: string;
+  value: string;
+}
+
+export interface ItemValuationResult {
+  item_id: string;
+  costing_method: 'fifo' | 'weighted_average';
+  moving_avg_cost: string;
+  qty_on_hand: string;
+  total_value: string;
+  layers: ValuationLayer[];
+  unbatched_qty: string;
+}
+
+export interface ValuationLayerRow {
+  batch_id: string;
+  batch_no: string;
+  expiry_date: string;
+  unit_cost: string | null;
+  qty_on_hand: string;
 }
 
 export interface AllowNegativeSettingRow {
@@ -219,6 +261,8 @@ export interface LockedItemRow {
   base_uom_id: string;
   status: 'active' | 'archived';
   allow_negative_stock: boolean;
+  costing_method: 'fifo' | 'weighted_average';
+  moving_avg_cost: string;
 }
 
 export interface MovementWarehouseRow {

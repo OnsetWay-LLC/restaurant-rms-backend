@@ -31,6 +31,7 @@ import type {
   BatchRemainingRow,
   CreateStockMovementRecord,
   ItemBalanceResult,
+  ItemValuationResult,
   LockedItemRow,
   MovementAllocation,
   MovementBatchRow,
@@ -113,14 +114,36 @@ interface PreparedMovement {
   batch_id: string | null;
   new_batch: NewBatchInput | null;
   reason: string | null;
+
+  /*
+   * FR-INV-006 — cost per item BASE unit entered with stock added
+   * (receive / positive adjustment). NULL = use the current cost.
+   */
+  unit_cost_base: string | null;
+
+  /*
+   * Reversal: the cost of the original row, reused unchanged
+   * (BR-INV-09 — posted costs never change).
+   */
+  original_unit_cost: string | null;
 }
 
 /*
  * One row to insert: batch_id NULL = unbatched / negative remainder.
  */
+interface RawPart {
+  batch_id: string | null;
+  qty: Decimal;
+}
+
 interface AllocationPart {
   batch_id: string | null;
   qty: Decimal;
+
+  /*
+   * FR-INV-006 — unit cost (base unit) frozen on the row.
+   */
+  unit_cost: Decimal;
 }
 
 interface PostingContext {
@@ -309,6 +332,75 @@ export class StockMovementsService {
     };
   }
 
+  /*
+   * FR-INV-006 — GET /inventory/items/:id/valuation
+   * weighted_average: qty × moving average.
+   * fifo: Σ batch qty × batch cost (unbatched stock at the average).
+   * Only warehouses inside the user's scope are counted.
+   */
+  async getItemValuation(
+    itemId: string,
+    scope: DataScope,
+  ): Promise<ItemValuationResult> {
+    const item =
+      await this.stockMovementsRepository.findItemForMovement(itemId);
+
+    if (!item) {
+      throw new NotFoundException({
+        code: 'ITEM_NOT_FOUND',
+        message: 'Inventory item was not found.',
+      });
+    }
+
+    const [warehouses, layerRows] = await Promise.all([
+      this.stockMovementsRepository.findItemWarehouseBalances(itemId, scope),
+      this.stockMovementsRepository.findValuationLayers(itemId, scope),
+    ]);
+
+    const avg = new Decimal(item.moving_avg_cost);
+
+    const qtyOnHand = warehouses.reduce(
+      (sum, row) => sum.plus(row.qty_on_hand),
+      new Decimal(0),
+    );
+
+    const layers = layerRows.map((row) => {
+      const cost = row.unit_cost !== null ? new Decimal(row.unit_cost) : avg;
+
+      return {
+        batch_id: row.batch_id,
+        batch_no: row.batch_no,
+        expiry_date: row.expiry_date,
+        unit_cost: row.unit_cost,
+        qty_on_hand: new Decimal(row.qty_on_hand).toFixed(4),
+        value: new Decimal(row.qty_on_hand).times(cost).toFixed(4),
+      };
+    });
+
+    const batchedQty = layerRows.reduce(
+      (sum, row) => sum.plus(row.qty_on_hand),
+      new Decimal(0),
+    );
+    const unbatchedQty = qtyOnHand.minus(batchedQty);
+
+    const totalValue =
+      item.costing_method === 'fifo'
+        ? layers
+            .reduce((sum, layer) => sum.plus(layer.value), new Decimal(0))
+            .plus(unbatchedQty.times(avg))
+        : qtyOnHand.times(avg);
+
+    return {
+      item_id: item.id,
+      costing_method: item.costing_method,
+      moving_avg_cost: avg.toFixed(4),
+      qty_on_hand: qtyOnHand.toFixed(4),
+      total_value: totalValue.toFixed(4),
+      layers,
+      unbatched_qty: unbatchedQty.toFixed(4),
+    };
+  }
+
   private validateIdempotencyKey(key: string | undefined): string {
     if (!key || !UUID_PATTERN.test(key)) {
       throw new BadRequestException([
@@ -402,6 +494,14 @@ export class StockMovementsService {
 
     const signedQty = isInflow ? baseQty : baseQty.negated();
 
+    const unitCostBase = this.resolveEnteredUnitCost(
+      dto,
+      movementType,
+      isInflow,
+      qty.abs(),
+      baseQty,
+    );
+
     return {
       item_id: itemId,
       warehouse_id: warehouseId,
@@ -415,7 +515,61 @@ export class StockMovementsService {
       batch_id: batchInput.batch_id,
       new_batch: batchInput.new_batch,
       reason: dto.reason?.trim() || null,
+      unit_cost_base: unitCostBase,
+      original_unit_cost: null,
     };
+  }
+
+  /*
+   * FR-INV-006 — unit_cost is the price of ONE entered unit
+   * (e.g. one carton). It is stored per item base unit:
+   *   base cost = unit_cost × entered qty ÷ base qty.
+   * receive: required, > 0 (422 INVALID_UNIT_COST).
+   * adjustment (+): optional (default = current item cost).
+   * outflows: not allowed — their cost is computed (BR-INV-09).
+   */
+  private resolveEnteredUnitCost(
+    dto: CreateStockMovementDto,
+    movementType: StockMovementType,
+    isInflow: boolean,
+    enteredQty: Decimal,
+    baseQty: Decimal,
+  ): string | null {
+    if (!isInflow) {
+      if (dto.unit_cost !== undefined) {
+        throw new BadRequestException([
+          'unit_cost is only allowed when stock is added; issue cost is calculated.',
+        ]);
+      }
+
+      return null;
+    }
+
+    if (dto.unit_cost === undefined) {
+      if (movementType === 'receive') {
+        throw new UnprocessableEntityException({
+          code: 'UNIT_COST_REQUIRED',
+          message: 'unit_cost is required for receive movements.',
+        });
+      }
+
+      return null;
+    }
+
+    const unitCost = new Decimal(dto.unit_cost);
+
+    if (!unitCost.gt(0)) {
+      throw new UnprocessableEntityException({
+        code: 'INVALID_UNIT_COST',
+        message: 'unit_cost must be greater than zero.',
+      });
+    }
+
+    return unitCost
+      .times(enteredQty)
+      .dividedBy(baseQty)
+      .toDecimalPlaces(4, Decimal.ROUND_HALF_UP)
+      .toFixed(4);
   }
 
   /*
@@ -516,6 +670,7 @@ export class StockMovementsService {
         'batch_no',
         'expiry_date',
         'supplier_batch_ref',
+        'unit_cost',
       ] as const
     ).filter((field) => dto[field] !== undefined);
 
@@ -550,6 +705,8 @@ export class StockMovementsService {
       batch_id: original.batch_id,
       new_batch: null,
       reason: dto.reason?.trim() || null,
+      unit_cost_base: null,
+      original_unit_cost: original.unit_cost,
     };
   }
 
@@ -629,6 +786,14 @@ export class StockMovementsService {
 
     const signed = new Decimal(prepared.qty_signed);
 
+    /*
+     * FR-INV-006 — item quantity in ALL warehouses before this
+     * movement (the weighted average is per item).
+     */
+    const itemQtyBefore = new Decimal(
+      await this.stockMovementsRepository.sumItem(trx, item.id),
+    );
+
     const parts = signed.gt(0)
       ? await this.allocateInflow(trx, prepared, item, context.actorUserId)
       : await this.allocateOutflow(trx, prepared, item, warehouse, context);
@@ -659,6 +824,8 @@ export class StockMovementsService {
         qty_entered: qtyEntered.toFixed(4),
         uom_entered_id: isSplit ? item.base_uom_id : prepared.uom_entered_id,
         qty_signed: partSigned.toFixed(4),
+        unit_cost: part.unit_cost.toFixed(4),
+        total_cost: part.unit_cost.times(partSigned).toFixed(4),
         batch_id: part.batch_id,
         movement_group_id: movementGroupId,
         reason: prepared.reason,
@@ -672,7 +839,126 @@ export class StockMovementsService {
       rows.push(await this.stockMovementsRepository.insert(trx, record));
     }
 
+    await this.updateMovingAverage(trx, prepared, item, itemQtyBefore, parts);
+
     return rows;
+  }
+
+  /*
+   * FR-INV-006 — weighted average per item, kept for BOTH methods so a
+   * later switch of costing_method needs no recalculation.
+   * - Stock added (receive / + adjustment / reversal of an issue):
+   *     avg = (qty_before × avg + qty × cost) ÷ (qty_before + qty)
+   *     (no stock before → avg = cost)
+   * - Stock leaving: avg = remaining value ÷ remaining qty.
+   */
+  private async updateMovingAverage(
+    trx: Knex.Transaction,
+    prepared: PreparedMovement,
+    item: LockedItemRow,
+    qtyBefore: Decimal,
+    parts: AllocationPart[],
+  ): Promise<void> {
+    const signed = new Decimal(prepared.qty_signed);
+    const avg = new Decimal(item.moving_avg_cost);
+
+    let nextAvg: Decimal | null = null;
+
+    if (signed.gt(0)) {
+      const value = parts.reduce(
+        (sum, part) => sum.plus(part.qty.times(part.unit_cost)),
+        new Decimal(0),
+      );
+      const qtyAfter = qtyBefore.plus(signed);
+
+      nextAvg =
+        qtyBefore.gt(0) && qtyAfter.gt(0)
+          ? qtyBefore.times(avg).plus(value).dividedBy(qtyAfter)
+          : value.dividedBy(signed);
+    } else {
+      /*
+       * Stock leaving: the average stays = remaining value ÷ remaining
+       * qty. With weighted_average the value left equals qty × avg, so
+       * the average does not move; with FIFO (batch cost) or a reversed
+       * receipt it is corrected, keeping a later method switch right.
+       */
+      const value = parts.reduce(
+        (sum, part) => sum.plus(part.qty.times(part.unit_cost)),
+        new Decimal(0),
+      );
+      const qtyAfter = qtyBefore.plus(signed);
+
+      if (qtyAfter.gt(0)) {
+        const remaining = qtyBefore.times(avg).minus(value);
+
+        nextAvg = remaining.gt(0) ? remaining.dividedBy(qtyAfter) : avg;
+      }
+    }
+
+    if (nextAvg === null) {
+      return;
+    }
+
+    const rounded = nextAvg.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+
+    if (!rounded.equals(avg)) {
+      await this.stockMovementsRepository.updateItemMovingAverage(
+        trx,
+        item.id,
+        rounded.toFixed(4),
+      );
+    }
+  }
+
+  /*
+   * FR-INV-006 — cost of stock leaving:
+   * - weighted_average → the item's current moving average.
+   * - fifo → the cost of the batch actually consumed (batches are the
+   *   FIFO layers; FEFO decides the order). Unbatched stock → average.
+   * - reversal → the original row's cost.
+   */
+  private async costOutflowParts(
+    trx: Knex.Transaction,
+    prepared: PreparedMovement,
+    item: LockedItemRow,
+    parts: RawPart[],
+  ): Promise<AllocationPart[]> {
+    const avg = new Decimal(item.moving_avg_cost);
+
+    if (prepared.reversed_movement_id) {
+      const cost =
+        prepared.original_unit_cost !== null
+          ? new Decimal(prepared.original_unit_cost)
+          : avg;
+
+      return parts.map((part) => ({ ...part, unit_cost: cost }));
+    }
+
+    if (item.costing_method !== 'fifo') {
+      return parts.map((part) => ({ ...part, unit_cost: avg }));
+    }
+
+    const batchIds = parts
+      .map((part) => part.batch_id)
+      .filter((id): id is string => id !== null);
+
+    const costs = await this.stockMovementsRepository.findBatchCosts(
+      trx,
+      batchIds,
+    );
+    const costById = new Map(costs.map((row) => [row.id, row.unit_cost]));
+
+    return parts.map((part) => {
+      const batchCost = part.batch_id ? costById.get(part.batch_id) : null;
+
+      return {
+        ...part,
+        unit_cost:
+          batchCost !== null && batchCost !== undefined
+            ? new Decimal(batchCost)
+            : avg,
+      };
+    });
   }
 
   /*
@@ -685,26 +971,62 @@ export class StockMovementsService {
     actorUserId: string,
   ): Promise<AllocationPart[]> {
     const qty = new Decimal(prepared.qty_signed);
+    const avg = new Decimal(item.moving_avg_cost);
+
+    /*
+     * Reversal of an issue: stock comes back at the cost it left with.
+     */
+    if (prepared.reversed_movement_id) {
+      const cost =
+        prepared.original_unit_cost !== null
+          ? new Decimal(prepared.original_unit_cost)
+          : avg;
+
+      return [{ batch_id: prepared.batch_id, qty, unit_cost: cost }];
+    }
 
     if (prepared.new_batch) {
+      const cost =
+        prepared.unit_cost_base !== null
+          ? new Decimal(prepared.unit_cost_base)
+          : avg;
+
       const batchId = await this.stockMovementsRepository.insertBatch(trx, {
         item_id: item.id,
         batch_no: prepared.new_batch.batch_no,
         supplier_batch_ref: prepared.new_batch.supplier_batch_ref,
         expiry_date: prepared.new_batch.expiry_date,
         qty_received: qty.toFixed(4),
+        unit_cost: cost.toFixed(4),
         source_type: prepared.movement_type,
         created_by: actorUserId,
       });
 
-      return [{ batch_id: batchId, qty }];
+      return [{ batch_id: batchId, qty, unit_cost: cost }];
     }
 
-    if (prepared.batch_id && !prepared.reversed_movement_id) {
-      await this.getBatchOfItem(trx, prepared.batch_id, item.id);
+    /*
+     * Positive adjustment on an existing batch: entered cost, else the
+     * batch cost (FIFO) or the average.
+     */
+    let cost =
+      prepared.unit_cost_base !== null
+        ? new Decimal(prepared.unit_cost_base)
+        : avg;
+
+    if (prepared.batch_id) {
+      const batch = await this.getBatchOfItem(trx, prepared.batch_id, item.id);
+
+      if (
+        prepared.unit_cost_base === null &&
+        item.costing_method === 'fifo' &&
+        batch.unit_cost !== null
+      ) {
+        cost = new Decimal(batch.unit_cost);
+      }
     }
 
-    return [{ batch_id: prepared.batch_id, qty }];
+    return [{ batch_id: prepared.batch_id, qty, unit_cost: cost }];
   }
 
   /*
@@ -749,7 +1071,9 @@ export class StockMovementsService {
         await this.assertBatchQty(trx, prepared.batch_id, warehouse.id, needed);
       }
 
-      return [{ batch_id: prepared.batch_id, qty: needed }];
+      return this.costOutflowParts(trx, prepared, item, [
+        { batch_id: prepared.batch_id, qty: needed },
+      ]);
     }
 
     const today = await fetchRestaurantToday(trx);
@@ -786,7 +1110,9 @@ export class StockMovementsService {
         context,
       );
 
-      return [{ batch_id: prepared.batch_id, qty: needed }];
+      return this.costOutflowParts(trx, prepared, item, [
+        { batch_id: prepared.batch_id, qty: needed },
+      ]);
     }
 
     assertTotal();
@@ -794,7 +1120,7 @@ export class StockMovementsService {
     /*
      * FR-INV-004 — FEFO: earliest expiry first.
      */
-    const parts: AllocationPart[] = [];
+    const parts: RawPart[] = [];
     let remaining = needed;
 
     for (const row of usable) {
@@ -846,7 +1172,7 @@ export class StockMovementsService {
       parts.push({ batch_id: null, qty: remaining });
     }
 
-    return parts;
+    return this.costOutflowParts(trx, prepared, item, parts);
   }
 
   /*

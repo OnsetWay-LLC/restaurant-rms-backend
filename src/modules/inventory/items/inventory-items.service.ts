@@ -14,6 +14,7 @@ import { UomUnitsService } from '../../uom/uom-units.service';
 
 import type { CreateInventoryItemDto } from './dto/create-inventory-item.dto';
 import type { ListInventoryItemsQueryDto } from './dto/list-inventory-items-query.dto';
+import type { UpdateCostingMethodDto } from './dto/update-costing-method.dto';
 import type { UpdateInventoryItemDto } from './dto/update-inventory-item.dto';
 
 import { InventoryItemsRepository } from './inventory-items.repository';
@@ -160,6 +161,39 @@ export class InventoryItemsService {
    * because stock movements reject archived items and the
    * remaining qty could never be issued out.
    */
+  /*
+   * FR-INV-006 / BR-INV-08 — change the costing method. Posted
+   * movement costs never change; only future issues use the new
+   * method. The moving average is always kept, so no recalculation
+   * is needed when switching.
+   */
+  async updateCostingMethod(
+    id: string,
+    dto: UpdateCostingMethodDto,
+  ): Promise<InventoryItem> {
+    const item = await this.getItemById(id);
+
+    if (item.costing_method === dto.costing_method) {
+      throw new BadRequestException({
+        code: 'NOTHING_TO_UPDATE',
+        message: 'The item already uses this costing method.',
+      });
+    }
+
+    const updated = await this.inventoryItemsRepository.update(id, {
+      costing_method: dto.costing_method,
+    });
+
+    if (!updated) {
+      throw new NotFoundException({
+        code: 'ITEM_NOT_FOUND',
+        message: 'Inventory item was not found.',
+      });
+    }
+
+    return updated;
+  }
+
   async updateItem(
     id: string,
     dto: UpdateInventoryItemDto,

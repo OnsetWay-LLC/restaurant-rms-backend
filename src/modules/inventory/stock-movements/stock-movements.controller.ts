@@ -117,4 +117,21 @@ export class StockMovementsController {
   ) {
     return this.stockMovementsService.getItemBalance(itemId, scope);
   }
+
+  /*
+   * FR-INV-006 — inventory value of one item.
+   */
+  @Get('items/:id/valuation')
+  @RequirePermission('inv.valuation.view', {
+    scope: 'any',
+  })
+  getItemValuation(
+    @Param('id', ParseUUIDPipe)
+    itemId: string,
+
+    @CurrentDataScope()
+    scope: DataScope,
+  ) {
+    return this.stockMovementsService.getItemValuation(itemId, scope);
+  }
 }

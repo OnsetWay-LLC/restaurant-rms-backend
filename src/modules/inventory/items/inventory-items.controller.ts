@@ -16,6 +16,7 @@ import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
 
 import { CreateInventoryItemDto } from './dto/create-inventory-item.dto';
 import { ListInventoryItemsQueryDto } from './dto/list-inventory-items-query.dto';
+import { UpdateCostingMethodDto } from './dto/update-costing-method.dto';
 import { UpdateInventoryItemDto } from './dto/update-inventory-item.dto';
 
 import { InventoryItemsService } from './inventory-items.service';
@@ -67,5 +68,16 @@ export class InventoryItemsController {
     @Body() dto: UpdateInventoryItemDto,
   ): Promise<InventoryItem> {
     return this.inventoryItemsService.updateItem(id, dto);
+  }
+
+  @Patch(':id/costing-method')
+  @RequirePermission('inv.item.configure', {
+    scope: 'tenant',
+  })
+  updateCostingMethod(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: UpdateCostingMethodDto,
+  ): Promise<InventoryItem> {
+    return this.inventoryItemsService.updateCostingMethod(id, dto);
   }
 }
