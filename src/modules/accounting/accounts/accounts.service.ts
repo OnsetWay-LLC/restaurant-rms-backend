@@ -284,6 +284,21 @@ export class AccountsService {
     this.assertCanHaveChild(parent);
 
     /*
+     * BR-ACC-02 — an account that already has journal lines stays a
+     * leaf (its history would end up on a header account).
+     */
+    if (
+      parent.is_postable &&
+      (await this.accountsRepository.countJournalLines(parent.id, trx)) > 0
+    ) {
+      throw new ConflictException({
+        code: 'PARENT_ACCOUNT_HAS_ENTRIES',
+        message:
+          'This account already has journal entries and cannot get child accounts.',
+      });
+    }
+
+    /*
      * BR-ACC-01 — the type (and normal balance) come from the parent.
      */
     if (dto.account_type && dto.account_type !== parent.account_type) {
@@ -325,8 +340,7 @@ export class AccountsService {
     }
 
     /*
-     * The parent becomes a header account. (Once journal entries
-     * exist, a parent that already has postings cannot get children.)
+     * The parent becomes a header account.
      */
     if (parent.is_postable) {
       await this.accountsRepository.markNotPostable(

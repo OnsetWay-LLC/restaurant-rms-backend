@@ -149,6 +149,20 @@ export class AccountsRepository {
     return Number(rows[0]?.count ?? 0);
   }
 
+  async countJournalLines(
+    accountId: string,
+    trx?: Knex.Transaction,
+  ): Promise<number> {
+    const knex = trx ?? this.databaseService.getConnection();
+
+    const rows = await knex('acc_journal_lines')
+      .withSchema(APP_SCHEMA)
+      .where({ account_id: accountId })
+      .count<AccountCountRow[]>('* as count');
+
+    return Number(rows[0]?.count ?? 0);
+  }
+
   async countMappings(accountId: string): Promise<number> {
     const rows = await this.databaseService
       .getConnection()('acc_account_mappings')

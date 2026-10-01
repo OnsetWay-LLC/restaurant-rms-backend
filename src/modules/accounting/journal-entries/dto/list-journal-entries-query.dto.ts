@@ -1,0 +1,71 @@
+import { Type } from 'class-transformer';
+import {
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
+
+import {
+  JOURNAL_ENTRY_STATUSES,
+  JOURNAL_ENTRY_TYPES,
+} from '../journal-entries.types';
+import type {
+  JournalEntryStatus,
+  JournalEntryType,
+} from '../journal-entries.types';
+
+export class ListJournalEntriesQueryDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
+
+  @IsOptional()
+  @IsIn([...JOURNAL_ENTRY_STATUSES])
+  status?: JournalEntryStatus;
+
+  @IsOptional()
+  @IsIn([...JOURNAL_ENTRY_TYPES])
+  entry_type?: JournalEntryType;
+
+  @IsOptional()
+  @IsUUID()
+  account_id?: string;
+
+  @IsOptional()
+  @IsUUID()
+  branch_id?: string;
+
+  /*
+   * Range on entry_date (YYYY-MM-DD).
+   */
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'from must be YYYY-MM-DD' })
+  from?: string;
+
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'to must be YYYY-MM-DD' })
+  to?: string;
+
+  /*
+   * entry_number or description.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+}
