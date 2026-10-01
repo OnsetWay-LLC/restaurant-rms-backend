@@ -23,9 +23,14 @@ import { MappingsController } from './mappings/mappings.controller';
 import { MappingsRepository } from './mappings/mappings.repository';
 import { MappingsService } from './mappings/mappings.service';
 
+import { ReportsController } from './reports/reports.controller';
+import { ReportsRepository } from './reports/reports.repository';
+import { ReportsService } from './reports/reports.service';
+
 /*
  * ACC — accounting core: chart, mappings (FR-ACC-001..003), journal
- * entries + posting (FR-ACC-004/007/008/009), fiscal periods (FR-ACC-025).
+ * entries + posting (FR-ACC-004/007/008/009), fiscal periods (FR-ACC-025),
+ * general ledger and trial balance (FR-ACC-011/012).
  */
 @Module({
   imports: [DatabaseModule, AuthModule, RestaurantModule],
@@ -36,6 +41,7 @@ import { MappingsService } from './mappings/mappings.service';
     AccSettingsController,
     PeriodsController,
     JournalEntriesController,
+    ReportsController,
   ],
 
   providers: [
@@ -48,6 +54,8 @@ import { MappingsService } from './mappings/mappings.service';
     JournalEntriesService,
     JournalEntriesRepository,
     PostingService,
+    ReportsService,
+    ReportsRepository,
   ],
 
   exports: [AccountsService, MappingsService, FiscalService, PostingService],
