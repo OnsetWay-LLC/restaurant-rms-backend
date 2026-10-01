@@ -14,6 +14,7 @@ import { InventoryItemsModule } from './modules/inventory/items/inventory-items.
 import { StockMovementsModule } from './modules/inventory/stock-movements/stock-movements.module';
 import { InventoryBatchesModule } from './modules/inventory/batches/inventory-batches.module';
 import { InventorySettingsModule } from './modules/inventory/settings/inventory-settings.module';
+import { AccountingModule } from './modules/accounting/accounting.module';
 import { PositionsModule } from './modules/hr/positions/positions.module';
 import { EmployeesModule } from './modules/hr/employees/employees.module';
 @Module({
@@ -33,6 +34,7 @@ import { EmployeesModule } from './modules/hr/employees/employees.module';
     StockMovementsModule,
     InventoryBatchesModule,
     InventorySettingsModule,
+    AccountingModule,
     PositionsModule,
     EmployeesModule,
   ],
