@@ -17,6 +17,7 @@ import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 import type { AuthorizationAssignment } from '../../../auth/authorization/authorization.types';
 import { hasPermissionForBranch } from '../../../auth/authorization/permission-check';
+import { InventoryPostingService } from '../../accounting/inventory-posting/inventory-posting.service';
 import { UomConversionService } from '../../uom/uom-conversion.service';
 
 import { daysBetween, fetchRestaurantToday } from '../batches/batch-status';
@@ -126,6 +127,11 @@ interface PreparedMovement {
    * (BR-INV-09 — posted costs never change).
    */
   original_unit_cost: string | null;
+
+  /*
+   * Phase 3d — supplier of a receipt (copied by a reversal).
+   */
+  supplier_id: string | null;
 }
 
 /*
@@ -158,6 +164,7 @@ export class StockMovementsService {
   constructor(
     private readonly stockMovementsRepository: StockMovementsRepository,
     private readonly uomConversionService: UomConversionService,
+    private readonly inventoryPostingService: InventoryPostingService,
   ) {}
 
   /*
@@ -469,6 +476,8 @@ export class StockMovementsService {
       movementType === 'receive' ||
       (movementType === 'adjustment' && qty.gt(0));
 
+    const supplierId = await this.validateSupplier(dto, movementType);
+
     const batchInput = await this.validateBatchInput(
       dto,
       movementType,
@@ -517,7 +526,55 @@ export class StockMovementsService {
       reason: dto.reason?.trim() || null,
       unit_cost_base: unitCostBase,
       original_unit_cost: null,
+      supplier_id: supplierId,
     };
+  }
+
+  /*
+   * Phase 3d — supplier_id is accepted with receive only.
+   * BR-PUR-11: a blacklisted supplier cannot be used.
+   */
+  private async validateSupplier(
+    dto: CreateStockMovementDto,
+    movementType: StockMovementType,
+  ): Promise<string | null> {
+    if (dto.supplier_id === undefined) {
+      return null;
+    }
+
+    if (movementType !== 'receive') {
+      throw new BadRequestException([
+        'supplier_id is only allowed with receive movements.',
+      ]);
+    }
+
+    const supplier = await this.stockMovementsRepository.findSupplier(
+      dto.supplier_id,
+    );
+
+    if (!supplier) {
+      throw new NotFoundException({
+        code: 'SUPPLIER_NOT_FOUND',
+        message: 'Supplier was not found.',
+      });
+    }
+
+    if (supplier.status === 'blacklisted') {
+      throw new ConflictException({
+        code: 'SUPPLIER_BLACKLISTED',
+        message: 'This supplier is blacklisted.',
+        blacklist_reason: supplier.blacklist_reason,
+      });
+    }
+
+    if (supplier.status !== 'active') {
+      throw new UnprocessableEntityException({
+        code: 'SUPPLIER_INACTIVE',
+        message: 'This supplier is inactive.',
+      });
+    }
+
+    return supplier.id;
   }
 
   /*
@@ -671,6 +728,7 @@ export class StockMovementsService {
         'expiry_date',
         'supplier_batch_ref',
         'unit_cost',
+        'supplier_id',
       ] as const
     ).filter((field) => dto[field] !== undefined);
 
@@ -707,6 +765,7 @@ export class StockMovementsService {
       reason: dto.reason?.trim() || null,
       unit_cost_base: null,
       original_unit_cost: original.unit_cost,
+      supplier_id: original.supplier_id,
     };
   }
 
@@ -834,12 +893,24 @@ export class StockMovementsService {
         source_ref_id: prepared.source_ref_id,
         client_generated_id: index === 0 ? context.clientGeneratedId : null,
         created_by: context.actorUserId,
+        supplier_id: prepared.supplier_id,
       };
 
       rows.push(await this.stockMovementsRepository.insert(trx, record));
     }
 
     await this.updateMovingAverage(trx, prepared, item, itemQtyBefore, parts);
+
+    /*
+     * Phase 3d — automatic journal entry in the same transaction: if it
+     * fails (missing mapping, closed period…) the movement is rolled back.
+     */
+    await this.inventoryPostingService.postMovementGroup(
+      trx,
+      rows,
+      prepared.supplier_id,
+      context.actorUserId,
+    );
 
     return rows;
   }
@@ -1320,7 +1391,13 @@ export class StockMovementsService {
       new Decimal(0),
     );
 
+    const journalEntry = await this.inventoryPostingService.findEntryForGroup(
+      this.stockMovementsRepository.getConnection(),
+      first.movement_group_id,
+    );
+
     return {
+      journal_entry: journalEntry,
       movement_group_id: first.movement_group_id,
       movement_type: first.movement_type,
       item_id: first.item_id,

@@ -113,4 +113,13 @@ export class CreateStockMovementDto {
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 4, allowNaN: false, allowInfinity: false })
   unit_cost?: number;
+
+  /*
+   * Phase 3d — receive only. The supplier's own payable account is the
+   * credit side of the receipt's journal entry. Without a supplier the
+   * receipt is treated as opening stock (credit opening_balances).
+   */
+  @IsOptional()
+  @IsUUID()
+  supplier_id?: string;
 }

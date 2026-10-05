@@ -30,6 +30,7 @@ export interface AccountMappingView {
 
 export interface MappingAccountRow {
   id: string;
+  account_type: string;
   is_active: boolean;
   is_postable: boolean;
 }

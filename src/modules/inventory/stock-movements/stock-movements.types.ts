@@ -64,6 +64,11 @@ export interface StockMovement {
   source_ref_id: string | null;
   external_document_ref: string | null;
 
+  /*
+   * Phase 3d — supplier of a receipt.
+   */
+  supplier_id: string | null;
+
   client_generated_id: string | null;
   local_seq: number | null;
 
@@ -108,6 +113,8 @@ export interface CreateStockMovementRecord {
   client_generated_id: string | null;
 
   created_by: string | null;
+
+  supplier_id: string | null;
 }
 
 /*
@@ -131,6 +138,18 @@ export interface MovementPostingResult {
   qty_signed_total: string;
   allocations: MovementAllocation[];
   movements: StockMovement[];
+
+  /*
+   * Phase 3d — the automatic journal entry (null when accounting is not
+   * set up yet, or the movement has no value).
+   */
+  journal_entry: { id: string; entry_number: string } | null;
+}
+
+export interface MovementSupplierRow {
+  id: string;
+  status: 'active' | 'inactive' | 'blacklisted';
+  blacklist_reason: string | null;
 }
 
 /*

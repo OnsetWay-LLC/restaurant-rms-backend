@@ -264,6 +264,23 @@ export class AccountsService {
     return updated;
   }
 
+  /*
+   * Used inside another module's transaction (e.g. the supplier's own
+   * payable account). Same rules as POST /accounting/accounts.
+   */
+  createChildAccount(
+    trx: Knex.Transaction,
+    parentAccountId: string,
+    name: string,
+    actorUserId: string,
+  ): Promise<Account> {
+    return this.createInTransaction(
+      trx,
+      { parent_account_id: parentAccountId, name },
+      actorUserId,
+    );
+  }
+
   private async createInTransaction(
     trx: Knex.Transaction,
     dto: CreateAccountDto,

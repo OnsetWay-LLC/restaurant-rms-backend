@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '../../../auth/auth.module';
 import { DatabaseModule } from '../../../database/database.module';
 
+import { AccountingModule } from '../../accounting/accounting.module';
 import { UomModule } from '../../uom/uom.module';
 
 import { StockMovementsController } from './stock-movements.controller';
@@ -11,7 +12,13 @@ import { StockMovementsService } from './stock-movements.service';
 import { RestaurantModule } from '../../organization/restaurant/restaurant.module';
 
 @Module({
-  imports: [DatabaseModule, AuthModule, UomModule, RestaurantModule],
+  imports: [
+    DatabaseModule,
+    AuthModule,
+    UomModule,
+    RestaurantModule,
+    AccountingModule,
+  ],
 
   controllers: [StockMovementsController],
 

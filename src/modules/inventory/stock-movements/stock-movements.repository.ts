@@ -21,6 +21,7 @@ import type {
   StockMovement,
   StockMovementListFilters,
   ValuationLayerRow,
+  MovementSupplierRow,
 } from './stock-movements.types';
 
 const APP_SCHEMA = 'app';
@@ -93,6 +94,18 @@ export class StockMovementsRepository {
       .withSchema(APP_SCHEMA)
       .select('id', 'branch_id', 'status')
       .where({ id: warehouseId })
+      .first();
+  }
+
+  /*
+   * Phase 3d — supplier of a receipt.
+   */
+  findSupplier(id: string): Promise<MovementSupplierRow | undefined> {
+    return this.databaseService
+      .getConnection()<MovementSupplierRow>('pur_suppliers')
+      .withSchema(APP_SCHEMA)
+      .select('id', 'status', 'blacklist_reason')
+      .where({ id })
       .first();
   }
 

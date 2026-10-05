@@ -73,7 +73,19 @@ export class MappingsService {
       });
     }
 
-    if (!account.is_active || !account.is_postable) {
+    /*
+     * accounts_payable is the parent of the per-supplier accounts
+     * (team lead decision), so it may be a header account; it must be a
+     * liability account. Every other key needs an active leaf.
+     */
+    if (key === 'accounts_payable') {
+      if (!account.is_active || account.account_type !== 'liability') {
+        throw new UnprocessableEntityException({
+          code: 'INVALID_PAYABLE_ACCOUNT',
+          message: 'accounts_payable must be an active liability account.',
+        });
+      }
+    } else if (!account.is_active || !account.is_postable) {
       throw new UnprocessableEntityException({
         code: 'ACCOUNT_NOT_POSTABLE',
         message: 'Only active leaf accounts can be mapped.',

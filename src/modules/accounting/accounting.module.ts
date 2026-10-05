@@ -14,6 +14,9 @@ import { FiscalRepository } from './fiscal/fiscal.repository';
 import { FiscalService } from './fiscal/fiscal.service';
 import { PeriodsController } from './fiscal/periods.controller';
 
+import { InventoryPostingService } from './inventory-posting/inventory-posting.service';
+import { SupplierAccountsService } from './inventory-posting/supplier-accounts.service';
+
 import { JournalEntriesController } from './journal-entries/journal-entries.controller';
 import { JournalEntriesRepository } from './journal-entries/journal-entries.repository';
 import { JournalEntriesService } from './journal-entries/journal-entries.service';
@@ -30,7 +33,8 @@ import { ReportsService } from './reports/reports.service';
 /*
  * ACC — accounting core: chart, mappings (FR-ACC-001..003), journal
  * entries + posting (FR-ACC-004/007/008/009), fiscal periods (FR-ACC-025),
- * general ledger and trial balance (FR-ACC-011/012).
+ * general ledger and trial balance (FR-ACC-011/012), automatic inventory
+ * postings and supplier payable accounts (phase 3d).
  */
 @Module({
   imports: [DatabaseModule, AuthModule, RestaurantModule],
@@ -56,8 +60,17 @@ import { ReportsService } from './reports/reports.service';
     PostingService,
     ReportsService,
     ReportsRepository,
+    InventoryPostingService,
+    SupplierAccountsService,
   ],
 
-  exports: [AccountsService, MappingsService, FiscalService, PostingService],
+  exports: [
+    AccountsService,
+    MappingsService,
+    FiscalService,
+    PostingService,
+    InventoryPostingService,
+    SupplierAccountsService,
+  ],
 })
 export class AccountingModule {}

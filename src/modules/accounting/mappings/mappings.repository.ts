@@ -69,7 +69,7 @@ export class MappingsRepository {
     return this.databaseService
       .getConnection()<MappingAccountRow>('acc_accounts')
       .withSchema(APP_SCHEMA)
-      .select('id', 'is_active', 'is_postable')
+      .select('id', 'account_type', 'is_active', 'is_postable')
       .where({ id })
       .first();
   }
