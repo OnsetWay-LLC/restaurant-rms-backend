@@ -21,6 +21,7 @@ import { InventoryPostingService } from '../../accounting/inventory-posting/inve
 import { UomConversionService } from '../../uom/uom-conversion.service';
 
 import { daysBetween, fetchRestaurantToday } from '../batches/batch-status';
+import { ReorderService } from '../reorder/reorder.service';
 
 import { CreateStockMovementDto } from './dto/create-stock-movement.dto';
 import { ListStockBalancesQueryDto } from './dto/list-stock-balances-query.dto';
@@ -33,6 +34,7 @@ import type {
   CreateStockMovementRecord,
   ItemBalanceResult,
   ItemValuationResult,
+  LocationFilter,
   LockedItemRow,
   MovementAllocation,
   MovementBatchRow,
@@ -53,6 +55,16 @@ const UUID_PATTERN =
  */
 const MANUAL_SOURCE_TYPE = 'manual';
 const REVERSAL_SOURCE_TYPE = 'reversal';
+
+/*
+ * Internal documents (counts, transfers) check the user's data scope
+ * themselves before posting.
+ */
+const FULL_SCOPE: DataScope = {
+  all_branches: true,
+  branch_ids: [],
+  excluded_branch_ids: [],
+};
 
 const OVERRIDE_FEFO_PERMISSION = 'inv.movement.override_fefo';
 
@@ -132,6 +144,25 @@ interface PreparedMovement {
    * Phase 3d — supplier of a receipt (copied by a reversal).
    */
   supplier_id: string | null;
+
+  /*
+   * WHS — shelf. location_exact: true → only this shelf (explicit
+   * shelf, default shelf of a receipt, or the shelf of the reversed
+   * row); false → FEFO over every shelf of the warehouse.
+   */
+  location_id: string | null;
+  location_exact: boolean;
+
+  /*
+   * FR-INV-007 — stock count line without a batch: the outflow is taken
+   * from the unbatched stock only (no FEFO over batches).
+   */
+  batch_exact?: boolean;
+
+  /*
+   * TRF — FEFO skips blocked and expired batches (like an issue).
+   */
+  fefo_strict?: boolean;
 }
 
 /*
@@ -139,11 +170,13 @@ interface PreparedMovement {
  */
 interface RawPart {
   batch_id: string | null;
+  location_id: string | null;
   qty: Decimal;
 }
 
 interface AllocationPart {
   batch_id: string | null;
+  location_id: string | null;
   qty: Decimal;
 
   /*
@@ -157,6 +190,91 @@ interface PostingContext {
   actorUserId: string;
   scope: DataScope;
   assignments: AuthorizationAssignment[];
+
+  /*
+   * FR-WHS-012 — stock count adjustments are allowed on a frozen
+   * warehouse (the count froze it).
+   */
+  allowFrozenWarehouse?: boolean;
+
+  /*
+   * TRF — write-offs from the in-transit warehouse are made by the
+   * transfer documents.
+   */
+  allowSystemWarehouse?: boolean;
+}
+
+/*
+ * FR-INV-007 — adjustment created by a stock count (or another
+ * internal document) inside the caller's transaction.
+ */
+export interface InternalAdjustmentInput {
+  item_id: string;
+  warehouse_id: string;
+  location_id: string | null;
+  batch_id: string | null;
+  qty_signed: string;
+  reason: string;
+  source_type: string;
+  source_ref_id: string;
+
+  /*
+   * TRF — 'waste' writes off stock (qty_signed negative). Default:
+   * adjustment.
+   */
+  movement_type?: 'adjustment' | 'waste';
+  allow_system_warehouse?: boolean;
+}
+
+/*
+ * TRF — stock from one warehouse to another inside the caller's
+ * transaction (source → in transit → destination). Same batch, same
+ * cost; no average change.
+ */
+export interface InternalTransferInput {
+  item_id: string;
+  from_warehouse_id: string;
+
+  /*
+   * undefined → FEFO over every shelf; null → unassigned stock only.
+   */
+  from_location_id?: string | null;
+
+  /*
+   * undefined → FEFO over batches (blocked/expired skipped);
+   * null → unbatched stock only; string → that batch.
+   */
+  batch_id?: string | null;
+
+  to_warehouse_id: string;
+
+  /*
+   * null → the item's default shelf (or the only shelf of a system
+   * warehouse).
+   */
+  to_location_id: string | null;
+
+  /*
+   * Base unit, > 0.
+   */
+  qty: string;
+  source_type: string;
+  source_ref_id: string;
+  reason: string | null;
+}
+
+/*
+ * WHS — POST /inventory/relocations (shelf → shelf, same warehouse).
+ */
+export interface RelocationInput {
+  item_id: string;
+  warehouse_id: string;
+  from_location_id: string | null;
+  to_location_id: string;
+  batch_id?: string;
+  qty: number;
+  uom_id: string;
+  reason?: string;
 }
 
 @Injectable()
@@ -165,6 +283,7 @@ export class StockMovementsService {
     private readonly stockMovementsRepository: StockMovementsRepository,
     private readonly uomConversionService: UomConversionService,
     private readonly inventoryPostingService: InventoryPostingService,
+    private readonly reorderService: ReorderService,
   ) {}
 
   /*
@@ -234,6 +353,633 @@ export class StockMovementsService {
     }
 
     return this.buildResult(rows);
+  }
+
+  /*
+   * WHS — shelf → shelf in the same warehouse: one negative row on the
+   * source shelf and one positive row on the target shelf per batch,
+   * same cost, linked by transfer_group_id. No average change, no
+   * journal entry.
+   */
+  async relocate(
+    dto: RelocationInput,
+    idempotencyKey: string | undefined,
+    actorUserId: string,
+    scope: DataScope,
+    assignments: AuthorizationAssignment[],
+  ): Promise<MovementPostingResult> {
+    const clientGeneratedId = this.validateIdempotencyKey(idempotencyKey);
+
+    const replay = await this.findReplay(clientGeneratedId, scope);
+
+    if (replay) {
+      return replay;
+    }
+
+    const qty = new Decimal(dto.qty);
+
+    if (!qty.gt(0)) {
+      throw new BadRequestException(['qty must be greater than 0.']);
+    }
+
+    if (dto.from_location_id === dto.to_location_id) {
+      throw new UnprocessableEntityException({
+        code: 'SAME_LOCATION',
+        message: 'Source and target shelves must be different.',
+      });
+    }
+
+    const itemRow = await this.stockMovementsRepository.findItemForMovement(
+      dto.item_id,
+    );
+
+    if (!itemRow || itemRow.status !== 'active') {
+      throw this.itemNotFoundOrInactive();
+    }
+
+    const baseQty = await this.convertToBase(
+      dto.item_id,
+      dto.uom_id,
+      itemRow.base_uom_id,
+      qty,
+    );
+
+    const context: PostingContext = {
+      clientGeneratedId,
+      actorUserId,
+      scope,
+      assignments,
+    };
+
+    const rows = await this.stockMovementsRepository.transaction(
+      async (trx) => {
+        const item = await this.stockMovementsRepository.lockItem(
+          trx,
+          dto.item_id,
+        );
+
+        if (!item || item.status !== 'active') {
+          throw this.itemNotFoundOrInactive();
+        }
+
+        const warehouse = await this.stockMovementsRepository.findWarehouse(
+          trx,
+          dto.warehouse_id,
+        );
+
+        if (!warehouse) {
+          throw new NotFoundException({
+            code: 'WAREHOUSE_NOT_FOUND',
+            message: 'Warehouse not found',
+          });
+        }
+
+        assertBranchInScope(scope, warehouse.branch_id);
+
+        if (warehouse.status === 'frozen') {
+          throw new ConflictException({
+            code: 'WAREHOUSE_FROZEN',
+            message: 'Warehouse is frozen. Movements are not allowed.',
+          });
+        }
+
+        if (dto.from_location_id) {
+          await this.assertLocation(
+            trx,
+            dto.from_location_id,
+            warehouse.id,
+            false,
+          );
+        }
+
+        await this.assertLocation(trx, dto.to_location_id, warehouse.id, true);
+
+        const outflow: PreparedMovement = {
+          item_id: item.id,
+          warehouse_id: warehouse.id,
+          movement_type: 'transfer',
+          qty_entered: qty.toFixed(4),
+          uom_entered_id: dto.uom_id,
+          qty_signed: baseQty.negated().toFixed(4),
+          reversed_movement_id: null,
+          source_type: 'relocation',
+          source_ref_id: null,
+          batch_id: dto.batch_id ?? null,
+          new_batch: null,
+          reason: dto.reason?.trim() || null,
+          unit_cost_base: null,
+          original_unit_cost: null,
+          supplier_id: null,
+          location_id: dto.from_location_id,
+          location_exact: true,
+        };
+
+        /*
+         * A relocation never creates negative stock.
+         */
+        const parts = await this.allocateOutflow(
+          trx,
+          outflow,
+          { ...item, allow_negative_stock: false },
+          warehouse,
+          context,
+        );
+
+        const movementGroupId = randomUUID();
+        const inserted: StockMovement[] = [];
+
+        for (const part of parts) {
+          for (const [side, locationId] of [
+            [-1, part.location_id],
+            [1, dto.to_location_id],
+          ] as const) {
+            const signed = side < 0 ? part.qty.negated() : part.qty;
+
+            inserted.push(
+              await this.stockMovementsRepository.insert(trx, {
+                branch_id: warehouse.branch_id,
+                warehouse_id: warehouse.id,
+                item_id: item.id,
+                movement_type: 'transfer',
+                qty_entered: signed.toFixed(4),
+                uom_entered_id: item.base_uom_id,
+                qty_signed: signed.toFixed(4),
+                unit_cost: part.unit_cost.toFixed(4),
+                total_cost: part.unit_cost.times(signed).toFixed(4),
+                batch_id: part.batch_id,
+                location_id: locationId,
+                movement_group_id: movementGroupId,
+                transfer_group_id: movementGroupId,
+                reason: outflow.reason,
+                reversed_movement_id: null,
+                source_type: 'relocation',
+                source_ref_id: null,
+                client_generated_id:
+                  inserted.length === 0 ? clientGeneratedId : null,
+                created_by: actorUserId,
+                supplier_id: null,
+              }),
+            );
+          }
+        }
+
+        return inserted;
+      },
+    );
+
+    return this.buildResult(rows);
+  }
+
+  /*
+   * FR-INV-007 / BR-INV-11 — one adjustment (batch + shelf exact) in the
+   * caller's transaction; costed, averaged and journalised like any
+   * other movement.
+   */
+  async postInternalAdjustment(
+    trx: Knex.Transaction,
+    input: InternalAdjustmentInput,
+    actorUserId: string,
+    scope: DataScope,
+  ): Promise<StockMovement[]> {
+    const item = await this.stockMovementsRepository.findItemForMovement(
+      input.item_id,
+    );
+
+    if (!item) {
+      throw this.itemNotFoundOrInactive();
+    }
+
+    const movementType = input.movement_type ?? 'adjustment';
+
+    const prepared: PreparedMovement = {
+      item_id: input.item_id,
+      warehouse_id: input.warehouse_id,
+      movement_type: movementType,
+      qty_entered:
+        movementType === 'waste'
+          ? new Decimal(input.qty_signed).abs().toFixed(4)
+          : input.qty_signed,
+      uom_entered_id: item.base_uom_id,
+      qty_signed: input.qty_signed,
+      reversed_movement_id: null,
+      source_type: input.source_type,
+      source_ref_id: input.source_ref_id,
+      batch_id: input.batch_id,
+      new_batch: null,
+      reason: input.reason,
+      unit_cost_base: null,
+      original_unit_cost: null,
+      supplier_id: null,
+      location_id: input.location_id,
+      location_exact: true,
+      batch_exact: true,
+    };
+
+    return this.postMovement(trx, prepared, {
+      clientGeneratedId: randomUUID(),
+      actorUserId,
+      scope,
+      assignments: [],
+      allowFrozenWarehouse: true,
+      allowSystemWarehouse: input.allow_system_warehouse ?? false,
+    });
+  }
+
+  /*
+   * TRF — move stock between two warehouses (see InternalTransferInput).
+   * The caller checks permissions / data scope of the document.
+   */
+  async postInternalTransfer(
+    trx: Knex.Transaction,
+    input: InternalTransferInput,
+    actorUserId: string,
+  ): Promise<StockMovement[]> {
+    const qty = new Decimal(input.qty);
+
+    if (!qty.gt(0)) {
+      throw new BadRequestException(['qty must be greater than 0.']);
+    }
+
+    const item = await this.stockMovementsRepository.lockItem(
+      trx,
+      input.item_id,
+    );
+
+    if (!item || item.status !== 'active') {
+      throw this.itemNotFoundOrInactive();
+    }
+
+    const from = await this.requireWarehouse(trx, input.from_warehouse_id);
+    const to = await this.requireWarehouse(trx, input.to_warehouse_id);
+
+    if (input.from_location_id) {
+      await this.assertLocation(trx, input.from_location_id, from.id, false);
+    }
+
+    const toLocationId = await this.resolveTargetLocation(
+      trx,
+      item.id,
+      to,
+      input.to_location_id,
+    );
+
+    const outflow: PreparedMovement = {
+      item_id: item.id,
+      warehouse_id: from.id,
+      movement_type: 'transfer',
+      qty_entered: qty.toFixed(4),
+      uom_entered_id: item.base_uom_id,
+      qty_signed: qty.negated().toFixed(4),
+      reversed_movement_id: null,
+      source_type: input.source_type,
+      source_ref_id: input.source_ref_id,
+      batch_id: input.batch_id ?? null,
+      new_batch: null,
+      reason: input.reason,
+      unit_cost_base: null,
+      original_unit_cost: null,
+      supplier_id: null,
+      location_id: input.from_location_id ?? null,
+      location_exact: input.from_location_id !== undefined,
+      batch_exact: input.batch_id === null,
+      fefo_strict: input.batch_id === undefined,
+    };
+
+    const context: PostingContext = {
+      clientGeneratedId: randomUUID(),
+      actorUserId,
+      scope: FULL_SCOPE,
+      assignments: [],
+    };
+
+    /*
+     * A transfer never creates negative stock.
+     */
+    const parts = await this.allocateOutflow(
+      trx,
+      outflow,
+      { ...item, allow_negative_stock: false },
+      from,
+      context,
+    );
+
+    const movementGroupId = randomUUID();
+    const inserted: StockMovement[] = [];
+
+    for (const part of parts) {
+      for (const [warehouse, locationId, signed] of [
+        [from, part.location_id, part.qty.negated()],
+        [to, toLocationId, part.qty],
+      ] as const) {
+        inserted.push(
+          await this.stockMovementsRepository.insert(trx, {
+            branch_id: warehouse.branch_id,
+            warehouse_id: warehouse.id,
+            item_id: item.id,
+            movement_type: 'transfer',
+            qty_entered: signed.toFixed(4),
+            uom_entered_id: item.base_uom_id,
+            qty_signed: signed.toFixed(4),
+            unit_cost: part.unit_cost.toFixed(4),
+            total_cost: part.unit_cost.times(signed).toFixed(4),
+            batch_id: part.batch_id,
+            location_id: locationId,
+            movement_group_id: movementGroupId,
+            transfer_group_id: movementGroupId,
+            reason: input.reason,
+            reversed_movement_id: null,
+            source_type: input.source_type,
+            source_ref_id: input.source_ref_id,
+            client_generated_id: null,
+            created_by: actorUserId,
+            supplier_id: null,
+          }),
+        );
+      }
+    }
+
+    await this.inventoryPostingService.postMovementGroup(
+      trx,
+      inserted,
+      null,
+      actorUserId,
+    );
+
+    await this.evaluateReorder(trx, item.id, [from, to]);
+
+    return inserted;
+  }
+
+  /*
+   * TRF reversal — mirror every row of a transfer group (opposite sign,
+   * same warehouse / shelf / batch / cost). Rows that take stock out
+   * need that stock to still be there.
+   */
+  async reverseInternalTransferGroup(
+    trx: Knex.Transaction,
+    movementGroupId: string,
+    sourceType: string,
+    sourceRefId: string,
+    reason: string,
+    actorUserId: string,
+  ): Promise<StockMovement[]> {
+    const originals = await this.stockMovementsRepository.findGroupRows(
+      trx,
+      movementGroupId,
+    );
+
+    const first = originals[0];
+
+    if (!first) {
+      return [];
+    }
+
+    const item = await this.stockMovementsRepository.lockItem(
+      trx,
+      first.item_id,
+    );
+
+    if (!item) {
+      throw this.itemNotFoundOrInactive();
+    }
+
+    const warehouses = new Map<string, MovementWarehouseRow>();
+
+    for (const row of originals) {
+      if (!warehouses.has(row.warehouse_id)) {
+        const warehouse = await this.requireWarehouse(trx, row.warehouse_id);
+
+        warehouses.set(warehouse.id, warehouse);
+      }
+
+      const qty = new Decimal(row.qty_signed);
+
+      if (qty.gt(0)) {
+        const available = new Decimal(
+          row.batch_id
+            ? await this.stockMovementsRepository.sumBatchWarehouse(
+                trx,
+                row.batch_id,
+                row.warehouse_id,
+                row.location_id,
+              )
+            : await this.stockMovementsRepository.sumItemWarehouse(
+                trx,
+                row.item_id,
+                row.warehouse_id,
+                row.location_id,
+              ),
+        );
+
+        if (available.lt(qty)) {
+          throw this.insufficientStock(available, qty);
+        }
+      }
+    }
+
+    const reversalGroupId = randomUUID();
+    const inserted: StockMovement[] = [];
+
+    for (const row of originals) {
+      const signed = new Decimal(row.qty_signed).negated();
+
+      inserted.push(
+        await this.stockMovementsRepository.insert(trx, {
+          branch_id: row.branch_id,
+          warehouse_id: row.warehouse_id,
+          item_id: row.item_id,
+          movement_type: 'transfer',
+          qty_entered: signed.toFixed(4),
+          uom_entered_id: row.uom_entered_id,
+          qty_signed: signed.toFixed(4),
+          unit_cost: row.unit_cost ?? '0',
+          total_cost: new Decimal(row.total_cost ?? 0).negated().toFixed(4),
+          batch_id: row.batch_id,
+          location_id: row.location_id,
+          movement_group_id: reversalGroupId,
+          transfer_group_id: reversalGroupId,
+          reason,
+          reversed_movement_id: row.id,
+          source_type: sourceType,
+          source_ref_id: sourceRefId,
+          client_generated_id: null,
+          created_by: actorUserId,
+          supplier_id: null,
+        }),
+      );
+    }
+
+    await this.inventoryPostingService.postMovementGroup(
+      trx,
+      inserted,
+      null,
+      actorUserId,
+    );
+
+    await this.evaluateReorder(trx, item.id, [...warehouses.values()]);
+
+    return inserted;
+  }
+
+  /*
+   * TRF reversal of a write-off (waste) made on the in-transit
+   * warehouse: a normal reversal (same cost, average and entry
+   * reversed).
+   */
+  async postInternalReversal(
+    trx: Knex.Transaction,
+    movementId: string,
+    reason: string,
+    actorUserId: string,
+  ): Promise<StockMovement[]> {
+    const original = await this.stockMovementsRepository.findById(
+      movementId,
+      trx,
+    );
+
+    if (!original) {
+      throw new NotFoundException({
+        code: 'MOVEMENT_NOT_FOUND',
+        message: 'Stock movement was not found.',
+      });
+    }
+
+    const prepared: PreparedMovement = {
+      item_id: original.item_id,
+      warehouse_id: original.warehouse_id,
+      movement_type: original.movement_type,
+      qty_entered: new Decimal(original.qty_entered).toFixed(4),
+      uom_entered_id: original.uom_entered_id,
+      qty_signed: new Decimal(original.qty_signed).negated().toFixed(4),
+      reversed_movement_id: original.id,
+      source_type: REVERSAL_SOURCE_TYPE,
+      source_ref_id: null,
+      batch_id: original.batch_id,
+      new_batch: null,
+      reason,
+      unit_cost_base: null,
+      original_unit_cost: original.unit_cost,
+      supplier_id: original.supplier_id,
+      location_id: original.location_id,
+      location_exact: true,
+    };
+
+    return this.postMovement(trx, prepared, {
+      clientGeneratedId: randomUUID(),
+      actorUserId,
+      scope: FULL_SCOPE,
+      assignments: [],
+      allowSystemWarehouse: true,
+    });
+  }
+
+  private async requireWarehouse(
+    trx: Knex.Transaction,
+    id: string,
+  ): Promise<MovementWarehouseRow> {
+    const warehouse = await this.stockMovementsRepository.findWarehouse(
+      trx,
+      id,
+    );
+
+    if (!warehouse) {
+      throw new NotFoundException({
+        code: 'WAREHOUSE_NOT_FOUND',
+        message: 'Warehouse not found',
+      });
+    }
+
+    /*
+     * FR-WHS-012 / BR-WHS-16 — no movements on a frozen warehouse.
+     */
+    if (warehouse.status === 'frozen') {
+      throw new ConflictException({
+        code: 'WAREHOUSE_FROZEN',
+        message: 'Warehouse is frozen. Movements are not allowed.',
+      });
+    }
+
+    return warehouse;
+  }
+
+  /*
+   * Target shelf of a transfer: the sent shelf, else the item's default
+   * shelf; a system warehouse uses its own (only) shelf.
+   */
+  private async resolveTargetLocation(
+    trx: Knex.Transaction,
+    itemId: string,
+    warehouse: MovementWarehouseRow,
+    locationId: string | null,
+  ): Promise<string> {
+    if (locationId) {
+      await this.assertLocation(trx, locationId, warehouse.id, true);
+
+      return locationId;
+    }
+
+    if (warehouse.is_system) {
+      const systemShelf =
+        await this.stockMovementsRepository.findFirstActiveLocation(
+          trx,
+          warehouse.id,
+        );
+
+      if (systemShelf) {
+        return systemShelf;
+      }
+    }
+
+    const defaultLocation =
+      await this.stockMovementsRepository.findDefaultLocation(
+        trx,
+        itemId,
+        warehouse.id,
+      );
+
+    if (defaultLocation) {
+      return defaultLocation;
+    }
+
+    const shelves = await this.stockMovementsRepository.countActiveLocations(
+      trx,
+      warehouse.id,
+    );
+
+    if (shelves === 0) {
+      throw new UnprocessableEntityException({
+        code: 'WAREHOUSE_HAS_NO_LOCATIONS',
+        message: 'Define the shelves of this warehouse first.',
+      });
+    }
+
+    throw new UnprocessableEntityException({
+      code: 'LOCATION_REQUIRED',
+      message:
+        'location_id is required (or set a default shelf for this item in this warehouse).',
+    });
+  }
+
+  /*
+   * FR-INV-009 — reorder check of every branch touched (system
+   * warehouses are not branch stock).
+   */
+  private async evaluateReorder(
+    trx: Knex.Transaction,
+    itemId: string,
+    warehouses: MovementWarehouseRow[],
+  ): Promise<void> {
+    const branches = new Map<string, string | null>();
+
+    for (const warehouse of warehouses) {
+      if (!warehouse.is_system) {
+        branches.set(warehouse.branch_id ?? '-', warehouse.branch_id);
+      }
+    }
+
+    for (const branchId of branches.values()) {
+      await this.reorderService.evaluate(trx, itemId, branchId);
+    }
   }
 
   async getMovements(
@@ -527,6 +1273,8 @@ export class StockMovementsService {
       unit_cost_base: unitCostBase,
       original_unit_cost: null,
       supplier_id: supplierId,
+      location_id: dto.location_id ?? null,
+      location_exact: dto.location_id !== undefined,
     };
   }
 
@@ -729,6 +1477,7 @@ export class StockMovementsService {
         'supplier_batch_ref',
         'unit_cost',
         'supplier_id',
+        'location_id',
       ] as const
     ).filter((field) => dto[field] !== undefined);
 
@@ -750,6 +1499,16 @@ export class StockMovementsService {
       });
     }
 
+    /*
+     * A shelf move is two rows; it is undone with another relocation.
+     */
+    if (original.movement_type === 'transfer') {
+      throw new UnprocessableEntityException({
+        code: 'TRANSFER_REVERSAL_NOT_ALLOWED',
+        message: 'Move the stock back with a new relocation instead.',
+      });
+    }
+
     return {
       item_id: original.item_id,
       warehouse_id: original.warehouse_id,
@@ -766,6 +1525,8 @@ export class StockMovementsService {
       unit_cost_base: null,
       original_unit_cost: original.unit_cost,
       supplier_id: original.supplier_id,
+      location_id: original.location_id,
+      location_exact: true,
     };
   }
 
@@ -809,10 +1570,21 @@ export class StockMovementsService {
     /*
      * FR-WHS-012 / BR-WHS-16 — no movements on a frozen warehouse.
      */
-    if (warehouse.status === 'frozen') {
+    if (warehouse.status === 'frozen' && !context.allowFrozenWarehouse) {
       throw new ConflictException({
         code: 'WAREHOUSE_FROZEN',
         message: 'Warehouse is frozen. Movements are not allowed.',
+      });
+    }
+
+    /*
+     * FR-WHS-010 / 011 — in-transit / scrap stock moves only through
+     * transfer vouchers.
+     */
+    if (warehouse.is_system && !context.allowSystemWarehouse) {
+      throw new UnprocessableEntityException({
+        code: 'SYSTEM_WAREHOUSE_LOCKED',
+        message: 'Movements on system warehouses are made by transfers only.',
       });
     }
 
@@ -853,9 +1625,20 @@ export class StockMovementsService {
       await this.stockMovementsRepository.sumItem(trx, item.id),
     );
 
+    /*
+     * WHS — every movement is on a shelf.
+     */
+    const target = await this.resolveLocation(
+      trx,
+      prepared,
+      item.id,
+      warehouse.id,
+      signed.gt(0),
+    );
+
     const parts = signed.gt(0)
-      ? await this.allocateInflow(trx, prepared, item, context.actorUserId)
-      : await this.allocateOutflow(trx, prepared, item, warehouse, context);
+      ? await this.allocateInflow(trx, target, item, context.actorUserId)
+      : await this.allocateOutflow(trx, target, item, warehouse, context);
 
     const movementGroupId = randomUUID();
     const isSplit = parts.length > 1;
@@ -886,6 +1669,7 @@ export class StockMovementsService {
         unit_cost: part.unit_cost.toFixed(4),
         total_cost: part.unit_cost.times(partSigned).toFixed(4),
         batch_id: part.batch_id,
+        location_id: part.location_id,
         movement_group_id: movementGroupId,
         reason: prepared.reason,
         reversed_movement_id: prepared.reversed_movement_id,
@@ -911,6 +1695,11 @@ export class StockMovementsService {
       prepared.supplier_id,
       context.actorUserId,
     );
+
+    /*
+     * FR-INV-009 — reorder check of the branch, same transaction.
+     */
+    await this.evaluateReorder(trx, item.id, [warehouse]);
 
     return rows;
   }
@@ -1053,7 +1842,14 @@ export class StockMovementsService {
           ? new Decimal(prepared.original_unit_cost)
           : avg;
 
-      return [{ batch_id: prepared.batch_id, qty, unit_cost: cost }];
+      return [
+        {
+          batch_id: prepared.batch_id,
+          location_id: prepared.location_id,
+          qty,
+          unit_cost: cost,
+        },
+      ];
     }
 
     if (prepared.new_batch) {
@@ -1073,7 +1869,14 @@ export class StockMovementsService {
         created_by: actorUserId,
       });
 
-      return [{ batch_id: batchId, qty, unit_cost: cost }];
+      return [
+        {
+          batch_id: batchId,
+          location_id: prepared.location_id,
+          qty,
+          unit_cost: cost,
+        },
+      ];
     }
 
     /*
@@ -1097,7 +1900,14 @@ export class StockMovementsService {
       }
     }
 
-    return [{ batch_id: prepared.batch_id, qty, unit_cost: cost }];
+    return [
+      {
+        batch_id: prepared.batch_id,
+        location_id: prepared.location_id,
+        qty,
+        unit_cost: cost,
+      },
+    ];
   }
 
   /*
@@ -1113,6 +1923,13 @@ export class StockMovementsService {
   ): Promise<AllocationPart[]> {
     const needed = new Decimal(prepared.qty_signed).abs();
 
+    /*
+     * WHS — FEFO over every shelf unless a shelf is fixed.
+     */
+    const location: LocationFilter = prepared.location_exact
+      ? prepared.location_id
+      : undefined;
+
     const allowNegative =
       item.allow_negative_stock &&
       (await this.stockMovementsRepository.getAllowNegativeSetting(trx));
@@ -1122,6 +1939,7 @@ export class StockMovementsService {
         trx,
         item.id,
         warehouse.id,
+        location,
       ),
     );
 
@@ -1139,21 +1957,47 @@ export class StockMovementsService {
       assertTotal();
 
       if (prepared.batch_id) {
-        await this.assertBatchQty(trx, prepared.batch_id, warehouse.id, needed);
+        await this.assertBatchQty(
+          trx,
+          prepared.batch_id,
+          warehouse.id,
+          needed,
+          location,
+        );
       }
 
       return this.costOutflowParts(trx, prepared, item, [
-        { batch_id: prepared.batch_id, qty: needed },
+        {
+          batch_id: prepared.batch_id,
+          location_id: prepared.location_id,
+          qty: needed,
+        },
+      ]);
+    }
+
+    /*
+     * FR-INV-007 — count line without a batch: unbatched stock of the
+     * counted shelf only (the count already checked the quantity).
+     */
+    if (prepared.batch_exact && !prepared.batch_id) {
+      return this.costOutflowParts(trx, prepared, item, [
+        {
+          batch_id: null,
+          location_id: location ?? null,
+          qty: needed,
+        },
       ]);
     }
 
     const today = await fetchRestaurantToday(trx);
-    const isIssue = prepared.movement_type === 'issue';
+    const isIssue =
+      prepared.movement_type === 'issue' || prepared.fefo_strict === true;
 
     const batches = await this.stockMovementsRepository.findBatchRemainings(
       trx,
       item.id,
       warehouse.id,
+      location,
     );
 
     /*
@@ -1179,11 +2023,23 @@ export class StockMovementsService {
         today,
         needed,
         context,
+        location,
       );
 
-      return this.costOutflowParts(trx, prepared, item, [
-        { batch_id: prepared.batch_id, qty: needed },
-      ]);
+      /*
+       * The chosen batch may sit on several shelves.
+       */
+      const batchRows = batches.filter(
+        (row) =>
+          row.batch_id === prepared.batch_id && new Decimal(row.qty).gt(0),
+      );
+
+      return this.costOutflowParts(
+        trx,
+        prepared,
+        item,
+        this.takeFromRows(batchRows, needed),
+      );
     }
 
     assertTotal();
@@ -1201,7 +2057,11 @@ export class StockMovementsService {
 
       const take = Decimal.min(remaining, new Decimal(row.qty));
 
-      parts.push({ batch_id: row.batch_id, qty: take });
+      parts.push({
+        batch_id: row.batch_id,
+        location_id: row.location_id,
+        qty: take,
+      });
       remaining = remaining.minus(take);
     }
 
@@ -1217,7 +2077,7 @@ export class StockMovementsService {
     if (remaining.gt(0) && unbatched.gt(0)) {
       const take = Decimal.min(remaining, unbatched);
 
-      parts.push({ batch_id: null, qty: take });
+      parts.push({ batch_id: null, location_id: location ?? null, qty: take });
       remaining = remaining.minus(take);
     }
 
@@ -1240,7 +2100,11 @@ export class StockMovementsService {
        * Negative stock allowed (setting + item): the uncovered part is
        * posted without a batch.
        */
-      parts.push({ batch_id: null, qty: remaining });
+      parts.push({
+        batch_id: null,
+        location_id: location ?? null,
+        qty: remaining,
+      });
     }
 
     return this.costOutflowParts(trx, prepared, item, parts);
@@ -1258,6 +2122,7 @@ export class StockMovementsService {
     today: string,
     needed: Decimal,
     context: PostingContext,
+    location: LocationFilter,
   ): Promise<void> {
     const batchId = prepared.batch_id as string;
     const batch = await this.getBatchOfItem(trx, batchId, item.id);
@@ -1308,7 +2173,7 @@ export class StockMovementsService {
       }
     }
 
-    await this.assertBatchQty(trx, batchId, warehouse.id, needed);
+    await this.assertBatchQty(trx, batchId, warehouse.id, needed, location);
   }
 
   private async getBatchOfItem(
@@ -1333,12 +2198,14 @@ export class StockMovementsService {
     batchId: string,
     warehouseId: string,
     needed: Decimal,
+    location: LocationFilter,
   ): Promise<void> {
     const available = new Decimal(
       await this.stockMovementsRepository.sumBatchWarehouse(
         trx,
         batchId,
         warehouseId,
+        location,
       ),
     );
 
@@ -1349,6 +2216,125 @@ export class StockMovementsService {
         batch_id: batchId,
         qty_in_batch: available.toFixed(4),
         qty_requested: needed.toFixed(4),
+      });
+    }
+  }
+
+  /*
+   * Takes `needed` from rows in their order (FEFO / shelf order).
+   */
+  private takeFromRows(rows: BatchRemainingRow[], needed: Decimal): RawPart[] {
+    const parts: RawPart[] = [];
+    let remaining = needed;
+
+    for (const row of rows) {
+      if (!remaining.gt(0)) {
+        break;
+      }
+
+      const take = Decimal.min(remaining, new Decimal(row.qty));
+
+      parts.push({
+        batch_id: row.batch_id,
+        location_id: row.location_id,
+        qty: take,
+      });
+      remaining = remaining.minus(take);
+    }
+
+    return parts;
+  }
+
+  /*
+   * WHS (project decision: shelves are mandatory).
+   * - Stock in: the sent shelf, else the item's default shelf in the
+   *   warehouse; none → 422 LOCATION_REQUIRED (or
+   *   WAREHOUSE_HAS_NO_LOCATIONS when the warehouse has no shelf).
+   * - Stock out: the sent shelf, else FEFO over every shelf.
+   * - Reversal: the shelf of the reversed row.
+   */
+  private async resolveLocation(
+    trx: Knex.Transaction,
+    prepared: PreparedMovement,
+    itemId: string,
+    warehouseId: string,
+    isInflow: boolean,
+  ): Promise<PreparedMovement> {
+    if (prepared.reversed_movement_id) {
+      return prepared;
+    }
+
+    if (prepared.location_id) {
+      await this.assertLocation(
+        trx,
+        prepared.location_id,
+        warehouseId,
+        isInflow,
+      );
+
+      return prepared;
+    }
+
+    if (!isInflow) {
+      return prepared;
+    }
+
+    const defaultLocation =
+      await this.stockMovementsRepository.findDefaultLocation(
+        trx,
+        itemId,
+        warehouseId,
+      );
+
+    if (defaultLocation) {
+      return {
+        ...prepared,
+        location_id: defaultLocation,
+        location_exact: true,
+      };
+    }
+
+    const shelves = await this.stockMovementsRepository.countActiveLocations(
+      trx,
+      warehouseId,
+    );
+
+    if (shelves === 0) {
+      throw new UnprocessableEntityException({
+        code: 'WAREHOUSE_HAS_NO_LOCATIONS',
+        message: 'Define the shelves of this warehouse first.',
+      });
+    }
+
+    throw new UnprocessableEntityException({
+      code: 'LOCATION_REQUIRED',
+      message:
+        'location_id is required (or set a default shelf for this item in this warehouse).',
+    });
+  }
+
+  private async assertLocation(
+    trx: Knex.Transaction,
+    locationId: string,
+    warehouseId: string,
+    mustBeActive: boolean,
+  ): Promise<void> {
+    const location = await this.stockMovementsRepository.findLocation(
+      trx,
+      locationId,
+    );
+
+    if (!location || location.warehouse_id !== warehouseId) {
+      throw new UnprocessableEntityException({
+        code: 'LOCATION_NOT_IN_WAREHOUSE',
+        message: 'This shelf does not belong to the warehouse.',
+      });
+    }
+
+    if (mustBeActive && !location.is_active) {
+      throw new UnprocessableEntityException({
+        code: 'LOCATION_INACTIVE',
+        message: 'This shelf is inactive.',
       });
     }
   }
@@ -1379,6 +2365,7 @@ export class StockMovementsService {
 
       return {
         movement_id: row.id,
+        location_id: row.location_id,
         batch_id: row.batch_id,
         batch_no: batch?.batch_no ?? null,
         expiry_date: batch?.expiry_date ?? null,

@@ -10,6 +10,7 @@ import { StockMovementsController } from './stock-movements.controller';
 import { StockMovementsRepository } from './stock-movements.repository';
 import { StockMovementsService } from './stock-movements.service';
 import { RestaurantModule } from '../../organization/restaurant/restaurant.module';
+import { InventoryReorderModule } from '../reorder/reorder.module';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { RestaurantModule } from '../../organization/restaurant/restaurant.modul
     UomModule,
     RestaurantModule,
     AccountingModule,
+    InventoryReorderModule,
   ],
 
   controllers: [StockMovementsController],

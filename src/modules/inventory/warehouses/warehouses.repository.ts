@@ -47,6 +47,7 @@ export class WarehousesRepository {
       .withSchema('app')
       .where({
         restaurant_profile_id: restaurantProfileId,
+        is_system: false,
       })
       .count<{ count: string }[]>('* as count');
 
@@ -115,6 +116,20 @@ export class WarehousesRepository {
       .returning('*');
 
     return warehouse;
+  }
+
+  /*
+   * FR-INV-007 — a full stock count froze this warehouse.
+   */
+  async hasOpenFullCount(id: string): Promise<boolean> {
+    const row = await this.databaseService
+      .getConnection()('inv_stock_counts')
+      .withSchema('app')
+      .select('id')
+      .where({ warehouse_id: id, status: 'open', froze_warehouse: true })
+      .first<{ id: string } | undefined>();
+
+    return row !== undefined;
   }
 
   async unfreeze(id: string): Promise<Warehouse | undefined> {

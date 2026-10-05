@@ -14,6 +14,8 @@ import type {
   MovementGroupRow,
   PostedEntryRef,
   PostingMovementRow,
+  PostingWarehouseRow,
+  SourceEntryRow,
   SupplierAccountRow,
 } from './inventory-posting.types';
 
@@ -70,12 +72,6 @@ export class InventoryPostingService {
       return null;
     }
 
-    const counterKey = COUNTER_KEY[first.movement_type];
-
-    if (!counterKey) {
-      return null;
-    }
-
     /*
      * A reversal is posted only if the original movement was posted
      * (movements from before accounting was on have no entry).
@@ -84,6 +80,20 @@ export class InventoryPostingService {
       first.reversed_movement_id &&
       !(await this.isOriginalPosted(trx, first.reversed_movement_id))
     ) {
+      return null;
+    }
+
+    /*
+     * TRF — stock moving between warehouses (source → in transit →
+     * destination): stock account against stock account.
+     */
+    if (first.movement_type === 'transfer') {
+      return this.postTransferGroup(trx, rows, actorUserId);
+    }
+
+    const counterKey = COUNTER_KEY[first.movement_type];
+
+    if (!counterKey) {
       return null;
     }
 
@@ -104,8 +114,10 @@ export class InventoryPostingService {
 
     const branchId = first.branch_id;
 
+    const inventoryKeys = await this.inventoryKeysOf(trx, [first.warehouse_id]);
+
     const inventoryAccountId = await this.mappingsService.resolveAccountId(
-      'inventory',
+      inventoryKeys.get(first.warehouse_id) ?? 'inventory',
       branchId,
       trx,
     );
@@ -152,6 +164,132 @@ export class InventoryPostingService {
   }
 
   /*
+   * TRF — one line per stock account + branch, netted:
+   *   issue    → Dr goods in transit   / Cr inventory (source)
+   *   receipt  → Dr inventory (target) / Cr goods in transit
+   *   return   → Dr inventory (source) / Cr goods in transit
+   * A shelf move in one warehouse nets to zero → no entry.
+   */
+  private async postTransferGroup(
+    trx: Knex.Transaction,
+    rows: PostingMovementRow[],
+    actorUserId: string,
+  ): Promise<PostedEntryRef | null> {
+    const first = rows[0];
+
+    if (!first?.movement_group_id) {
+      return null;
+    }
+
+    const keys = await this.inventoryKeysOf(
+      trx,
+      rows.map((row) => row.warehouse_id),
+    );
+
+    const totals = new Map<
+      string,
+      { key: MappingKey; branchId: string | null; amount: Decimal }
+    >();
+
+    for (const row of rows) {
+      const key = keys.get(row.warehouse_id) ?? 'inventory';
+      const id = `${key}|${row.branch_id ?? '-'}`;
+      const current = totals.get(id) ?? {
+        key,
+        branchId: row.branch_id,
+        amount: new Decimal(0),
+      };
+
+      current.amount = current.amount.plus(row.total_cost ?? 0);
+      totals.set(id, current);
+    }
+
+    const lines: {
+      account_id: string;
+      branch_id: string | null;
+      debit?: string;
+      credit?: string;
+    }[] = [];
+
+    for (const total of totals.values()) {
+      if (total.amount.isZero()) {
+        continue;
+      }
+
+      const accountId = await this.mappingsService.resolveAccountId(
+        total.key,
+        total.branchId,
+        trx,
+      );
+
+      lines.push(
+        total.amount.gt(0)
+          ? {
+              account_id: accountId,
+              branch_id: total.branchId,
+              debit: total.amount.toFixed(4),
+            }
+          : {
+              account_id: accountId,
+              branch_id: total.branchId,
+              credit: total.amount.abs().toFixed(4),
+            },
+      );
+    }
+
+    if (lines.length === 0) {
+      return null;
+    }
+
+    const item = await trx<ItemLabelRow>('inv_items')
+      .withSchema(APP_SCHEMA)
+      .select('id', 'sku', 'name')
+      .where({ id: first.item_id })
+      .first();
+
+    const entry = await this.postingService.postEntry(
+      trx,
+      {
+        entry_date: await this.fiscalService.today(trx),
+        entry_type: 'inventory',
+        description:
+          `${first.reversed_movement_id ? 'Reversal of ' : ''}` +
+          'inventory transfer' +
+          `${item ? ` — ${item.sku} ${item.name}` : ''}`,
+        source_module: SOURCE_MODULE,
+        source_event_id: first.movement_group_id,
+        lines,
+      },
+      actorUserId,
+    );
+
+    return { id: entry.id, entry_number: entry.entry_number };
+  }
+
+  /*
+   * Stock account per warehouse: the in-transit system warehouse uses
+   * inventory_in_transit, every other warehouse uses inventory.
+   */
+  private async inventoryKeysOf(
+    trx: Knex.Transaction,
+    warehouseIds: string[],
+  ): Promise<Map<string, MappingKey>> {
+    const rows = await trx<PostingWarehouseRow>('warehouses')
+      .withSchema(APP_SCHEMA)
+      .select('id', 'storage_kind')
+      .whereIn('id', [...new Set(warehouseIds)]);
+
+    return new Map<string, MappingKey>(
+      rows.map((row): [string, MappingKey] => [
+        row.id,
+        row.storage_kind === 'in_transit'
+          ? 'inventory_in_transit'
+          : 'inventory',
+      ]),
+    );
+  }
+
+  /*
    * The journal entry of a movement group (for the movement response).
    */
   async findEntryForGroup(
@@ -162,15 +300,16 @@ export class InventoryPostingService {
       return null;
     }
 
-    const row = await knex('acc_journal_entries')
+    const row = await knex<SourceEntryRow>('acc_journal_entries')
       .withSchema(APP_SCHEMA)
+      .select('id', 'entry_number')
       .where({
         source_module: SOURCE_MODULE,
         source_event_id: movementGroupId,
       })
-      .first('id', 'entry_number');
+      .first();
 
-    return row ?? null;
+    return row ? { id: row.id, entry_number: row.entry_number } : null;
   }
 
   private async resolveCounterAccount(

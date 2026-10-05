@@ -10,6 +10,7 @@ export interface PostingMovementRow {
   movement_group_id: string | null;
   movement_type: string;
   branch_id: string | null;
+  warehouse_id: string;
   item_id: string;
   qty_signed: string;
   total_cost: string | null;
@@ -31,4 +32,22 @@ export interface ItemLabelRow {
 export interface MovementGroupRow {
   id: string;
   movement_group_id: string | null;
+}
+
+/*
+ * Journal entry looked up by its source (typed for the knex builder).
+ */
+export interface SourceEntryRow {
+  id: string;
+  entry_number: string;
+  source_module: string | null;
+  source_event_id: string | null;
+}
+
+/*
+ * TRF — the stock account of a warehouse depends on its kind.
+ */
+export interface PostingWarehouseRow {
+  id: string;
+  storage_kind: string;
 }

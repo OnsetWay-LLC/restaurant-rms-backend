@@ -151,6 +151,8 @@ export class WarehousesService {
 
           warehouse_type: createWarehouseDto.warehouse_type,
 
+          storage_kind: createWarehouseDto.storage_kind ?? 'general',
+
           costing_method:
             createWarehouseDto.costing_method ?? 'weighted_average',
 
@@ -199,6 +201,8 @@ export class WarehousesService {
   ): Promise<Warehouse> {
     const warehouse = await this.findWarehouseOrThrow(id);
 
+    this.assertNotSystem(warehouse);
+
     this.assertPermission(
       currentUser,
       'inv.warehouse.update',
@@ -244,6 +248,8 @@ export class WarehousesService {
   ): Promise<Warehouse> {
     const warehouse = await this.findWarehouseOrThrow(id);
 
+    this.assertNotSystem(warehouse);
+
     this.assertPermission(
       currentUser,
       'inv.warehouse.freeze',
@@ -277,6 +283,8 @@ export class WarehousesService {
   ): Promise<Warehouse> {
     const warehouse = await this.findWarehouseOrThrow(id);
 
+    this.assertNotSystem(warehouse);
+
     this.assertPermission(
       currentUser,
       'inv.warehouse.freeze',
@@ -288,6 +296,18 @@ export class WarehousesService {
         code: 'WAREHOUSE_NOT_FROZEN',
 
         message: 'Warehouse is not frozen',
+      });
+    }
+
+    /*
+     * FR-INV-007 — the freeze of a full count ends with the count
+     * (approve / cancel).
+     */
+    if (await this.warehousesRepository.hasOpenFullCount(id)) {
+      throw new ConflictException({
+        code: 'WAREHOUSE_HAS_OPEN_COUNT',
+        message:
+          'A full stock count is open on this warehouse. Approve or cancel it.',
       });
     }
 
@@ -394,6 +414,19 @@ export class WarehousesService {
 
     if (!hasAllow) {
       throw this.permissionDenied(permissionCode);
+    }
+  }
+
+  /*
+   * FR-WHS-010 / 011 — the in-transit and scrap warehouses are managed
+   * by the system only.
+   */
+  private assertNotSystem(warehouse: Warehouse): void {
+    if (warehouse.is_system) {
+      throw new ConflictException({
+        code: 'SYSTEM_WAREHOUSE_LOCKED',
+        message: 'System warehouses cannot be changed.',
+      });
     }
   }
 

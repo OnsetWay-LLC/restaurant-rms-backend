@@ -69,6 +69,11 @@ export interface StockMovement {
    */
   supplier_id: string | null;
 
+  /*
+   * WHS — shelf (NULL = stock from before shelves, "unassigned").
+   */
+  location_id: string | null;
+
   client_generated_id: string | null;
   local_seq: number | null;
 
@@ -115,6 +120,8 @@ export interface CreateStockMovementRecord {
   created_by: string | null;
 
   supplier_id: string | null;
+  location_id: string | null;
+  transfer_group_id?: string | null;
 }
 
 /*
@@ -123,6 +130,7 @@ export interface CreateStockMovementRecord {
  */
 export interface MovementAllocation {
   movement_id: string;
+  location_id: string | null;
   batch_id: string | null;
   batch_no: string | null;
   expiry_date: string | null;
@@ -157,6 +165,7 @@ export interface MovementSupplierRow {
  */
 export interface BatchRemainingRow {
   batch_id: string;
+  location_id: string | null;
   batch_no: string;
   expiry_date: string;
   received_at: Date;
@@ -287,5 +296,24 @@ export interface LockedItemRow {
 export interface MovementWarehouseRow {
   id: string;
   branch_id: string | null;
+  is_system: boolean;
   status: 'active' | 'frozen';
+}
+
+/*
+ * WHS — undefined = every shelf, null = "unassigned" stock only,
+ * string = that shelf only.
+ */
+export type LocationFilter = string | null | undefined;
+
+export interface MovementLocationRow {
+  id: string;
+  warehouse_id: string;
+  is_active: boolean;
+}
+
+export interface DefaultLocationRow {
+  item_id: string;
+  warehouse_id: string;
+  location_id: string;
 }

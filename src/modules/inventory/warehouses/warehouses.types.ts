@@ -4,6 +4,20 @@ export type WarehouseCostingMethod = 'fifo' | 'weighted_average';
 
 export type WarehouseStatus = 'active' | 'frozen';
 
+/*
+ * FR-WHS-001 — storage kind. in_transit / scrap are system warehouses
+ * (one each for the restaurant) and cannot be created or edited.
+ */
+export const USER_STORAGE_KINDS = [
+  'general',
+  'cold_storage',
+  'freezer',
+  'kitchen_prep',
+] as const;
+
+export type StorageKind =
+  (typeof USER_STORAGE_KINDS)[number] | 'in_transit' | 'scrap';
+
 export interface Warehouse {
   id: string;
 
@@ -17,6 +31,8 @@ export interface Warehouse {
 
   warehouse_type: WarehouseType;
 
+  storage_kind: StorageKind;
+
   costing_method: WarehouseCostingMethod;
 
   status: WarehouseStatus;
@@ -28,6 +44,8 @@ export interface Warehouse {
   frozen_reason: string | null;
 
   frozen_by: string | null;
+
+  is_system: boolean;
 
   created_at: Date;
 
@@ -46,6 +64,8 @@ export interface CreateWarehouseRecord {
   name: string;
 
   warehouse_type: WarehouseType;
+
+  storage_kind: StorageKind;
 
   costing_method: WarehouseCostingMethod;
 
@@ -66,6 +86,8 @@ export interface UpdateWarehouseRecord {
   name?: string;
 
   costing_method?: WarehouseCostingMethod;
+
+  storage_kind?: StorageKind;
 
   updated_at: Date;
 }

@@ -8,9 +8,11 @@ import {
 } from 'class-validator';
 
 import type {
+  StorageKind,
   WarehouseCostingMethod,
   WarehouseType,
 } from '../warehouses.types';
+import { USER_STORAGE_KINDS } from '../warehouses.types';
 
 export class CreateWarehouseDto {
   @IsOptional()
@@ -33,4 +35,12 @@ export class CreateWarehouseDto {
   @IsOptional()
   @IsIn(['fifo', 'weighted_average'])
   costing_method?: WarehouseCostingMethod;
+
+  /*
+   * FR-WHS-001 — general (default) / cold_storage / freezer /
+   * kitchen_prep. in_transit and scrap are system-only.
+   */
+  @IsOptional()
+  @IsIn([...USER_STORAGE_KINDS])
+  storage_kind?: Exclude<StorageKind, 'in_transit' | 'scrap'>;
 }

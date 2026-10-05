@@ -23,6 +23,7 @@ import { RequirePermission } from '../../../auth/decorators/require-permission.d
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
 import { PermissionGuard } from '../../../auth/guards/permission.guard';
 
+import { CreateRelocationDto } from './dto/create-relocation.dto';
 import { CreateStockMovementDto } from './dto/create-stock-movement.dto';
 import { ListStockBalancesQueryDto } from './dto/list-stock-balances-query.dto';
 import { ListStockMovementsQueryDto } from './dto/list-stock-movements-query.dto';
@@ -59,6 +60,37 @@ export class StockMovementsController {
     scope: DataScope,
   ) {
     return this.stockMovementsService.createMovement(
+      dto,
+      idempotencyKey,
+      currentUser.claims.sub,
+      scope,
+      currentUser.authorization.assignments,
+    );
+  }
+
+  /*
+   * WHS — move stock between two shelves of one warehouse.
+   * Requires Idempotency-Key.
+   */
+  @Post('relocations')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermission('inv.movement.create', {
+    scope: 'any',
+  })
+  relocate(
+    @Body()
+    dto: CreateRelocationDto,
+
+    @Headers('idempotency-key')
+    idempotencyKey: string | undefined,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+
+    @CurrentDataScope()
+    scope: DataScope,
+  ) {
+    return this.stockMovementsService.relocate(
       dto,
       idempotencyKey,
       currentUser.claims.sub,

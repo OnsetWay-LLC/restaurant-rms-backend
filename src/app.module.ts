@@ -14,8 +14,12 @@ import { InventoryItemsModule } from './modules/inventory/items/inventory-items.
 import { StockMovementsModule } from './modules/inventory/stock-movements/stock-movements.module';
 import { InventoryBatchesModule } from './modules/inventory/batches/inventory-batches.module';
 import { InventorySettingsModule } from './modules/inventory/settings/inventory-settings.module';
+import { InventoryLocationsModule } from './modules/inventory/locations/locations.module';
+import { InventoryStockCountsModule } from './modules/inventory/stock-counts/stock-counts.module';
+import { InventoryReorderModule } from './modules/inventory/reorder/reorder.module';
 import { AccountingModule } from './modules/accounting/accounting.module';
 import { PurchasingModule } from './modules/purchasing/purchasing.module';
+import { TransfersModule } from './modules/transfers/transfers.module';
 import { PositionsModule } from './modules/hr/positions/positions.module';
 import { EmployeesModule } from './modules/hr/employees/employees.module';
 @Module({
@@ -35,8 +39,12 @@ import { EmployeesModule } from './modules/hr/employees/employees.module';
     StockMovementsModule,
     InventoryBatchesModule,
     InventorySettingsModule,
+    InventoryLocationsModule,
+    InventoryStockCountsModule,
+    InventoryReorderModule,
     AccountingModule,
     PurchasingModule,
+    TransfersModule,
     PositionsModule,
     EmployeesModule,
   ],

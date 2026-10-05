@@ -122,4 +122,12 @@ export class CreateStockMovementDto {
   @IsOptional()
   @IsUUID()
   supplier_id?: string;
+
+  /*
+   * WHS — shelf. Stock in: required unless the item has a default shelf
+   * in this warehouse. Stock out: optional (FEFO over every shelf).
+   */
+  @IsOptional()
+  @IsUUID()
+  location_id?: string;
 }

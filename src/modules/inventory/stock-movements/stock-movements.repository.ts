@@ -22,6 +22,9 @@ import type {
   StockMovementListFilters,
   ValuationLayerRow,
   MovementSupplierRow,
+  LocationFilter,
+  DefaultLocationRow,
+  MovementLocationRow,
 } from './stock-movements.types';
 
 const APP_SCHEMA = 'app';
@@ -33,6 +36,25 @@ export interface SumRow {
 
 export interface CountRow {
   count: string;
+}
+
+/*
+ * WHS — restrict a query to a shelf (see LocationFilter).
+ */
+function applyLocation(
+  query: Knex.QueryBuilder,
+  column: string,
+  location: LocationFilter,
+): void {
+  if (location === undefined) {
+    return;
+  }
+
+  if (location === null) {
+    query.whereNull(column);
+  } else {
+    query.where(column, location);
+  }
 }
 
 @Injectable()
@@ -92,9 +114,86 @@ export class StockMovementsRepository {
   ): Promise<MovementWarehouseRow | undefined> {
     return trx<MovementWarehouseRow>('warehouses')
       .withSchema(APP_SCHEMA)
-      .select('id', 'branch_id', 'status')
+      .select('id', 'branch_id', 'status', 'is_system')
       .where({ id: warehouseId })
       .first();
+  }
+
+  findLocation(
+    trx: Knex.Transaction,
+    id: string,
+  ): Promise<MovementLocationRow | undefined> {
+    return trx<MovementLocationRow>('whs_locations')
+      .withSchema(APP_SCHEMA)
+      .select('id', 'warehouse_id', 'is_active')
+      .where({ id })
+      .first();
+  }
+
+  /*
+   * WHS — the item's default shelf in this warehouse (active only).
+   */
+  async findDefaultLocation(
+    trx: Knex.Transaction,
+    itemId: string,
+    warehouseId: string,
+  ): Promise<string | null> {
+    const row = await trx<DefaultLocationRow>('inv_item_default_locations')
+      .withSchema(APP_SCHEMA)
+      .select('location_id')
+      .where({ item_id: itemId, warehouse_id: warehouseId })
+      .first();
+
+    if (!row) {
+      return null;
+    }
+
+    const location = await this.findLocation(trx, row.location_id);
+
+    return location?.is_active ? location.id : null;
+  }
+
+  async countActiveLocations(
+    trx: Knex.Transaction,
+    warehouseId: string,
+  ): Promise<number> {
+    const rows = await trx('whs_locations')
+      .withSchema(APP_SCHEMA)
+      .where({ warehouse_id: warehouseId, is_active: true })
+      .count<CountRow[]>('* as count');
+
+    return Number(rows[0]?.count ?? 0);
+  }
+
+  /*
+   * TRF — the shelf of a system warehouse (one shelf, created by the
+   * migration).
+   */
+  async findFirstActiveLocation(
+    trx: Knex.Transaction,
+    warehouseId: string,
+  ): Promise<string | null> {
+    const row = await trx<MovementLocationRow>('whs_locations')
+      .withSchema(APP_SCHEMA)
+      .select('id')
+      .where({ warehouse_id: warehouseId, is_active: true })
+      .orderByRaw('code ASC')
+      .first();
+
+    return row?.id ?? null;
+  }
+
+  /*
+   * TRF reversal — every row of a movement group, in the transaction.
+   */
+  findGroupRows(
+    trx: Knex.Transaction,
+    movementGroupId: string,
+  ): Promise<StockMovement[]> {
+    return trx<StockMovement>(TABLE_NAME)
+      .withSchema(APP_SCHEMA)
+      .where({ movement_group_id: movementGroupId })
+      .orderBy('id', 'asc');
   }
 
   /*
@@ -278,18 +377,32 @@ export class StockMovementsRepository {
    * FR-INV-004 — remaining quantity of every batch of the item in the
    * warehouse, in FEFO order (earliest expiry first).
    */
+  /*
+   * FR-INV-004 — remaining quantity per batch AND shelf, FEFO order
+   * (expiry, receipt, shelf code; unassigned stock last).
+   */
   async findBatchRemainings(
     trx: Knex.Transaction,
     itemId: string,
     warehouseId: string,
+    location?: LocationFilter,
   ): Promise<BatchRemainingRow[]> {
-    const rows = (await trx
+    const query = trx
       .from(`${APP_SCHEMA}.${TABLE_NAME} as m`)
       .join(`${APP_SCHEMA}.inv_batches as b`, 'b.id', 'm.batch_id')
+      .leftJoin(`${APP_SCHEMA}.whs_locations as l`, 'l.id', 'm.location_id')
       .where('m.item_id', itemId)
-      .where('m.warehouse_id', warehouseId)
+      .where('m.warehouse_id', warehouseId);
+
+    applyLocation(query, 'm.location_id', location);
+
+    /*
+     * unknown → typed (the grouped query is untyped in knex).
+     */
+    const rows: unknown = await query
       .select(
         'b.id as batch_id',
+        'm.location_id',
         'b.batch_no',
         'b.expiry_date',
         'b.received_at',
@@ -298,6 +411,8 @@ export class StockMovementsRepository {
       .sum('m.qty_signed as qty')
       .groupBy(
         'b.id',
+        'm.location_id',
+        'l.code',
         'b.batch_no',
         'b.expiry_date',
         'b.received_at',
@@ -305,20 +420,25 @@ export class StockMovementsRepository {
       )
       .orderBy('b.expiry_date', 'asc')
       .orderBy('b.received_at', 'asc')
-      .orderBy('b.id', 'asc')) as BatchRemainingRow[];
+      .orderBy('b.id', 'asc')
+      .orderByRaw('l.code ASC NULLS LAST');
 
-    return rows;
+    return rows as BatchRemainingRow[];
   }
 
   async sumBatchWarehouse(
     trx: Knex.Transaction,
     batchId: string,
     warehouseId: string,
+    location?: LocationFilter,
   ): Promise<string> {
-    const rows = await trx(TABLE_NAME)
+    const query = trx(TABLE_NAME)
       .withSchema(APP_SCHEMA)
-      .where({ batch_id: batchId, warehouse_id: warehouseId })
-      .sum<SumRow[]>('qty_signed as qty');
+      .where({ batch_id: batchId, warehouse_id: warehouseId });
+
+    applyLocation(query, 'location_id', location);
+
+    const rows = await query.sum<SumRow[]>('qty_signed as qty');
 
     return rows[0]?.qty ?? '0';
   }
@@ -358,11 +478,15 @@ export class StockMovementsRepository {
     trx: Knex.Transaction,
     itemId: string,
     warehouseId: string,
+    location?: LocationFilter,
   ): Promise<string> {
-    const rows = await trx(TABLE_NAME)
+    const query = trx(TABLE_NAME)
       .withSchema(APP_SCHEMA)
-      .where({ item_id: itemId, warehouse_id: warehouseId })
-      .sum<SumRow[]>('qty_signed as qty');
+      .where({ item_id: itemId, warehouse_id: warehouseId });
+
+    applyLocation(query, 'location_id', location);
+
+    const rows = await query.sum<SumRow[]>('qty_signed as qty');
 
     return rows[0]?.qty ?? '0';
   }
