@@ -364,6 +364,20 @@ export class JournalEntriesService {
           });
         }
 
+        /*
+         * Phase 3d — an inventory entry follows its stock movement:
+         * reverse the movement instead, so stock and ledger stay equal.
+         */
+        if (entry.entry_type === 'inventory') {
+          throw new UnprocessableEntityException({
+            code: 'SOURCE_ENTRY_CANNOT_BE_REVERSED',
+            message:
+              'Automatic inventory entries are reversed by reversing the stock movement.',
+            source_module: entry.source_module,
+            source_event_id: entry.source_event_id,
+          });
+        }
+
         const lines = await this.journalEntriesRepository.findLines(id, trx);
         const reason = dto.reason.trim();
 
