@@ -174,6 +174,9 @@ export class AttendanceApprovalsService {
       assertBranchInScope(scope, request.branch_id);
       this.assertPending(request.status);
       this.assertNotOwn(approverEmployeeId, request.employee_id);
+      await this.summaryService.assertOpen(trx, request.employee_id, [
+        request.work_date,
+      ]);
 
       await this.repository.lockEmployee(trx, request.employee_id);
 
@@ -287,6 +290,9 @@ export class AttendanceApprovalsService {
       assertBranchInScope(scope, record.branch_id);
       this.assertPending(record.status);
       this.assertNotOwn(approverEmployeeId, record.employee_id);
+      await this.summaryService.assertOpen(trx, record.employee_id, [
+        record.work_date,
+      ]);
 
       await this.repository.updateOvertime(trx, id, {
         status: decision,

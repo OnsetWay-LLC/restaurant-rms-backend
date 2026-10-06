@@ -231,6 +231,12 @@ export class ShortLeavesService {
           throw invalidStatus(request.status, [expected]);
         }
 
+        if (step === 'manager') {
+          await this.summaryService.assertOpen(trx, request.employee_id, [
+            request.request_date,
+          ]);
+        }
+
         const by = step === 'hr' ? 'hr_decided_by' : 'manager_decided_by';
         const at = step === 'hr' ? 'hr_decided_at' : 'manager_decided_at';
 
@@ -286,6 +292,10 @@ export class ShortLeavesService {
             'approved',
           ]);
         }
+
+        await this.summaryService.assertOpen(trx, request.employee_id, [
+          request.request_date,
+        ]);
 
         if (request.converted_period) {
           throw new ConflictException({

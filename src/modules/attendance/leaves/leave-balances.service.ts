@@ -371,7 +371,7 @@ export class LeaveBalancesService {
       leaveTypeId: string;
       year: number;
       days: Decimal;
-      type: 'consumption' | 'conversion_consumption';
+      type: 'consumption' | 'conversion_consumption' | 'absence_consumption';
       referenceType: string;
       referenceId: string;
       actorUserId: string;
@@ -443,6 +443,7 @@ export class LeaveBalancesService {
       referenceType: string;
       referenceId: string;
       actorUserId: string;
+      reason?: string;
     },
   ): Promise<void> {
     if (input.days.isZero()) return;
@@ -472,7 +473,7 @@ export class LeaveBalancesService {
       balance_after: new Decimal(row.allocated_days).minus(used),
       reference_type: input.referenceType,
       reference_id: input.referenceId,
-      reason: 'Leave cancelled',
+      reason: input.reason ?? 'Leave cancelled',
       created_by: input.actorUserId,
     });
   }
@@ -490,7 +491,8 @@ export class LeaveBalancesService {
       type:
         | 'excess_to_salary_deduction'
         | 'unpaid_to_salary_deduction'
-        | 'conversion_to_salary_deduction';
+        | 'conversion_to_salary_deduction'
+        | 'absence_to_salary_deduction';
       referenceType: string;
       referenceId: string;
       actorUserId: string;

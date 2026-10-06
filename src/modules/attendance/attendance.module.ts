@@ -17,11 +17,16 @@ import { LeaveRequestsService } from './leaves/leave-requests.service';
 import { LeavesController } from './leaves/leaves.controller';
 import { LeavesRepository } from './leaves/leaves.repository';
 import { ShortLeavesService } from './leaves/short-leaves.service';
+import { AbsencesService } from './discipline/absences.service';
+import { DisciplinaryService } from './discipline/disciplinary.service';
+import { DisciplineController } from './discipline/discipline.controller';
+import { DisciplineRepository } from './discipline/discipline.repository';
+import { MonthlySheetsService } from './discipline/monthly-sheets.service';
 
 @Module({
   imports: [DatabaseModule, AuthModule, RestaurantModule],
 
-  controllers: [AttendanceController, LeavesController],
+  controllers: [AttendanceController, LeavesController, DisciplineController],
 
   providers: [
     AttendanceRepository,
@@ -34,6 +39,10 @@ import { ShortLeavesService } from './leaves/short-leaves.service';
     LeaveBalancesService,
     LeaveRequestsService,
     ShortLeavesService,
+    DisciplineRepository,
+    AbsencesService,
+    DisciplinaryService,
+    MonthlySheetsService,
   ],
 
   exports: [AttendanceSummaryService],

@@ -17,7 +17,9 @@ export type LedgerTransactionType =
   | 'unpaid_to_salary_deduction'
   | 'conversion_consumption'
   | 'conversion_to_salary_deduction'
-  | 'reversal';
+  | 'reversal'
+  | 'absence_consumption'
+  | 'absence_to_salary_deduction';
 
 export interface LeaveType {
   id: string;
@@ -160,7 +162,8 @@ export interface SalaryDeduction {
   id: string;
   employee_id: string;
   branch_id: string;
-  source_type: 'leave_excess' | 'unpaid_leave' | 'short_leave_conversion';
+  source_type:
+    'leave_excess' | 'unpaid_leave' | 'short_leave_conversion' | 'absence';
   source_id: string;
   period_month: string;
   days: string;

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import type { Knex } from 'knex';
 
 import { assertBranchInScope } from '../../auth/authorization/data-scope';
@@ -61,6 +61,11 @@ export class AttendanceSummaryService {
     const employee = await this.repository.findEmployee(employeeId, db);
 
     if (!employee) return;
+
+    /*
+     * An approved monthly sheet freezes its days.
+     */
+    if (await this.repository.isMonthLocked(db, employeeId, workDate)) return;
 
     const assignment = await this.repository.findDayAssignment(
       employeeId,
@@ -219,6 +224,25 @@ export class AttendanceSummaryService {
           ? settings.weekly_off_multiplier
           : settings.normal_day_multiplier,
     });
+  }
+
+  /*
+   * 409 PERIOD_LOCKED when one of the dates is in an approved month.
+   */
+  async assertOpen(
+    db: Knex | Knex.Transaction,
+    employeeId: string,
+    dates: string[],
+  ): Promise<void> {
+    for (const date of dates) {
+      if (await this.repository.isMonthLocked(db, employeeId, date)) {
+        throw new ConflictException({
+          code: 'PERIOD_LOCKED',
+          message: `The attendance of ${date.slice(0, 7)} is approved and locked.`,
+          period: date.slice(0, 7),
+        });
+      }
+    }
   }
 
   async getSummaries(

@@ -223,6 +223,11 @@ export class LeaveRequestsService {
           return null;
         }
 
+        await this.summaryService.assertOpen(trx, request.employee_id, [
+          request.start_date,
+          request.end_date,
+        ]);
+
         await this.attendanceRepository.lockEmployee(trx, request.employee_id);
 
         const type = (await this.leavesRepository.findType(
@@ -401,6 +406,11 @@ export class LeaveRequestsService {
             'approved',
           ]);
         }
+
+        await this.summaryService.assertOpen(trx, request.employee_id, [
+          request.start_date,
+          request.end_date,
+        ]);
 
         const branch = await this.attendanceRepository.findBranch(
           request.branch_id,

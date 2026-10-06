@@ -618,6 +618,25 @@ export class AttendanceRepository {
     return Number(row?.total ?? 0);
   }
 
+  /*
+   * FR-ATT-026 — a month is locked once its sheet is approved.
+   */
+  async isMonthLocked(
+    db: Db,
+    employeeId: string,
+    date: string,
+  ): Promise<boolean> {
+    const row = await first(
+      db
+        .from(`${S}.att_monthly_sheets`)
+        .select('id')
+        .where({ employee_id: employeeId, status: 'approved' })
+        .whereRaw("period_month = date_trunc('month', ?::date)::date", [date]),
+    );
+
+    return row !== undefined;
+  }
+
   async upsertSummary(db: Db, data: Record<string, unknown>): Promise<void> {
     await db(`att_daily_summaries`)
       .withSchema(S)
