@@ -441,7 +441,15 @@ export class DisciplineRepository {
            AND r.start_date <= m.e AND r.end_date >= m.s
        )
        SELECT sm.*, ab.*, ot.*, lv.* FROM sm, ab, ot, lv`,
-      [monthStart, monthStart, employeeId, employeeId, employeeId, employeeId, employeeId],
+      [
+        monthStart,
+        monthStart,
+        employeeId,
+        employeeId,
+        employeeId,
+        employeeId,
+        employeeId,
+      ],
     );
 
     return result.rows[0];
