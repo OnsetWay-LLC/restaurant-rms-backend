@@ -8,6 +8,8 @@ import { DatabaseService } from '../../../database/database.service';
 import type {
   BranchLookupRow,
   CreateHrEmployeeRecord,
+  EmployeeLinkedUser,
+  EmployeeUserRow,
   HrEmployee,
   HrEmployeeListFilters,
   HrEmployeeListItem,
@@ -119,6 +121,49 @@ export class EmployeesRepository {
       .returning<HrEmployee[]>('*');
 
     return employee;
+  }
+
+  findUser(userId: string): Promise<EmployeeUserRow | undefined> {
+    return this.databaseService
+      .getConnection()<EmployeeUserRow>('sec_users')
+      .withSchema(APP_SCHEMA)
+      .select('id', 'username', 'email', 'full_name', 'status', 'employee_id')
+      .where({ id: userId })
+      .first();
+  }
+
+  async findLinkedUser(
+    employeeId: string,
+  ): Promise<EmployeeLinkedUser | undefined> {
+    const row: unknown = await this.databaseService
+      .getConnection()('sec_users')
+      .withSchema(APP_SCHEMA)
+      .select('id', 'username', 'email', 'full_name', 'status')
+      .where({ employee_id: employeeId })
+      .first();
+
+    return row as EmployeeLinkedUser | undefined;
+  }
+
+  /*
+   * One user per employee: clear the old link, then set the new one.
+   */
+  async linkUser(employeeId: string, userId: string | null): Promise<void> {
+    await this.databaseService
+      .getConnection()
+      .transaction(async (trx: Knex.Transaction) => {
+        await trx('sec_users')
+          .withSchema(APP_SCHEMA)
+          .where({ employee_id: employeeId })
+          .update({ employee_id: null });
+
+        if (userId) {
+          await trx('sec_users')
+            .withSchema(APP_SCHEMA)
+            .where({ id: userId })
+            .update({ employee_id: employeeId });
+        }
+      });
   }
 
   private listQuery(

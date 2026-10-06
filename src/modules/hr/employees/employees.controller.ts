@@ -23,6 +23,7 @@ import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
 import { PermissionGuard } from '../../../auth/guards/permission.guard';
 
 import { CreateEmployeeDto } from './dto/create-employee.dto';
+import { LinkEmployeeUserDto } from './dto/link-employee-user.dto';
 import { ListEmployeesQueryDto } from './dto/list-employees-query.dto';
 import { UpdateAttendanceMethodDto } from './dto/update-attendance-method.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
@@ -80,7 +81,7 @@ export class EmployeesController {
     @CurrentDataScope()
     scope: DataScope,
   ) {
-    return this.employeesService.getEmployee(id, scope);
+    return this.employeesService.getEmployeeDetail(id, scope);
   }
 
   @Patch(':id')
@@ -99,6 +100,29 @@ export class EmployeesController {
     scope: DataScope,
   ) {
     return this.employeesService.updateEmployee(
+      id,
+      dto,
+      currentUser.claims.sub,
+      scope,
+    );
+  }
+
+  @Patch(':id/user')
+  @RequirePermission('hr.employee.update', { scope: 'any' })
+  linkUser(
+    @Param('id', ParseUUIDPipe)
+    id: string,
+
+    @Body()
+    dto: LinkEmployeeUserDto,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+
+    @CurrentDataScope()
+    scope: DataScope,
+  ) {
+    return this.employeesService.linkUser(
       id,
       dto,
       currentUser.claims.sub,

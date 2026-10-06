@@ -1,4 +1,5 @@
 import {
+  ConflictException,
   Injectable,
   NotFoundException,
   UnprocessableEntityException,
@@ -10,6 +11,7 @@ import type { DataScope } from '../../../auth/authorization/data-scope';
 import { CreatePositionDto } from './dto/create-position.dto';
 import { ListPositionsQueryDto } from './dto/list-positions-query.dto';
 import { OrgChartQueryDto } from './dto/org-chart-query.dto';
+import { UpdatePositionDto } from './dto/update-position.dto';
 
 import { PositionsRepository } from './positions.repository';
 
@@ -19,6 +21,7 @@ import type {
   OrgChartEmployee,
   OrgChartNode,
   OrgChartResult,
+  UpdateHrPositionRecord,
 } from './positions.types';
 
 @Injectable()
@@ -69,6 +72,87 @@ export class PositionsService {
     });
   }
 
+  /*
+   * FR-HRM-004 — partial update.
+   * - a new parent must be active and must not be the position itself
+   *   or one of its descendants (422 CIRCULAR_HIERARCHY, BR-HRM-05);
+   * - deactivating is refused while active employees or active child
+   *   positions still use it (409 POSITION_IN_USE).
+   */
+  async updatePosition(
+    id: string,
+    dto: UpdatePositionDto,
+    actorUserId: string,
+  ): Promise<HrPosition> {
+    const current = await this.getPosition(id);
+    const record: UpdateHrPositionRecord = {};
+
+    if (dto.title !== undefined) {
+      record.title = dto.title.trim();
+    }
+
+    if (dto.department_id !== undefined) {
+      if (
+        dto.department_id !== null &&
+        !(await this.positionsRepository.departmentExists(dto.department_id))
+      ) {
+        throw new UnprocessableEntityException({
+          code: 'DEPARTMENT_NOT_FOUND',
+          message: 'Department was not found.',
+        });
+      }
+
+      record.department_id = dto.department_id;
+    }
+
+    if (dto.reports_to_position_id !== undefined) {
+      if (dto.reports_to_position_id !== null) {
+        await this.assertValidParent(id, dto.reports_to_position_id);
+      }
+
+      record.reports_to_position_id = dto.reports_to_position_id;
+    }
+
+    if (dto.grade_level !== undefined) {
+      record.grade_level = dto.grade_level;
+    }
+
+    if (dto.active !== undefined && dto.active !== current.active) {
+      if (!dto.active) {
+        const usage = await this.positionsRepository.getUsage(id);
+
+        if (usage.active_employees > 0 || usage.active_children > 0) {
+          throw new ConflictException({
+            code: 'POSITION_IN_USE',
+            message:
+              'Move the employees and child positions first, then deactivate.',
+            ...usage,
+          });
+        }
+      }
+
+      record.active = dto.active;
+    }
+
+    if (Object.keys(record).length === 0) {
+      throw new UnprocessableEntityException({
+        code: 'NOTHING_TO_UPDATE',
+        message: 'At least one field is required.',
+      });
+    }
+
+    record.updated_by = actorUserId;
+    record.updated_at = new Date();
+
+    const updated = await this.positionsRepository.update(id, record);
+
+    if (!updated) {
+      throw this.positionNotFound();
+    }
+
+    return updated;
+  }
+
   async getPositions(
     query: ListPositionsQueryDto,
   ): Promise<HrPositionListResult> {
@@ -88,13 +172,44 @@ export class PositionsService {
     const position = await this.positionsRepository.findById(id);
 
     if (!position) {
-      throw new NotFoundException({
-        code: 'POSITION_NOT_FOUND',
-        message: 'Position was not found.',
-      });
+      throw this.positionNotFound();
     }
 
     return position;
+  }
+
+  private async assertValidParent(id: string, parentId: string): Promise<void> {
+    const circular = new UnprocessableEntityException({
+      code: 'CIRCULAR_HIERARCHY',
+      message:
+        'A position cannot report to itself or to one of its own sub-positions.',
+    });
+
+    if (parentId === id) {
+      throw circular;
+    }
+
+    const parent = await this.positionsRepository.findById(parentId);
+
+    if (!parent || !parent.active) {
+      throw new UnprocessableEntityException({
+        code: 'PARENT_POSITION_NOT_FOUND',
+        message: 'Reports-to position was not found or is inactive.',
+      });
+    }
+
+    const ancestors = await this.positionsRepository.findAncestorIds(parentId);
+
+    if (ancestors.includes(id)) {
+      throw circular;
+    }
+  }
+
+  private positionNotFound(): NotFoundException {
+    return new NotFoundException({
+      code: 'POSITION_NOT_FOUND',
+      message: 'Position was not found.',
+    });
   }
 
   /*

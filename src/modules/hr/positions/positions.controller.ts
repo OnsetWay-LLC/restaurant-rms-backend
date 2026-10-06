@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   UseGuards,
@@ -24,6 +25,7 @@ import { PermissionGuard } from '../../../auth/guards/permission.guard';
 import { CreatePositionDto } from './dto/create-position.dto';
 import { ListPositionsQueryDto } from './dto/list-positions-query.dto';
 import { OrgChartQueryDto } from './dto/org-chart-query.dto';
+import { UpdatePositionDto } from './dto/update-position.dto';
 
 import { PositionsService } from './positions.service';
 
@@ -74,6 +76,30 @@ export class PositionsController {
     id: string,
   ) {
     return this.positionsService.getPosition(id);
+  }
+
+  /*
+   * FR-HRM-004 — rename, move in the hierarchy, deactivate.
+   */
+  @Patch('positions/:id')
+  @RequirePermission('hr.position.update', {
+    scope: 'tenant',
+  })
+  updatePosition(
+    @Param('id', ParseUUIDPipe)
+    id: string,
+
+    @Body()
+    dto: UpdatePositionDto,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+  ) {
+    return this.positionsService.updatePosition(
+      id,
+      dto,
+      currentUser.claims.sub,
+    );
   }
 
   /*

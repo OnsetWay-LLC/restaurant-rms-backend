@@ -9,6 +9,7 @@ import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 
 import { CreateEmployeeDto } from './dto/create-employee.dto';
+import { LinkEmployeeUserDto } from './dto/link-employee-user.dto';
 import { ListEmployeesQueryDto } from './dto/list-employees-query.dto';
 import { UpdateAttendanceMethodDto } from './dto/update-attendance-method.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
@@ -18,6 +19,7 @@ import { EmployeesRepository } from './employees.repository';
 import type {
   BranchLookupRow,
   HrEmployee,
+  HrEmployeeDetail,
   HrEmployeeListResult,
   UpdateHrEmployeeRecord,
 } from './employees.types';
@@ -122,6 +124,80 @@ export class EmployeesService {
     assertBranchInScope(scope, employee.branch_id);
 
     return employee;
+  }
+
+  /*
+   * GET /hr/employees/:id — the file plus the linked system user.
+   */
+  async getEmployeeDetail(
+    id: string,
+    scope: DataScope,
+  ): Promise<HrEmployeeDetail> {
+    const employee = await this.getEmployee(id, scope);
+    const user = await this.employeesRepository.findLinkedUser(id);
+
+    return { ...employee, user: user ?? null };
+  }
+
+  /*
+   * FR-HRM-001 — link the employee to a system user (optional for
+   * staff who never sign in). One user per employee and one employee
+   * per user.
+   */
+  async linkUser(
+    id: string,
+    dto: LinkEmployeeUserDto,
+    actorUserId: string,
+    scope: DataScope,
+  ): Promise<HrEmployeeDetail> {
+    const employee = await this.getEmployee(id, scope);
+    const userId = dto.user_id ?? null;
+
+    if (userId) {
+      if (employee.employment_status === 'terminated') {
+        throw new UnprocessableEntityException({
+          code: 'EMPLOYEE_TERMINATED',
+          message: 'A terminated employee cannot be linked to a user.',
+        });
+      }
+
+      const user = await this.employeesRepository.findUser(userId);
+
+      if (!user) {
+        throw new UnprocessableEntityException({
+          code: 'USER_NOT_FOUND',
+          message: 'User was not found.',
+        });
+      }
+
+      if (user.employee_id && user.employee_id !== id) {
+        throw new ConflictException({
+          code: 'USER_ALREADY_LINKED',
+          message: 'This user is already linked to another employee.',
+          employee_id: user.employee_id,
+        });
+      }
+    }
+
+    try {
+      await this.employeesRepository.linkUser(id, userId);
+    } catch (error) {
+      if (hasPostgresCode(error, '23505')) {
+        throw new ConflictException({
+          code: 'USER_ALREADY_LINKED',
+          message: 'This user is already linked to another employee.',
+        });
+      }
+
+      throw error;
+    }
+
+    await this.employeesRepository.update(id, {
+      updated_by: actorUserId,
+      updated_at: new Date(),
+    });
+
+    return this.getEmployeeDetail(id, scope);
   }
 
   /*

@@ -19,6 +19,21 @@ export interface CreateHrPositionRecord {
   created_by: string;
 }
 
+export interface UpdateHrPositionRecord {
+  title?: string;
+  department_id?: string | null;
+  reports_to_position_id?: string | null;
+  grade_level?: number | null;
+  active?: boolean;
+  updated_by?: string;
+  updated_at?: Date;
+}
+
+export interface PositionUsage {
+  active_employees: number;
+  active_children: number;
+}
+
 export interface HrPositionListResult {
   items: HrPosition[];
   total: number;

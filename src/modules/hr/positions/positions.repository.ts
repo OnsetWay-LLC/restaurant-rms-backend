@@ -8,6 +8,8 @@ import type {
   CreateHrPositionRecord,
   HrPosition,
   OrgChartEmployeeRow,
+  PositionUsage,
+  UpdateHrPositionRecord,
 } from './positions.types';
 
 const APP_SCHEMA = 'app';
@@ -52,6 +54,65 @@ export class PositionsRepository {
     }
 
     return position;
+  }
+
+  async update(
+    id: string,
+    data: UpdateHrPositionRecord,
+  ): Promise<HrPosition | undefined> {
+    const [position] = await this.databaseService
+      .getConnection()(TABLE_NAME)
+      .withSchema(APP_SCHEMA)
+      .where({ id })
+      .update(data)
+      .returning<HrPosition[]>('*');
+
+    return position;
+  }
+
+  /*
+   * BR-HRM-05 — the position itself and every position above it.
+   * UNION (not UNION ALL) stops on a cycle instead of looping.
+   */
+  async findAncestorIds(positionId: string): Promise<string[]> {
+    const result = await this.databaseService.getConnection().raw<{
+      rows: { id: string }[];
+    }>(
+      `WITH RECURSIVE up AS (
+         SELECT id, reports_to_position_id
+         FROM ${APP_SCHEMA}.${TABLE_NAME}
+         WHERE id = ?
+         UNION
+         SELECT p.id, p.reports_to_position_id
+         FROM ${APP_SCHEMA}.${TABLE_NAME} p
+         JOIN up ON p.id = up.reports_to_position_id
+       )
+       SELECT id FROM up`,
+      [positionId],
+    );
+
+    return result.rows.map((row) => row.id);
+  }
+
+  async getUsage(positionId: string): Promise<PositionUsage> {
+    const knex = this.databaseService.getConnection();
+
+    const [employees, children] = await Promise.all([
+      knex('hr_employees')
+        .withSchema(APP_SCHEMA)
+        .where({ position_id: positionId })
+        .whereNot('employment_status', 'terminated')
+        .count<CountRow[]>('* as count'),
+      knex(TABLE_NAME)
+        .withSchema(APP_SCHEMA)
+        .where({ reports_to_position_id: positionId, active: true })
+        .count<CountRow[]>('* as count'),
+    ]);
+
+    return {
+      active_employees: Number(employees[0]?.count ?? 0),
+      active_children: Number(children[0]?.count ?? 0),
+    };
   }
 
   async findPage(

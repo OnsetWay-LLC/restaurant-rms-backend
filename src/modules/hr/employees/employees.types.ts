@@ -83,3 +83,19 @@ export interface BranchLookupRow {
   currency_code: string;
   status: string;
 }
+
+export interface EmployeeLinkedUser {
+  id: string;
+  username: string;
+  email: string | null;
+  full_name: string;
+  status: string;
+}
+
+export interface EmployeeUserRow extends EmployeeLinkedUser {
+  employee_id: string | null;
+}
+
+export interface HrEmployeeDetail extends HrEmployee {
+  user: EmployeeLinkedUser | null;
+}
