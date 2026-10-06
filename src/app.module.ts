@@ -23,6 +23,8 @@ import { PurchasingModule } from './modules/purchasing/purchasing.module';
 import { TransfersModule } from './modules/transfers/transfers.module';
 import { PositionsModule } from './modules/hr/positions/positions.module';
 import { EmployeesModule } from './modules/hr/employees/employees.module';
+import { HrDocumentsModule } from './modules/hr/documents/documents.module';
+import { HrContractsModule } from './modules/hr/contracts/contracts.module';
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -49,6 +51,8 @@ import { EmployeesModule } from './modules/hr/employees/employees.module';
     TransfersModule,
     PositionsModule,
     EmployeesModule,
+    HrDocumentsModule,
+    HrContractsModule,
   ],
   controllers: [AppController],
   providers: [AppService],
