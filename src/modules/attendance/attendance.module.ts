@@ -12,11 +12,16 @@ import { AttendanceRepository } from './attendance.repository';
 import { AttendanceSettingsService } from './attendance-settings.service';
 import { AttendanceShiftsService } from './attendance-shifts.service';
 import { AttendanceSummaryService } from './attendance-summary.service';
+import { LeaveBalancesService } from './leaves/leave-balances.service';
+import { LeaveRequestsService } from './leaves/leave-requests.service';
+import { LeavesController } from './leaves/leaves.controller';
+import { LeavesRepository } from './leaves/leaves.repository';
+import { ShortLeavesService } from './leaves/short-leaves.service';
 
 @Module({
   imports: [DatabaseModule, AuthModule, RestaurantModule],
 
-  controllers: [AttendanceController],
+  controllers: [AttendanceController, LeavesController],
 
   providers: [
     AttendanceRepository,
@@ -25,6 +30,10 @@ import { AttendanceSummaryService } from './attendance-summary.service';
     AttendanceShiftsService,
     AttendancePunchesService,
     AttendanceApprovalsService,
+    LeavesRepository,
+    LeaveBalancesService,
+    LeaveRequestsService,
+    ShortLeavesService,
   ],
 
   exports: [AttendanceSummaryService],

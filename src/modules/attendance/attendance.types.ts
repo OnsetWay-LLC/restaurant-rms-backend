@@ -156,6 +156,8 @@ export interface DailySummary {
   day_type: DayType;
   status: 'computed' | 'flagged_for_review';
   flags: string[];
+  leave_request_id: string | null;
+  short_leave_minutes: number;
   computed_at: Date;
 }
 

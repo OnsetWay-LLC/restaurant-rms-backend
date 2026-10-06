@@ -82,7 +82,10 @@ export class AttendanceRepository {
     );
   }
 
-  findEmployee(id: string, db: Db = this.knex): Promise<AttEmployeeRow | undefined> {
+  findEmployee(
+    id: string,
+    db: Db = this.knex,
+  ): Promise<AttEmployeeRow | undefined> {
     return first(
       db
         .from(`${S}.hr_employees`)
@@ -107,7 +110,10 @@ export class AttendanceRepository {
 
   async findEmployeeIdByUser(userId: string): Promise<string | null> {
     const row = await first<{ employee_id: string | null }>(
-      this.knex.from(`${S}.sec_users`).select('employee_id').where({ id: userId }),
+      this.knex
+        .from(`${S}.sec_users`)
+        .select('employee_id')
+        .where({ id: userId }),
     );
 
     return row?.employee_id ?? null;
@@ -128,7 +134,10 @@ export class AttendanceRepository {
 
   findSettings(branchId: string): Promise<BranchSettings | undefined> {
     return first(
-      this.knex.from(`${S}.att_branch_settings`).select('*').where({ branch_id: branchId }),
+      this.knex
+        .from(`${S}.att_branch_settings`)
+        .select('*')
+        .where({ branch_id: branchId }),
     );
   }
 
@@ -148,7 +157,9 @@ export class AttendanceRepository {
   /* ---------------------------------------------------------------- */
 
   findTemplate(id: string): Promise<ShiftTemplate | undefined> {
-    return first(this.knex.from(`${S}.att_shift_templates`).select('*').where({ id }));
+    return first(
+      this.knex.from(`${S}.att_shift_templates`).select('*').where({ id }),
+    );
   }
 
   listTemplates(
@@ -175,8 +186,14 @@ export class AttendanceRepository {
     return row?.id ?? '';
   }
 
-  async updateTemplate(id: string, data: Record<string, unknown>): Promise<void> {
-    await this.knex(`att_shift_templates`).withSchema(S).where({ id }).update(data);
+  async updateTemplate(
+    id: string,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    await this.knex(`att_shift_templates`)
+      .withSchema(S)
+      .where({ id })
+      .update(data);
   }
 
   /* ---------------------------------------------------------------- */
@@ -198,7 +215,16 @@ export class AttendanceRepository {
               ((?::date + ?::time
                 + CASE WHEN ?::time <= ?::time THEN interval '1 day' ELSE interval '0' END)
                AT TIME ZONE ?) AS e`,
-      [workDate, startTime, timezone, workDate, endTime, endTime, startTime, timezone],
+      [
+        workDate,
+        startTime,
+        timezone,
+        workDate,
+        endTime,
+        endTime,
+        startTime,
+        timezone,
+      ],
     );
 
     const row = result.rows[0];
@@ -239,7 +265,9 @@ export class AttendanceRepository {
   }
 
   findAssignment(id: string): Promise<ShiftAssignment | undefined> {
-    return first(this.knex.from(`${S}.att_shift_assignments`).select('*').where({ id }));
+    return first(
+      this.knex.from(`${S}.att_shift_assignments`).select('*').where({ id }),
+    );
   }
 
   findAssignmentView(id: string): Promise<ShiftAssignmentView | undefined> {
@@ -247,7 +275,10 @@ export class AttendanceRepository {
   }
 
   async deleteAssignment(id: string): Promise<void> {
-    await this.knex(`att_shift_assignments`).withSchema(S).where({ id }).delete();
+    await this.knex(`att_shift_assignments`)
+      .withSchema(S)
+      .where({ id })
+      .delete();
   }
 
   countAssignmentPunches(id: string): Promise<number> {
@@ -259,31 +290,46 @@ export class AttendanceRepository {
     );
   }
 
-  listAssignments(filters: RangeFilters, scope: DataScope): Promise<ShiftAssignmentView[]> {
+  listAssignments(
+    filters: RangeFilters,
+    scope: DataScope,
+  ): Promise<ShiftAssignmentView[]> {
     const query = this.assignmentViewQuery()
       .where('a.work_date', '>=', filters.date_from)
       .where('a.work_date', '<=', filters.date_to);
 
     if (filters.branch_id) void query.where('a.branch_id', filters.branch_id);
-    if (filters.employee_id) void query.where('a.employee_id', filters.employee_id);
+    if (filters.employee_id)
+      void query.where('a.employee_id', filters.employee_id);
 
     applyBranchScope(query, 'a.branch_id', scope);
 
-    return many(query.orderBy('a.work_date', 'asc').orderBy('a.planned_start_at', 'asc'));
+    return many(
+      query.orderBy('a.work_date', 'asc').orderBy('a.planned_start_at', 'asc'),
+    );
   }
 
   /*
    * The assignment a punch belongs to: from 4 h before the start to
    * 6 h after the end; the closest start wins.
    */
-  findAssignmentAt(employeeId: string, at: Date | string): Promise<ShiftAssignment | undefined> {
+  findAssignmentAt(
+    employeeId: string,
+    at: Date | string,
+  ): Promise<ShiftAssignment | undefined> {
     return first(
       this.knex
         .from(`${S}.att_shift_assignments`)
         .select('*')
         .where({ employee_id: employeeId })
-        .whereRaw("?::timestamptz BETWEEN planned_start_at - interval '4 hours' AND planned_end_at + interval '6 hours'", [at])
-        .orderByRaw('abs(extract(epoch FROM (?::timestamptz - planned_start_at)))', [at]),
+        .whereRaw(
+          "?::timestamptz BETWEEN planned_start_at - interval '4 hours' AND planned_end_at + interval '6 hours'",
+          [at],
+        )
+        .orderByRaw(
+          'abs(extract(epoch FROM (?::timestamptz - planned_start_at)))',
+          [at],
+        ),
     );
   }
 
@@ -301,7 +347,9 @@ export class AttendanceRepository {
     );
   }
 
-  listAssignmentDays(filters: RangeFilters): Promise<{ employee_id: string; work_date: string }[]> {
+  listAssignmentDays(
+    filters: RangeFilters,
+  ): Promise<{ employee_id: string; work_date: string }[]> {
     const query = this.knex
       .from(`${S}.att_shift_assignments`)
       .distinct('employee_id', 'work_date')
@@ -309,7 +357,8 @@ export class AttendanceRepository {
       .where('work_date', '>=', filters.date_from)
       .where('work_date', '<=', filters.date_to);
 
-    if (filters.employee_id) void query.where({ employee_id: filters.employee_id });
+    if (filters.employee_id)
+      void query.where({ employee_id: filters.employee_id });
 
     return many(query);
   }
@@ -319,12 +368,17 @@ export class AttendanceRepository {
   /* ---------------------------------------------------------------- */
 
   findCheckIn(id: string): Promise<CheckIn | undefined> {
-    return first(this.knex.from(`${S}.att_check_ins`).select('*').where({ id }));
+    return first(
+      this.knex.from(`${S}.att_check_ins`).select('*').where({ id }),
+    );
   }
 
   findByClientId(clientId: string): Promise<CheckIn | undefined> {
     return first(
-      this.knex.from(`${S}.att_check_ins`).select('*').where({ client_generated_id: clientId }),
+      this.knex
+        .from(`${S}.att_check_ins`)
+        .select('*')
+        .where({ client_generated_id: clientId }),
     );
   }
 
@@ -332,7 +386,11 @@ export class AttendanceRepository {
    * The latest valid punch of the employee after "since" (to keep a
    * night shift on the day it started).
    */
-  findLastPunchSince(employeeId: string, since: Date, db: Db = this.knex): Promise<CheckIn | undefined> {
+  findLastPunchSince(
+    employeeId: string,
+    since: Date,
+    db: Db = this.knex,
+  ): Promise<CheckIn | undefined> {
     return first(
       db
         .from(`${S}.att_check_ins`)
@@ -344,7 +402,11 @@ export class AttendanceRepository {
     );
   }
 
-  listDayPunches(employeeId: string, workDate: string, db: Db = this.knex): Promise<CheckIn[]> {
+  listDayPunches(
+    employeeId: string,
+    workDate: string,
+    db: Db = this.knex,
+  ): Promise<CheckIn[]> {
     return many(
       db
         .from(`${S}.att_check_ins`)
@@ -368,13 +430,18 @@ export class AttendanceRepository {
   }
 
   async voidCheckIn(db: Db, id: string, correctionId: string): Promise<void> {
-    await db(`att_check_ins`)
-      .withSchema(S)
-      .where({ id })
-      .update({ voided_at: this.knex.fn.now(), voided_by_correction_id: correctionId });
+    await db(`att_check_ins`).withSchema(S).where({ id }).update({
+      voided_at: this.knex.fn.now(),
+      voided_by_correction_id: correctionId,
+    });
   }
 
-  listCheckIns(filters: RangeFilters, scope: DataScope): Promise<(CheckIn & { employee_code: string; employee_full_name: string })[]> {
+  listCheckIns(
+    filters: RangeFilters,
+    scope: DataScope,
+  ): Promise<
+    (CheckIn & { employee_code: string; employee_full_name: string })[]
+  > {
     const query = this.knex
       .from(`${S}.att_check_ins as c`)
       .join(`${S}.hr_employees as e`, 'e.id', 'c.employee_id')
@@ -383,14 +450,19 @@ export class AttendanceRepository {
       .where('c.work_date', '<=', filters.date_to);
 
     if (filters.branch_id) void query.where('c.branch_id', filters.branch_id);
-    if (filters.employee_id) void query.where('c.employee_id', filters.employee_id);
+    if (filters.employee_id)
+      void query.where('c.employee_id', filters.employee_id);
 
     applyBranchScope(query, 'c.branch_id', scope);
 
     return many(query.orderBy('c.occurred_at', 'asc'));
   }
 
-  listMyCheckIns(employeeId: string, from: string, to: string): Promise<CheckIn[]> {
+  listMyCheckIns(
+    employeeId: string,
+    from: string,
+    to: string,
+  ): Promise<CheckIn[]> {
     return many(
       this.knex
         .from(`${S}.att_check_ins`)
@@ -402,7 +474,9 @@ export class AttendanceRepository {
     );
   }
 
-  listPunchDays(filters: RangeFilters): Promise<{ employee_id: string; work_date: string }[]> {
+  listPunchDays(
+    filters: RangeFilters,
+  ): Promise<{ employee_id: string; work_date: string }[]> {
     const query = this.knex
       .from(`${S}.att_check_ins`)
       .distinct('employee_id', 'work_date')
@@ -410,7 +484,8 @@ export class AttendanceRepository {
       .where('work_date', '>=', filters.date_from)
       .where('work_date', '<=', filters.date_to);
 
-    if (filters.employee_id) void query.where({ employee_id: filters.employee_id });
+    if (filters.employee_id)
+      void query.where({ employee_id: filters.employee_id });
 
     return many(query);
   }
@@ -428,8 +503,14 @@ export class AttendanceRepository {
     return row?.id ?? '';
   }
 
-  findCorrection(id: string, db: Db = this.knex): Promise<CorrectionRequest | undefined> {
-    const query = db.from(`${S}.att_correction_requests`).select('*').where({ id });
+  findCorrection(
+    id: string,
+    db: Db = this.knex,
+  ): Promise<CorrectionRequest | undefined> {
+    const query = db
+      .from(`${S}.att_correction_requests`)
+      .select('*')
+      .where({ id });
 
     if (db !== this.knex) void query.forUpdate();
 
@@ -449,8 +530,15 @@ export class AttendanceRepository {
     ).then((row) => row !== undefined);
   }
 
-  async updateCorrection(db: Db, id: string, data: Record<string, unknown>): Promise<void> {
-    await db(`att_correction_requests`).withSchema(S).where({ id }).update(data);
+  async updateCorrection(
+    db: Db,
+    id: string,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    await db(`att_correction_requests`)
+      .withSchema(S)
+      .where({ id })
+      .update(data);
   }
 
   async listCorrections(
@@ -466,7 +554,10 @@ export class AttendanceRepository {
 
     const [items, total] = await Promise.all([
       many<CorrectionRequestView>(
-        build().orderBy('r.created_at', 'desc').limit(filters.limit).offset(filters.offset),
+        build()
+          .orderBy('r.created_at', 'desc')
+          .limit(filters.limit)
+          .offset(filters.offset),
       ),
       countOf(build().clearSelect()),
     ]);
@@ -477,6 +568,55 @@ export class AttendanceRepository {
   /* ---------------------------------------------------------------- */
   /* Daily summaries                                                   */
   /* ---------------------------------------------------------------- */
+
+  /*
+   * Removes the summary (and a not-yet-approved overtime) of a day.
+   */
+  async deleteDay(db: Db, employeeId: string, workDate: string): Promise<void> {
+    await db('att_daily_summaries')
+      .withSchema(S)
+      .where({ employee_id: employeeId, work_date: workDate })
+      .delete();
+    await db('att_overtime_records')
+      .withSchema(S)
+      .where({ employee_id: employeeId, work_date: workDate })
+      .whereNot('status', 'approved')
+      .delete();
+  }
+
+  findApprovedLeaveOn(
+    db: Db,
+    employeeId: string,
+    date: string,
+  ): Promise<{ id: string } | undefined> {
+    return first(
+      db
+        .from(`${S}.att_leave_requests`)
+        .select('id')
+        .where({ employee_id: employeeId, status: 'approved' })
+        .where('start_date', '<=', date)
+        .where('end_date', '>=', date),
+    );
+  }
+
+  async sumApprovedShortLeaveMinutes(
+    db: Db,
+    employeeId: string,
+    date: string,
+  ): Promise<number> {
+    const row = await first<{ total: number }>(
+      db
+        .from(`${S}.att_short_leave_requests`)
+        .select(db.raw('coalesce(sum(minutes), 0)::int AS total'))
+        .where({
+          employee_id: employeeId,
+          request_date: date,
+          status: 'approved',
+        }),
+    );
+
+    return Number(row?.total ?? 0);
+  }
 
   async upsertSummary(db: Db, data: Record<string, unknown>): Promise<void> {
     await db(`att_daily_summaries`)
@@ -499,7 +639,8 @@ export class AttendanceRepository {
         .where('s.work_date', '<=', filters.date_to);
 
       if (filters.branch_id) void query.where('s.branch_id', filters.branch_id);
-      if (filters.employee_id) void query.where('s.employee_id', filters.employee_id);
+      if (filters.employee_id)
+        void query.where('s.employee_id', filters.employee_id);
       if (filters.status) void query.where('s.status', filters.status);
       if (scope) applyBranchScope(query, 's.branch_id', scope);
 
@@ -520,7 +661,10 @@ export class AttendanceRepository {
     return { items, total };
   }
 
-  findSummary(employeeId: string, workDate: string): Promise<DailySummary | undefined> {
+  findSummary(
+    employeeId: string,
+    workDate: string,
+  ): Promise<DailySummary | undefined> {
     return first(
       this.knex
         .from(`${S}.att_daily_summaries`)
@@ -533,8 +677,14 @@ export class AttendanceRepository {
   /* Overtime                                                          */
   /* ---------------------------------------------------------------- */
 
-  findOvertime(id: string, db: Db = this.knex): Promise<OvertimeRecord | undefined> {
-    const query = db.from(`${S}.att_overtime_records`).select('*').where({ id });
+  findOvertime(
+    id: string,
+    db: Db = this.knex,
+  ): Promise<OvertimeRecord | undefined> {
+    const query = db
+      .from(`${S}.att_overtime_records`)
+      .select('*')
+      .where({ id });
 
     if (db !== this.knex) void query.forUpdate();
 
@@ -545,7 +695,11 @@ export class AttendanceRepository {
     return first(this.overtimeViewQuery().where('o.id', id));
   }
 
-  findDayOvertime(db: Db, employeeId: string, workDate: string): Promise<OvertimeRecord | undefined> {
+  findDayOvertime(
+    db: Db,
+    employeeId: string,
+    workDate: string,
+  ): Promise<OvertimeRecord | undefined> {
     return first(
       db
         .from(`${S}.att_overtime_records`)
@@ -558,7 +712,11 @@ export class AttendanceRepository {
     await db(`att_overtime_records`).withSchema(S).insert(data);
   }
 
-  async updateOvertime(db: Db, id: string, data: Record<string, unknown>): Promise<void> {
+  async updateOvertime(
+    db: Db,
+    id: string,
+    data: Record<string, unknown>,
+  ): Promise<void> {
     await db(`att_overtime_records`).withSchema(S).where({ id }).update(data);
   }
 
@@ -579,7 +737,10 @@ export class AttendanceRepository {
 
     const [items, total] = await Promise.all([
       many<OvertimeRecordView>(
-        build().orderBy('o.work_date', 'desc').limit(filters.limit).offset(filters.offset),
+        build()
+          .orderBy('o.work_date', 'desc')
+          .limit(filters.limit)
+          .offset(filters.offset),
       ),
       countOf(build().clearSelect()),
     ]);
@@ -594,11 +755,15 @@ export class AttendanceRepository {
     alias: string,
     filters: ApprovalFilters,
   ): void {
-    if (filters.branch_id) void query.where(`${alias}.branch_id`, filters.branch_id);
-    if (filters.employee_id) void query.where(`${alias}.employee_id`, filters.employee_id);
+    if (filters.branch_id)
+      void query.where(`${alias}.branch_id`, filters.branch_id);
+    if (filters.employee_id)
+      void query.where(`${alias}.employee_id`, filters.employee_id);
     if (filters.status) void query.where(`${alias}.status`, filters.status);
-    if (filters.date_from) void query.where(`${alias}.work_date`, '>=', filters.date_from);
-    if (filters.date_to) void query.where(`${alias}.work_date`, '<=', filters.date_to);
+    if (filters.date_from)
+      void query.where(`${alias}.work_date`, '>=', filters.date_from);
+    if (filters.date_to)
+      void query.where(`${alias}.work_date`, '<=', filters.date_to);
   }
 
   private assignmentViewQuery(): Knex.QueryBuilder {

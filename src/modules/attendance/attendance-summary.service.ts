@@ -81,8 +81,33 @@ export class AttendanceSummaryService {
       db,
     );
 
-    if (!assignment && punches.length === 0) {
-      return;
+    const leave = await this.repository.findApprovedLeaveOn(
+      db,
+      employeeId,
+      workDate,
+    );
+    const shortLeaveMinutes =
+      await this.repository.sumApprovedShortLeaveMinutes(
+        db,
+        employeeId,
+        workDate,
+      );
+
+    if (punches.length === 0 && !leave) {
+      /*
+       * Nothing to summarize yet: no shift, or a shift whose day has
+       * not ended (today / future) — not "absent" before the day ends.
+       */
+      const branch = await this.repository.findBranch(branchId);
+      const today = await this.repository.localDate(
+        new Date(),
+        branch?.timezone_code ?? 'UTC',
+      );
+
+      if (!assignment || workDate >= today) {
+        await this.repository.deleteDay(db, employeeId, workDate);
+        return;
+      }
     }
 
     const flags = new Set<string>();
@@ -91,7 +116,10 @@ export class AttendanceSummaryService {
     const breakMinutes = Math.round(day.breakMs / 60000);
     const deductedBreak =
       template?.break_type === 'paid'
-        ? Math.max(0, breakMinutes - (template.break_max_minutes ?? breakMinutes))
+        ? Math.max(
+            0,
+            breakMinutes - (template.break_max_minutes ?? breakMinutes),
+          )
         : breakMinutes;
     const workedMinutes = Math.round(day.workedMs / 60000);
     const netMinutes = Math.max(0, workedMinutes - deductedBreak);
@@ -99,16 +127,20 @@ export class AttendanceSummaryService {
     const weeklyOff =
       !assignment && settings.weekly_off_days.includes(dayOfWeekOf(workDate));
     const dayType: DayType = weeklyOff ? 'weekly_off' : 'normal_day';
-    const standardMinutes = weeklyOff
-      ? 0
-      : (template?.standard_minutes ?? settings.default_standard_minutes);
+    const standardMinutes =
+      weeklyOff || leave
+        ? 0
+        : (template?.standard_minutes ?? settings.default_standard_minutes);
 
     let lateMinutes = 0;
     let earlyLeaveMinutes = 0;
 
     if (assignment && day.firstIn) {
       const grace = template?.late_grace_minutes ?? settings.late_grace_minutes;
-      const late = minutesBetween(new Date(assignment.planned_start_at), day.firstIn);
+      const late = minutesBetween(
+        new Date(assignment.planned_start_at),
+        day.firstIn,
+      );
 
       lateMinutes = late > grace ? late : 0;
     }
@@ -117,13 +149,34 @@ export class AttendanceSummaryService {
       const grace =
         template?.early_leave_grace_minutes ??
         settings.early_leave_grace_minutes;
-      const early = minutesBetween(day.lastOut, new Date(assignment.planned_end_at));
+      const early = minutesBetween(
+        day.lastOut,
+        new Date(assignment.planned_end_at),
+      );
 
       earlyLeaveMinutes = early > grace ? early : 0;
     }
 
-    if (assignment && punches.length === 0) {
+    if (assignment && punches.length === 0 && !leave) {
       flags.add('absent');
+    }
+
+    if (leave && punches.length > 0) {
+      flags.add('worked_on_leave');
+    }
+
+    /*
+     * An approved short leave covers lateness first, then the early
+     * leave of the day.
+     */
+    if (shortLeaveMinutes > 0) {
+      const coveredLate = Math.min(lateMinutes, shortLeaveMinutes);
+
+      lateMinutes -= coveredLate;
+      earlyLeaveMinutes = Math.max(
+        0,
+        earlyLeaveMinutes - (shortLeaveMinutes - coveredLate),
+      );
     }
 
     const extra = netMinutes - standardMinutes;
@@ -150,6 +203,8 @@ export class AttendanceSummaryService {
       day_type: dayType,
       status: flags.size > 0 ? 'flagged_for_review' : 'computed',
       flags: [...flags],
+      leave_request_id: leave?.id ?? null,
+      short_leave_minutes: shortLeaveMinutes,
       computed_at: new Date(),
     });
 
@@ -314,7 +369,7 @@ export class AttendanceSummaryService {
     if (openBreak) {
       flags.add('break_auto_closed');
       closeBreak(
-        new Date((openBreak as Date).getTime() + OPEN_BREAK_LIMIT_MINUTES * 60000),
+        new Date(openBreak.getTime() + OPEN_BREAK_LIMIT_MINUTES * 60000),
         true,
       );
     }
