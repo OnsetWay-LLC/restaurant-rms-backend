@@ -586,6 +586,28 @@ export class StockMovementsService {
   }
 
   /*
+   * Inventory vouchers — one voucher line = one normal movement (same
+   * validation, costing, FEFO and journal entry as POST
+   * /inventory/movements) inside the voucher's transaction.
+   */
+  async postDocumentMovement(
+    trx: Knex.Transaction,
+    dto: CreateStockMovementDto,
+    actorUserId: string,
+    scope: DataScope,
+    assignments: AuthorizationAssignment[],
+  ): Promise<StockMovement[]> {
+    const prepared = await this.prepareNormalMovement(dto);
+
+    return this.postMovement(trx, prepared, {
+      clientGeneratedId: randomUUID(),
+      actorUserId,
+      scope,
+      assignments,
+    });
+  }
+
+  /*
    * TRF — move stock between two warehouses (see InternalTransferInput).
    * The caller checks permissions / data scope of the document.
    */

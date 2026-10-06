@@ -17,6 +17,7 @@ import { InventorySettingsModule } from './modules/inventory/settings/inventory-
 import { InventoryLocationsModule } from './modules/inventory/locations/locations.module';
 import { InventoryStockCountsModule } from './modules/inventory/stock-counts/stock-counts.module';
 import { InventoryReorderModule } from './modules/inventory/reorder/reorder.module';
+import { InventoryVouchersModule } from './modules/inventory/vouchers/vouchers.module';
 import { AccountingModule } from './modules/accounting/accounting.module';
 import { PurchasingModule } from './modules/purchasing/purchasing.module';
 import { TransfersModule } from './modules/transfers/transfers.module';
@@ -42,6 +43,7 @@ import { EmployeesModule } from './modules/hr/employees/employees.module';
     InventoryLocationsModule,
     InventoryStockCountsModule,
     InventoryReorderModule,
+    InventoryVouchersModule,
     AccountingModule,
     PurchasingModule,
     TransfersModule,
