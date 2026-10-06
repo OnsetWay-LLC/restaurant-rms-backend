@@ -37,6 +37,8 @@ export const TEMPLATE_ACCOUNTS: DefaultAccount[] = [
     type: 'liability',
     parent: '21',
   },
+  { code: '2103', name: 'رواتب مستحقة', type: 'liability', parent: '21' },
+  { code: '2104', name: 'ضمان اجتماعي مستحق', type: 'liability', parent: '21' },
 
   { code: '31', name: 'رأس المال والأرباح', type: 'equity', parent: '3' },
   { code: '3101', name: 'رأس المال', type: 'equity', parent: '31' },
@@ -65,4 +67,7 @@ export const TEMPLATE_MAPPINGS: Record<MappingKey, string> = {
   inventory_adjustment: '5202',
   opening_balances: '3103',
   retained_earnings: '3102',
+  salaries_expense: '5301',
+  salaries_payable: '2103',
+  social_security_payable: '2104',
 };

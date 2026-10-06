@@ -37,7 +37,7 @@ export const MAX_ACCOUNT_LEVEL = 5;
 
 /*
  * FR-ACC-003 — system mapping keys. The SRS gives no list; these are
- * the keys needed by the inventory postings (project decision).
+ * the keys needed by the inventory and payroll postings (project decision).
  */
 export const MAPPING_KEYS = [
   'inventory',
@@ -48,6 +48,9 @@ export const MAPPING_KEYS = [
   'inventory_adjustment',
   'opening_balances',
   'retained_earnings',
+  'salaries_expense',
+  'salaries_payable',
+  'social_security_payable',
 ] as const;
 
 export type MappingKey = (typeof MAPPING_KEYS)[number];
@@ -61,4 +64,7 @@ export const MAPPING_KEY_LABELS: Record<MappingKey, string> = {
   inventory_adjustment: 'Inventory adjustments / count differences',
   opening_balances: 'Opening balances',
   retained_earnings: 'Retained earnings',
+  salaries_expense: 'Salaries expense (incl. employer social security)',
+  salaries_payable: 'Salaries payable',
+  social_security_payable: 'Social security payable',
 };

@@ -1,0 +1,866 @@
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import Decimal from 'decimal.js';
+import type { Knex } from 'knex';
+
+import { assertBranchInScope } from '../../../auth/authorization/data-scope';
+import type { DataScope } from '../../../auth/authorization/data-scope';
+import { PostingService } from '../../accounting/journal-entries/posting.service';
+import { MappingsService } from '../../accounting/mappings/mappings.service';
+
+import { CreatePayrollRunDto } from './dto/create-payroll-run.dto';
+import { LinesQueryDto } from './dto/lines-query.dto';
+
+import { PayrollRepository } from './payroll.repository';
+import type {
+  PayrollComponent,
+  PayrollEmployeeRow,
+  PayrollLineView,
+  PayrollRun,
+} from './payroll.types';
+
+const ZERO = new Decimal(0);
+
+function monthEnd(monthStart: string): string {
+  const d = new Date(`${monthStart}T00:00:00Z`);
+  d.setUTCMonth(d.getUTCMonth() + 1);
+  d.setUTCDate(0);
+
+  return d.toISOString().slice(0, 10);
+}
+
+function daysBetween(from: string, to: string): number {
+  return (
+    Math.round(
+      (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) /
+        86400000,
+    ) + 1
+  );
+}
+
+function money(value: Decimal): string {
+  return value.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+}
+
+const SOURCE_LABELS: Record<string, string> = {
+  absence: 'Unauthorized absence',
+  leave_excess: 'Leave above balance',
+  unpaid_leave: 'Unpaid leave',
+  short_leave_conversion: 'Short leaves without balance',
+};
+
+/*
+ * FR-HRM-015 / 016 / 017 — payroll runs.
+ * Project decisions: one run per month at the head office for all
+ * branches; social security only (employee + employer %, base salary
+ * without allowances); no income tax.
+ *
+ * Per employee (BR-HRM-06: only approved monthly sheets are used):
+ *   earnings   = base + allowances (+ prorated for partial months)
+ *              + approved overtime (weighted minutes × hour value)
+ *              + approved bonuses
+ *   deductions = salary-deduction days (absence, leave excess, unpaid
+ *                leave, short leaves) × day value + approved penalties
+ *   gross      = earnings − deductions
+ *   net        = gross − employee social security
+ *
+ * Journal entry when approved (per employee branch):
+ *   Dr salaries_expense         gross + employer SS
+ *   Cr social_security_payable  employee SS + employer SS
+ *   Cr salaries_payable         net
+ */
+@Injectable()
+export class PayrollService {
+  constructor(
+    private readonly payrollRepository: PayrollRepository,
+    private readonly postingService: PostingService,
+    private readonly mappingsService: MappingsService,
+  ) {}
+
+  async create(
+    dto: CreatePayrollRunDto,
+    actorUserId: string,
+    scope: DataScope,
+  ): Promise<PayrollRun> {
+    const headOffice = await this.payrollRepository.findHeadOffice();
+
+    if (!headOffice) {
+      throw new UnprocessableEntityException({
+        code: 'HEAD_OFFICE_NOT_FOUND',
+        message:
+          'The payroll is prepared at the head office branch; none is set.',
+      });
+    }
+
+    assertBranchInScope(scope, headOffice.id);
+
+    const monthStart = `${dto.period}-01`;
+
+    if (await this.payrollRepository.findOpenRun(monthStart)) {
+      throw new ConflictException({
+        code: 'PAYROLL_RUN_EXISTS',
+        message: 'There is already a payroll run for this month.',
+      });
+    }
+
+    try {
+      const id = await this.payrollRepository.insertRun({
+        period_month: monthStart,
+        branch_id: headOffice.id,
+        currency_code: headOffice.currency_code,
+        created_by: actorUserId,
+      });
+
+      return this.getRun(id);
+    } catch (error) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        (error as { code?: unknown }).code === '23505'
+      ) {
+        throw new ConflictException({
+          code: 'PAYROLL_RUN_EXISTS',
+          message: 'There is already a payroll run for this month.',
+        });
+      }
+      throw error;
+    }
+  }
+
+  listRuns(year?: number, status?: string): Promise<PayrollRun[]> {
+    return this.payrollRepository.listRuns(year, status);
+  }
+
+  async getRun(id: string): Promise<PayrollRun> {
+    const run = await this.payrollRepository.findRun(id);
+
+    if (!run) {
+      throw new NotFoundException({
+        code: 'PAYROLL_RUN_NOT_FOUND',
+        message: 'Payroll run was not found.',
+      });
+    }
+
+    return run;
+  }
+
+  async getLines(
+    id: string,
+    query: LinesQueryDto,
+  ): Promise<{
+    items: PayrollLineView[];
+    total: number;
+    page: number;
+    limit: number;
+  }> {
+    await this.getRun(id);
+
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 50;
+
+    return {
+      items: await this.payrollRepository.listLines(id, {
+        branch_id: query.branch_id,
+        search: query.search?.trim() || undefined,
+        limit,
+        offset: (page - 1) * limit,
+      }),
+      total: await this.payrollRepository.countLines(id),
+      page,
+      limit,
+    };
+  }
+
+  /*
+   * Draft only; recalculating replaces the lines.
+   */
+  async calculate(
+    id: string,
+    actorUserId: string,
+  ): Promise<{
+    run: PayrollRun;
+    lines_calculated: number;
+    warnings: { employee_id: string; employee_code: string; code: string }[];
+  }> {
+    const warnings: {
+      employee_id: string;
+      employee_code: string;
+      code: string;
+    }[] = [];
+
+    await this.payrollRepository.knex.transaction(async (trx) => {
+      const run = await this.lockRun(trx, id);
+
+      if (run.status !== 'draft') {
+        throw this.invalidStatus(run.status, ['draft']);
+      }
+
+      const start = run.period_month;
+      const end = monthEnd(start);
+      const daysInMonth = daysBetween(start, end);
+      const settings = await this.payrollRepository.getSettings(trx);
+      const rate = await this.payrollRepository.findRateOn(end, trx);
+
+      if (!rate) {
+        throw new UnprocessableEntityException({
+          code: 'STATUTORY_CONFIG_MISSING',
+          message:
+            'Add the social security rates (effective on or before the month end) first.',
+        });
+      }
+
+      const employees = await this.payrollRepository.listPayrollEmployees(
+        trx,
+        start,
+        end,
+      );
+      const sheets = new Map(
+        (await this.payrollRepository.listSheets(trx, start)).map((row) => [
+          row.employee_id,
+          row,
+        ]),
+      );
+
+      /*
+       * BR-HRM-06 — the approved monthly sheet is the only source.
+       */
+      const notApproved = employees.filter(
+        (employee) => sheets.get(employee.id)?.status !== 'approved',
+      );
+
+      if (notApproved.length > 0) {
+        throw new UnprocessableEntityException({
+          code: 'ATTENDANCE_NOT_APPROVED',
+          message:
+            'Approve the monthly attendance sheets of these employees first.',
+          employees: notApproved.map((employee) => ({
+            employee_id: employee.id,
+            employee_code: employee.employee_code,
+            full_name: employee.full_name,
+            branch_id: employee.branch_id,
+            sheet_status: sheets.get(employee.id)?.status ?? 'missing',
+          })),
+        });
+      }
+
+      const deductions = await this.payrollRepository.listPendingDeductions(
+        trx,
+        start,
+      );
+      const actions = await this.payrollRepository.listApprovedActions(
+        trx,
+        start,
+      );
+      const allowances = new Map(
+        (
+          await this.payrollRepository.listContractAllowances(trx, start, end)
+        ).map((row) => [row.employee_id, row.allowances ?? {}]),
+      );
+
+      const divisor = new Decimal(settings.day_divisor);
+      const hoursPerDay = new Decimal(settings.hours_per_day);
+      const empRate = new Decimal(rate.employee_rate).dividedBy(100);
+      const erRate = new Decimal(rate.employer_rate).dividedBy(100);
+
+      const lines: Record<string, unknown>[] = [];
+      let totals = {
+        earnings: ZERO,
+        deductions: ZERO,
+        gross: ZERO,
+        employeeSs: ZERO,
+        employerSs: ZERO,
+        net: ZERO,
+      };
+
+      for (const employee of employees) {
+        const line = this.calculateLine(employee, {
+          start,
+          end,
+          daysInMonth,
+          divisor,
+          hoursPerDay,
+          empRate,
+          erRate,
+          sheetWeightedMinutes: new Decimal(
+            sheets.get(employee.id)?.approved_overtime_weighted_minutes ?? 0,
+          ),
+          sheetMinutes: sheets.get(employee.id)?.approved_overtime_minutes ?? 0,
+          allowances: allowances.get(employee.id) ?? {},
+          deductions: deductions.filter(
+            (row) => row.employee_id === employee.id,
+          ),
+          actions: actions.filter((row) => row.employee_id === employee.id),
+        });
+
+        for (const code of line.warnings) {
+          warnings.push({
+            employee_id: employee.id,
+            employee_code: employee.employee_code,
+            code,
+          });
+        }
+
+        totals = {
+          earnings: totals.earnings.plus(line.earnings),
+          deductions: totals.deductions.plus(line.deductions),
+          gross: totals.gross.plus(line.gross),
+          employeeSs: totals.employeeSs.plus(line.employeeSs),
+          employerSs: totals.employerSs.plus(line.employerSs),
+          net: totals.net.plus(line.net),
+        };
+
+        lines.push({ payroll_run_id: id, ...line.row });
+      }
+
+      await this.payrollRepository.deleteLines(trx, id);
+      await this.payrollRepository.insertLines(trx, lines);
+
+      await this.payrollRepository.updateRun(trx, id, {
+        employee_count: lines.length,
+        total_earnings: money(totals.earnings),
+        total_deductions: money(totals.deductions),
+        total_gross: money(totals.gross),
+        total_employee_ss: money(totals.employeeSs),
+        total_employer_ss: money(totals.employerSs),
+        total_net: money(totals.net),
+        ss_employee_rate: rate.employee_rate,
+        ss_employer_rate: rate.employer_rate,
+        day_divisor: settings.day_divisor,
+        hours_per_day: settings.hours_per_day,
+        calculated_at: new Date(),
+        calculated_by: actorUserId,
+        rejection_reason: null,
+      });
+    });
+
+    const run = await this.getRun(id);
+
+    return { run, lines_calculated: run.employee_count, warnings };
+  }
+
+  async submit(id: string, actorUserId: string): Promise<PayrollRun> {
+    await this.payrollRepository.knex.transaction(async (trx) => {
+      const run = await this.lockRun(trx, id);
+
+      if (run.status !== 'draft')
+        throw this.invalidStatus(run.status, ['draft']);
+
+      if (!run.calculated_at) {
+        throw new UnprocessableEntityException({
+          code: 'PAYROLL_NOT_CALCULATED',
+          message: 'Calculate the payroll first.',
+        });
+      }
+
+      const lines = await this.payrollRepository.allLines(trx, id);
+      const negative = lines.filter((line) =>
+        new Decimal(line.net_pay).lessThan(0),
+      );
+
+      if (negative.length > 0) {
+        throw new UnprocessableEntityException({
+          code: 'NEGATIVE_NET_PAY',
+          message:
+            'Some employees have a negative net pay; review their deductions.',
+          employees: negative.map((line) => ({
+            employee_id: line.employee_id,
+            employee_code: line.employee_code,
+            net_pay: line.net_pay,
+          })),
+        });
+      }
+
+      await this.payrollRepository.updateRun(trx, id, {
+        status: 'pending_approval',
+        submitted_at: new Date(),
+        submitted_by: actorUserId,
+      });
+    });
+
+    return this.getRun(id);
+  }
+
+  /*
+   * Final approval: posts the journal entry and marks the salary
+   * deductions used. BR-HRM-20: a posted run is not edited.
+   */
+  async approve(id: string, actorUserId: string): Promise<PayrollRun> {
+    await this.payrollRepository.knex.transaction(async (trx) => {
+      const run = await this.lockRun(trx, id);
+
+      if (run.status !== 'pending_approval') {
+        throw this.invalidStatus(run.status, ['pending_approval']);
+      }
+
+      if (run.submitted_by === actorUserId) {
+        throw new ForbiddenException({
+          code: 'CANNOT_APPROVE_OWN_SUBMISSION',
+          message:
+            'The payroll must be approved by someone other than who submitted it.',
+        });
+      }
+
+      const lines = await this.payrollRepository.allLines(trx, id);
+      const entryId = await this.postEntry(trx, run, lines, actorUserId);
+
+      const deductionIds = lines.flatMap((line) =>
+        line.components
+          .filter(
+            (component) =>
+              component.code === 'attendance_deduction' && component.source_id,
+          )
+          .map((component) => component.source_id as string),
+      );
+
+      await this.payrollRepository.markDeductionsApplied(trx, deductionIds, id);
+
+      await this.payrollRepository.updateRun(trx, id, {
+        status: 'posted',
+        approved_at: new Date(),
+        approved_by: actorUserId,
+        journal_entry_id: entryId,
+      });
+    });
+
+    return this.getRun(id);
+  }
+
+  async reject(id: string, reason: string): Promise<PayrollRun> {
+    await this.payrollRepository.knex.transaction(async (trx) => {
+      const run = await this.lockRun(trx, id);
+
+      if (run.status !== 'pending_approval') {
+        throw this.invalidStatus(run.status, ['pending_approval']);
+      }
+
+      await this.payrollRepository.updateRun(trx, id, {
+        status: 'draft',
+        rejection_reason: reason.trim(),
+        submitted_at: null,
+        submitted_by: null,
+        approved_by: null,
+      });
+    });
+
+    return this.getRun(id);
+  }
+
+  async cancel(id: string, actorUserId: string): Promise<PayrollRun> {
+    await this.payrollRepository.knex.transaction(async (trx) => {
+      const run = await this.lockRun(trx, id);
+
+      if (run.status !== 'draft' && run.status !== 'pending_approval') {
+        throw this.invalidStatus(run.status, ['draft', 'pending_approval']);
+      }
+
+      await this.payrollRepository.updateRun(trx, id, {
+        status: 'cancelled',
+        cancelled_at: new Date(),
+        cancelled_by: actorUserId,
+      });
+    });
+
+    return this.getRun(id);
+  }
+
+  /*
+   * FR-HRM-017 — bank transfer file (CSV). Employees without IBAN are
+   * listed as exceptions and left out (BR-HRM-22).
+   */
+  async bankFile(id: string): Promise<{
+    csv: string;
+    filename: string;
+    included: number;
+    total_amount: string;
+    exceptions: {
+      employee_id: string;
+      employee_code: string;
+      full_name: string;
+      net_pay: string;
+    }[];
+  }> {
+    const run = await this.getRun(id);
+
+    if (run.status !== 'posted') {
+      throw new ConflictException({
+        code: 'PAYROLL_NOT_APPROVED',
+        message: 'The bank file is available after the payroll is approved.',
+      });
+    }
+
+    const lines = await this.payrollRepository.allLines(
+      this.payrollRepository.knex,
+      id,
+    );
+    const included = lines.filter(
+      (line) => line.bank_iban && new Decimal(line.net_pay).greaterThan(0),
+    );
+    const exceptions = lines
+      .filter(
+        (line) => !line.bank_iban && new Decimal(line.net_pay).greaterThan(0),
+      )
+      .map((line) => ({
+        employee_id: line.employee_id,
+        employee_code: line.employee_code,
+        full_name: line.employee_full_name,
+        net_pay: new Decimal(line.net_pay).toFixed(2),
+      }));
+
+    const escape = (value: string) => `"${value.replace(/"/g, '""')}"`;
+    const rows = included.map((line) =>
+      [
+        line.employee_code,
+        line.employee_full_name,
+        line.bank_name ?? '',
+        line.bank_iban ?? '',
+        new Decimal(line.net_pay).toFixed(2),
+        run.currency_code,
+      ]
+        .map((value) => escape(String(value)))
+        .join(','),
+    );
+    const total = included.reduce((sum, line) => sum.plus(line.net_pay), ZERO);
+
+    return {
+      csv: `\uFEFFemployee_code,full_name,bank_name,iban,amount,currency\n${rows.join('\n')}\n`,
+      filename: `payroll-${run.period_month.slice(0, 7)}.csv`,
+      included: included.length,
+      total_amount: total.toFixed(2),
+      exceptions,
+    };
+  }
+
+  /*
+   * FR-HRM-018 — the logged-in employee's own posted payslips.
+   */
+  async myPayslips(userId: string, year: number): Promise<PayrollLineView[]> {
+    const employee = await this.payrollRepository.findEmployeeByUser(userId);
+
+    if (!employee) {
+      throw new NotFoundException({
+        code: 'EMPLOYEE_PROFILE_NOT_FOUND',
+        message: 'Your user is not linked to an employee.',
+      });
+    }
+
+    return this.payrollRepository.listEmployeePayslips(employee.id, year);
+  }
+
+  /* ------------------------------ calculation --------------------- */
+
+  private calculateLine(
+    employee: PayrollEmployeeRow,
+    input: {
+      start: string;
+      end: string;
+      daysInMonth: number;
+      divisor: Decimal;
+      hoursPerDay: Decimal;
+      empRate: Decimal;
+      erRate: Decimal;
+      sheetWeightedMinutes: Decimal;
+      sheetMinutes: number;
+      allowances: Record<string, number>;
+      deductions: { id: string; source_type: string; days: string }[];
+      actions: {
+        id: string;
+        action_type: string;
+        reason: string;
+        amount: string | null;
+        days: string | null;
+      }[];
+    },
+  ) {
+    const warnings: string[] = [];
+    const components: PayrollComponent[] = [];
+
+    /*
+     * Partial month (hired / terminated inside it): prorated by
+     * calendar days employed.
+     */
+    const from =
+      employee.hire_date > input.start ? employee.hire_date : input.start;
+    const to =
+      employee.termination_date && employee.termination_date < input.end
+        ? employee.termination_date
+        : input.end;
+    const employedDays = Math.max(0, daysBetween(from, to));
+    const fraction = new Decimal(employedDays).dividedBy(input.daysInMonth);
+
+    const fullBase = new Decimal(employee.base_salary);
+    const base = fullBase.times(fraction);
+    const dayValue = fullBase.dividedBy(input.divisor);
+    const hourValue = dayValue.dividedBy(input.hoursPerDay);
+
+    components.push({
+      code: 'base_salary',
+      type: 'earning',
+      label: 'Base salary',
+      amount: money(base),
+    });
+
+    let allowances = ZERO;
+
+    for (const [name, value] of Object.entries(input.allowances)) {
+      const amount = new Decimal(value).times(fraction);
+      allowances = allowances.plus(amount);
+      components.push({
+        code: 'allowance',
+        type: 'earning',
+        label: name,
+        amount: money(amount),
+      });
+    }
+
+    const overtime = input.sheetWeightedMinutes.dividedBy(60).times(hourValue);
+
+    if (overtime.greaterThan(0)) {
+      components.push({
+        code: 'overtime',
+        type: 'earning',
+        label: `Overtime (${input.sheetMinutes} min, weighted ${input.sheetWeightedMinutes.toFixed(2)})`,
+        amount: money(overtime),
+      });
+    }
+
+    let bonus = ZERO;
+    let penalty = ZERO;
+
+    for (const action of input.actions) {
+      const amount =
+        action.amount !== null
+          ? new Decimal(action.amount)
+          : new Decimal(action.days ?? 0).times(dayValue);
+
+      if (action.action_type === 'incentive') {
+        bonus = bonus.plus(amount);
+        components.push({
+          code: 'bonus',
+          type: 'earning',
+          label: action.reason,
+          amount: money(amount),
+          days: action.days ?? undefined,
+          source_id: action.id,
+        });
+      } else {
+        penalty = penalty.plus(amount);
+        components.push({
+          code: 'penalty',
+          type: 'deduction',
+          label: action.reason,
+          amount: money(amount),
+          days: action.days ?? undefined,
+          source_id: action.id,
+        });
+      }
+    }
+
+    let attendance = ZERO;
+
+    for (const deduction of input.deductions) {
+      const amount = new Decimal(deduction.days).times(dayValue);
+      attendance = attendance.plus(amount);
+      components.push({
+        code: 'attendance_deduction',
+        type: 'deduction',
+        label: SOURCE_LABELS[deduction.source_type] ?? deduction.source_type,
+        amount: money(amount),
+        days: new Decimal(deduction.days).toFixed(2),
+        source_id: deduction.id,
+      });
+    }
+
+    const earnings = base.plus(allowances).plus(overtime).plus(bonus);
+    const deductions = attendance.plus(penalty);
+    const gross = earnings.minus(deductions);
+
+    /*
+     * Social security on the base salary only (allowances excluded).
+     */
+    const ssBase = employee.social_security_enrolled ? base : ZERO;
+    const employeeSs = ssBase.times(input.empRate);
+    const employerSs = ssBase.times(input.erRate);
+    const net = gross.minus(employeeSs);
+
+    if (employeeSs.greaterThan(0)) {
+      components.push({
+        code: 'social_security_employee',
+        type: 'deduction',
+        label: 'Social security (employee)',
+        amount: money(employeeSs),
+      });
+      components.push({
+        code: 'social_security_employer',
+        type: 'info',
+        label: 'Social security (employer)',
+        amount: money(employerSs),
+      });
+    }
+
+    if (!employee.bank_iban) warnings.push('MISSING_BANK_IBAN');
+    if (fullBase.isZero()) warnings.push('ZERO_BASE_SALARY');
+    if (net.lessThan(0)) warnings.push('NEGATIVE_NET_PAY');
+    if (employedDays < input.daysInMonth) warnings.push('PARTIAL_MONTH');
+
+    return {
+      earnings,
+      deductions,
+      gross,
+      employeeSs,
+      employerSs,
+      net,
+      warnings,
+      row: {
+        employee_id: employee.id,
+        branch_id: employee.branch_id,
+        payable_days: fraction
+          .times(input.divisor)
+          .toDecimalPlaces(2)
+          .toFixed(2),
+        base_salary: money(base),
+        allowances_amount: money(allowances),
+        overtime_amount: money(overtime),
+        bonus_amount: money(bonus),
+        attendance_deduction_amount: money(attendance),
+        penalty_amount: money(penalty),
+        gross_pay: money(gross),
+        social_security_base: money(ssBase),
+        employee_ss: money(employeeSs),
+        employer_ss: money(employerSs),
+        net_pay: money(net),
+        day_value: money(dayValue),
+        hour_value: money(hourValue),
+        components: JSON.stringify(components),
+        bank_name: employee.bank_name,
+        bank_iban: employee.bank_iban,
+        warnings,
+      },
+    };
+  }
+
+  /*
+   * FR-HRM-016 — one entry per run, lines per employee branch.
+   */
+  private async postEntry(
+    trx: Knex.Transaction,
+    run: PayrollRun,
+    lines: PayrollLineView[],
+    actorUserId: string,
+  ): Promise<string | null> {
+    const byBranch = new Map<
+      string,
+      { expense: Decimal; ss: Decimal; net: Decimal }
+    >();
+
+    for (const line of lines) {
+      const totals = byBranch.get(line.branch_id) ?? {
+        expense: ZERO,
+        ss: ZERO,
+        net: ZERO,
+      };
+
+      byBranch.set(line.branch_id, {
+        expense: totals.expense.plus(line.gross_pay).plus(line.employer_ss),
+        ss: totals.ss.plus(line.employee_ss).plus(line.employer_ss),
+        net: totals.net.plus(line.net_pay),
+      });
+    }
+
+    const entryLines: {
+      account_id: string;
+      branch_id: string;
+      debit?: string;
+      credit?: string;
+      description: string;
+    }[] = [];
+    const period = run.period_month.slice(0, 7);
+
+    for (const [branchId, totals] of byBranch) {
+      if (totals.expense.greaterThan(0)) {
+        entryLines.push({
+          account_id: await this.mappingsService.resolveAccountId(
+            'salaries_expense',
+            branchId,
+            trx,
+          ),
+          branch_id: branchId,
+          debit: money(totals.expense),
+          description: `Salaries ${period}`,
+        });
+      }
+
+      if (totals.ss.greaterThan(0)) {
+        entryLines.push({
+          account_id: await this.mappingsService.resolveAccountId(
+            'social_security_payable',
+            branchId,
+            trx,
+          ),
+          branch_id: branchId,
+          credit: money(totals.ss),
+          description: `Social security ${period}`,
+        });
+      }
+
+      if (totals.net.greaterThan(0)) {
+        entryLines.push({
+          account_id: await this.mappingsService.resolveAccountId(
+            'salaries_payable',
+            branchId,
+            trx,
+          ),
+          branch_id: branchId,
+          credit: money(totals.net),
+          description: `Net salaries ${period}`,
+        });
+      }
+    }
+
+    if (entryLines.length < 2) return null;
+
+    const entry = await this.postingService.postEntry(
+      trx,
+      {
+        entry_date: monthEnd(run.period_month),
+        entry_type: 'payroll',
+        description: `Payroll ${period}`,
+        source_module: 'HRM',
+        source_event_id: run.id,
+        lines: entryLines,
+      },
+      actorUserId,
+    );
+
+    return entry.id;
+  }
+
+  private async lockRun(
+    trx: Knex.Transaction,
+    id: string,
+  ): Promise<PayrollRun> {
+    const run = await this.payrollRepository.findRun(id, trx);
+
+    if (!run) {
+      throw new NotFoundException({
+        code: 'PAYROLL_RUN_NOT_FOUND',
+        message: 'Payroll run was not found.',
+      });
+    }
+
+    return run;
+  }
+
+  private invalidStatus(status: string, allowed: string[]): ConflictException {
+    return new ConflictException({
+      code: 'INVALID_PAYROLL_STATUS',
+      message: `Not allowed while the payroll is ${status}.`,
+      status,
+      allowed_statuses: allowed,
+    });
+  }
+}

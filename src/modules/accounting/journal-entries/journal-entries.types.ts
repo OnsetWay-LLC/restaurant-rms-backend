@@ -7,7 +7,12 @@ export const JOURNAL_ENTRY_STATUSES = [
 
 export type JournalEntryStatus = (typeof JOURNAL_ENTRY_STATUSES)[number];
 
-export const JOURNAL_ENTRY_TYPES = ['manual', 'inventory', 'reversal'] as const;
+export const JOURNAL_ENTRY_TYPES = [
+  'manual',
+  'inventory',
+  'reversal',
+  'payroll',
+] as const;
 
 export type JournalEntryType = (typeof JOURNAL_ENTRY_TYPES)[number];
 
