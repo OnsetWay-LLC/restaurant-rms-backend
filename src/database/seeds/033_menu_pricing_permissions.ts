@@ -41,6 +41,11 @@ const GRANTS: Record<string, string[]> = {
   BRANCH_MANAGER: ['mnu.price.configure', 'mnu.item.suspend'],
   SHIFT_SUPERVISOR: ['mnu.item.suspend'],
   KITCHEN: ['mnu.item.suspend'],
+  /*
+   * Project rule (2026-10-07): anything touching accounting — the
+   * owner and the accountant.
+   */
+  ACCOUNTANT: ['mnu.item.configure_tax'],
 };
 
 export async function seed(knex: Knex): Promise<void> {
