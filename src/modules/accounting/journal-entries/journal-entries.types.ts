@@ -12,6 +12,7 @@ export const JOURNAL_ENTRY_TYPES = [
   'inventory',
   'reversal',
   'payroll',
+  'advance',
 ] as const;
 
 export type JournalEntryType = (typeof JOURNAL_ENTRY_TYPES)[number];

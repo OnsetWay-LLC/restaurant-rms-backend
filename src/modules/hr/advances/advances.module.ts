@@ -1,0 +1,20 @@
+import { Module } from '@nestjs/common';
+
+import { AuthModule } from '../../../auth/auth.module';
+import { DatabaseModule } from '../../../database/database.module';
+
+import { AccountingModule } from '../../accounting/accounting.module';
+import { RestaurantModule } from '../../organization/restaurant/restaurant.module';
+
+import { AdvanceDeductionsService } from './advance-deductions.service';
+import { AdvancesController } from './advances.controller';
+import { AdvancesRepository } from './advances.repository';
+import { AdvancesService } from './advances.service';
+
+@Module({
+  imports: [DatabaseModule, AuthModule, RestaurantModule, AccountingModule],
+  controllers: [AdvancesController],
+  providers: [AdvancesRepository, AdvancesService, AdvanceDeductionsService],
+  exports: [AdvanceDeductionsService],
+})
+export class HrAdvancesModule {}

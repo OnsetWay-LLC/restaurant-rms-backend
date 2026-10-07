@@ -30,6 +30,16 @@ export class PayrollConfigService {
 
     if (dto.day_divisor !== undefined) data.day_divisor = dto.day_divisor;
     if (dto.hours_per_day !== undefined) data.hours_per_day = dto.hours_per_day;
+    if (dto.eos_basis !== undefined) data.eos_basis = dto.eos_basis;
+    if (dto.eos_days_per_year !== undefined) {
+      data.eos_days_per_year = dto.eos_days_per_year;
+    }
+    if (dto.eos_min_service_months !== undefined) {
+      data.eos_min_service_months = dto.eos_min_service_months;
+    }
+    if (dto.eos_prorate_partial_year !== undefined) {
+      data.eos_prorate_partial_year = dto.eos_prorate_partial_year;
+    }
 
     if (Object.keys(data).length === 0) {
       throw new UnprocessableEntityException({

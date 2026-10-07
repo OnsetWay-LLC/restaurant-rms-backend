@@ -27,15 +27,18 @@ import { PermissionGuard } from '../../../auth/guards/permission.guard';
 
 import { CreatePayrollRunDto } from './dto/create-payroll-run.dto';
 import { CreateSsRateDto } from './dto/create-ss-rate.dto';
+import { EndOfServiceQueryDto } from './dto/end-of-service-query.dto';
 import { LinesQueryDto } from './dto/lines-query.dto';
 import { ListPayrollQueryDto } from './dto/list-payroll-query.dto';
 import { PayslipsQueryDto } from './dto/payslips-query.dto';
 import { PayrollReasonDto } from './dto/reason.dto';
 import { UpdatePayrollSettingsDto } from './dto/update-payroll-settings.dto';
 
+import { EndOfServiceService } from './end-of-service.service';
 import { PayrollConfigService } from './payroll-config.service';
 import { PayrollService } from './payroll.service';
 import type {
+  EndOfServiceResult,
   PayrollLineView,
   PayrollRun,
   PayrollSettings,
@@ -51,7 +54,23 @@ export class PayrollController {
   constructor(
     private readonly configService: PayrollConfigService,
     private readonly payrollService: PayrollService,
+    private readonly endOfServiceService: EndOfServiceService,
   ) {}
+
+  /* ------------------------------ end of service ------------------ */
+
+  /*
+   * FR-HRM-014 — gratuity calculation (no settlement document).
+   */
+  @Get('hr/employees/:id/end-of-service')
+  @RequirePermission('hr.payroll.view', { scope: 'any' })
+  endOfService(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: EndOfServiceQueryDto,
+    @CurrentDataScope() scope: DataScope,
+  ): Promise<EndOfServiceResult> {
+    return this.endOfServiceService.calculate(id, query.as_of, scope);
+  }
 
   /* ------------------------------ config -------------------------- */
 

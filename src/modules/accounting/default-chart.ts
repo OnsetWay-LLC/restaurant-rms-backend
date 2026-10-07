@@ -28,6 +28,7 @@ export const TEMPLATE_ACCOUNTS: DefaultAccount[] = [
   { code: '1102', name: 'البنك', type: 'asset', parent: '11' },
   { code: '1103', name: 'المخزون', type: 'asset', parent: '11' },
   { code: '1104', name: 'بضاعة بالطريق', type: 'asset', parent: '11' },
+  { code: '1105', name: 'سلف موظفين', type: 'asset', parent: '11' },
 
   { code: '21', name: 'الخصوم المتداولة', type: 'liability', parent: '2' },
   { code: '2101', name: 'ذمم موردين', type: 'liability', parent: '21' },
@@ -70,4 +71,5 @@ export const TEMPLATE_MAPPINGS: Record<MappingKey, string> = {
   salaries_expense: '5301',
   salaries_payable: '2103',
   social_security_payable: '2104',
+  employee_advances: '1105',
 };

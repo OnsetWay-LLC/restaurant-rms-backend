@@ -5,8 +5,48 @@ export interface PayrollSettings {
   id: number;
   day_divisor: number;
   hours_per_day: string;
+  eos_basis: 'base_salary' | 'base_plus_allowances';
+  eos_days_per_year: string;
+  eos_min_service_months: number;
+  eos_prorate_partial_year: boolean;
   updated_by: string | null;
   updated_at: Date | null;
+}
+
+export interface EosEmployeeRow {
+  id: string;
+  employee_code: string;
+  full_name: string;
+  branch_id: string;
+  hire_date: string;
+  termination_date: string | null;
+  employment_status: string;
+  base_salary: string;
+  currency_code: string;
+}
+
+export interface EndOfServiceResult {
+  employee_id: string;
+  employee_code: string;
+  full_name: string;
+  employment_status: string;
+  hire_date: string;
+  end_date: string;
+  service_days: number;
+  service_months: number;
+  service_years: string;
+  counted_years: string;
+  basis: 'base_salary' | 'base_plus_allowances';
+  base_salary: string;
+  allowances: string;
+  basis_amount: string;
+  day_value: string;
+  days_per_year: string;
+  min_service_months: number;
+  prorate_partial_year: boolean;
+  entitled: boolean;
+  amount: string;
+  currency_code: string;
 }
 
 export interface SocialSecurityRate {
@@ -30,6 +70,7 @@ export interface PayrollRun {
   total_gross: string;
   total_employee_ss: string;
   total_employer_ss: string;
+  total_advance_deductions: string;
   total_net: string;
   currency_code: string;
   ss_employee_rate: string | null;
@@ -76,6 +117,7 @@ export interface PayrollLine {
   social_security_base: string;
   employee_ss: string;
   employer_ss: string;
+  advance_deduction_amount: string;
   net_pay: string;
   day_value: string;
   hour_value: string;

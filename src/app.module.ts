@@ -27,6 +27,7 @@ import { HrDocumentsModule } from './modules/hr/documents/documents.module';
 import { HrContractsModule } from './modules/hr/contracts/contracts.module';
 import { AttendanceModule } from './modules/attendance/attendance.module';
 import { HrPayrollModule } from './modules/hr/payroll/payroll.module';
+import { HrAdvancesModule } from './modules/hr/advances/advances.module';
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -57,6 +58,7 @@ import { HrPayrollModule } from './modules/hr/payroll/payroll.module';
     HrContractsModule,
     AttendanceModule,
     HrPayrollModule,
+    HrAdvancesModule,
   ],
   controllers: [AppController],
   providers: [AppService],

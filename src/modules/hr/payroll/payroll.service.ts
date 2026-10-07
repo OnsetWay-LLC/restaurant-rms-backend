@@ -12,6 +12,8 @@ import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 import { PostingService } from '../../accounting/journal-entries/posting.service';
 import { MappingsService } from '../../accounting/mappings/mappings.service';
+import { AdvanceDeductionsService } from '../advances/advance-deductions.service';
+import type { DueInstallment } from '../advances/advances.types';
 
 import { CreatePayrollRunDto } from './dto/create-payroll-run.dto';
 import { LinesQueryDto } from './dto/lines-query.dto';
@@ -47,6 +49,10 @@ function money(value: Decimal): string {
   return value.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
 }
 
+function round(value: Decimal): Decimal {
+  return value.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+}
+
 const SOURCE_LABELS: Record<string, string> = {
   absence: 'Unauthorized absence',
   leave_excess: 'Leave above balance',
@@ -67,11 +73,12 @@ const SOURCE_LABELS: Record<string, string> = {
  *   deductions = salary-deduction days (absence, leave excess, unpaid
  *                leave, short leaves) × day value + approved penalties
  *   gross      = earnings − deductions
- *   net        = gross − employee social security
+ *   net        = gross − employee social security − advance installments
  *
  * Journal entry when approved (per employee branch):
  *   Dr salaries_expense         gross + employer SS
  *   Cr social_security_payable  employee SS + employer SS
+ *   Cr employee_advances        advance installments
  *   Cr salaries_payable         net
  */
 @Injectable()
@@ -80,6 +87,7 @@ export class PayrollService {
     private readonly payrollRepository: PayrollRepository,
     private readonly postingService: PostingService,
     private readonly mappingsService: MappingsService,
+    private readonly advanceDeductions: AdvanceDeductionsService,
   ) {}
 
   async create(
@@ -256,6 +264,7 @@ export class PayrollService {
         trx,
         start,
       );
+      const dueAdvances = await this.advanceDeductions.listDue(trx, start);
       const allowances = new Map(
         (
           await this.payrollRepository.listContractAllowances(trx, start, end)
@@ -274,6 +283,7 @@ export class PayrollService {
         gross: ZERO,
         employeeSs: ZERO,
         employerSs: ZERO,
+        advances: ZERO,
         net: ZERO,
       };
 
@@ -295,6 +305,9 @@ export class PayrollService {
             (row) => row.employee_id === employee.id,
           ),
           actions: actions.filter((row) => row.employee_id === employee.id),
+          advances: dueAdvances.filter(
+            (row) => row.employee_id === employee.id,
+          ),
         });
 
         for (const code of line.warnings) {
@@ -311,6 +324,7 @@ export class PayrollService {
           gross: totals.gross.plus(line.gross),
           employeeSs: totals.employeeSs.plus(line.employeeSs),
           employerSs: totals.employerSs.plus(line.employerSs),
+          advances: totals.advances.plus(line.advances),
           net: totals.net.plus(line.net),
         };
 
@@ -327,6 +341,7 @@ export class PayrollService {
         total_gross: money(totals.gross),
         total_employee_ss: money(totals.employeeSs),
         total_employer_ss: money(totals.employerSs),
+        total_advance_deductions: money(totals.advances),
         total_net: money(totals.net),
         ss_employee_rate: rate.employee_rate,
         ss_employer_rate: rate.employer_rate,
@@ -418,6 +433,26 @@ export class PayrollService {
       );
 
       await this.payrollRepository.markDeductionsApplied(trx, deductionIds, id);
+
+      /*
+       * FR-HRM-013 — advance installments actually deducted.
+       */
+      await this.advanceDeductions.apply(
+        trx,
+        id,
+        lines.flatMap((line) =>
+          line.components
+            .filter(
+              (component) =>
+                component.code === 'advance_installment' && component.source_id,
+            )
+            .map((component) => ({
+              line_id: component.source_id as string,
+              amount: component.amount,
+            })),
+        ),
+        actorUserId,
+      );
 
       await this.payrollRepository.updateRun(trx, id, {
         status: 'posted',
@@ -575,6 +610,7 @@ export class PayrollService {
         days: string | null;
         is_recurring: boolean;
       }[];
+      advances: DueInstallment[];
     },
   ) {
     const warnings: string[] = [];
@@ -689,9 +725,13 @@ export class PayrollService {
     const ssBase = employee.social_security_enrolled
       ? base.plus(allowances).plus(recurringBonus)
       : ZERO;
-    const employeeSs = ssBase.times(input.empRate);
-    const employerSs = ssBase.times(input.erRate);
-    const net = gross.minus(employeeSs);
+    /*
+     * Rounded first so the journal entry balances to the last fils.
+     */
+    const grossR = round(gross);
+    const employeeSs = round(ssBase.times(input.empRate));
+    const employerSs = round(ssBase.times(input.erRate));
+    let net = grossR.minus(employeeSs);
 
     if (employeeSs.greaterThan(0)) {
       components.push({
@@ -708,6 +748,36 @@ export class PayrollService {
       });
     }
 
+    /*
+     * FR-HRM-013 / BR-ADV-08 — advance installments, oldest first,
+     * never more than the remaining net pay; a shortfall stays due and
+     * the next payroll takes it.
+     */
+    let advances = ZERO;
+
+    for (const due of input.advances) {
+      const available = Decimal.max(ZERO, net.minus(advances));
+      const outstanding = new Decimal(due.outstanding);
+      const take = Decimal.min(outstanding, available);
+
+      if (take.lessThan(outstanding)) {
+        warnings.push('ADVANCE_PARTIALLY_DEDUCTED');
+      }
+
+      if (take.greaterThan(0)) {
+        advances = advances.plus(take);
+        components.push({
+          code: 'advance_installment',
+          type: 'deduction',
+          label: `Advance ${due.request_number} (installment ${due.installment_number}, ${due.due_month.slice(0, 7)})`,
+          amount: money(take),
+          source_id: due.line_id,
+        });
+      }
+    }
+
+    net = net.minus(advances);
+
     if (!employee.bank_iban) warnings.push('MISSING_BANK_IBAN');
     if (fullBase.isZero()) warnings.push('ZERO_BASE_SALARY');
     if (net.lessThan(0)) warnings.push('NEGATIVE_NET_PAY');
@@ -716,9 +786,10 @@ export class PayrollService {
     return {
       earnings,
       deductions,
-      gross,
+      gross: grossR,
       employeeSs,
       employerSs,
+      advances,
       net,
       warnings,
       row: {
@@ -734,10 +805,11 @@ export class PayrollService {
         bonus_amount: money(bonus),
         attendance_deduction_amount: money(attendance),
         penalty_amount: money(penalty),
-        gross_pay: money(gross),
+        gross_pay: money(grossR),
         social_security_base: money(ssBase),
         employee_ss: money(employeeSs),
         employer_ss: money(employerSs),
+        advance_deduction_amount: money(advances),
         net_pay: money(net),
         day_value: money(dayValue),
         hour_value: money(hourValue),
@@ -760,19 +832,21 @@ export class PayrollService {
   ): Promise<string | null> {
     const byBranch = new Map<
       string,
-      { expense: Decimal; ss: Decimal; net: Decimal }
+      { expense: Decimal; ss: Decimal; advances: Decimal; net: Decimal }
     >();
 
     for (const line of lines) {
       const totals = byBranch.get(line.branch_id) ?? {
         expense: ZERO,
         ss: ZERO,
+        advances: ZERO,
         net: ZERO,
       };
 
       byBranch.set(line.branch_id, {
         expense: totals.expense.plus(line.gross_pay).plus(line.employer_ss),
         ss: totals.ss.plus(line.employee_ss).plus(line.employer_ss),
+        advances: totals.advances.plus(line.advance_deduction_amount),
         net: totals.net.plus(line.net_pay),
       });
     }
@@ -810,6 +884,19 @@ export class PayrollService {
           branch_id: branchId,
           credit: money(totals.ss),
           description: `Social security ${period}`,
+        });
+      }
+
+      if (totals.advances.greaterThan(0)) {
+        entryLines.push({
+          account_id: await this.mappingsService.resolveAccountId(
+            'employee_advances',
+            branchId,
+            trx,
+          ),
+          branch_id: branchId,
+          credit: money(totals.advances),
+          description: `Advance installments ${period}`,
         });
       }
 

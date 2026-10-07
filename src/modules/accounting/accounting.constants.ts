@@ -37,7 +37,8 @@ export const MAX_ACCOUNT_LEVEL = 5;
 
 /*
  * FR-ACC-003 — system mapping keys. The SRS gives no list; these are
- * the keys needed by the inventory and payroll postings (project decision).
+ * the keys needed by the inventory, payroll and advance postings
+ * (project decision).
  */
 export const MAPPING_KEYS = [
   'inventory',
@@ -51,6 +52,7 @@ export const MAPPING_KEYS = [
   'salaries_expense',
   'salaries_payable',
   'social_security_payable',
+  'employee_advances',
 ] as const;
 
 export type MappingKey = (typeof MAPPING_KEYS)[number];
@@ -67,4 +69,5 @@ export const MAPPING_KEY_LABELS: Record<MappingKey, string> = {
   salaries_expense: 'Salaries expense (incl. employer social security)',
   salaries_payable: 'Salaries payable',
   social_security_payable: 'Social security payable',
+  employee_advances: 'Employee advances (receivable)',
 };

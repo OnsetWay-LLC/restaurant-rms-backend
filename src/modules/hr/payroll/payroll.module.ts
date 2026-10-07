@@ -5,15 +5,28 @@ import { DatabaseModule } from '../../../database/database.module';
 
 import { AccountingModule } from '../../accounting/accounting.module';
 import { RestaurantModule } from '../../organization/restaurant/restaurant.module';
+import { HrAdvancesModule } from '../advances/advances.module';
 
+import { EndOfServiceService } from './end-of-service.service';
 import { PayrollConfigService } from './payroll-config.service';
 import { PayrollController } from './payroll.controller';
 import { PayrollRepository } from './payroll.repository';
 import { PayrollService } from './payroll.service';
 
 @Module({
-  imports: [DatabaseModule, AuthModule, RestaurantModule, AccountingModule],
+  imports: [
+    DatabaseModule,
+    AuthModule,
+    RestaurantModule,
+    AccountingModule,
+    HrAdvancesModule,
+  ],
   controllers: [PayrollController],
-  providers: [PayrollRepository, PayrollConfigService, PayrollService],
+  providers: [
+    PayrollRepository,
+    PayrollConfigService,
+    PayrollService,
+    EndOfServiceService,
+  ],
 })
 export class HrPayrollModule {}

@@ -7,6 +7,7 @@ import type {
   ContractAllowanceRow,
   DeductionRow,
   DisciplinaryRow,
+  EosEmployeeRow,
   PayrollEmployeeRow,
   PayrollLineView,
   PayrollRun,
@@ -267,6 +268,44 @@ export class PayrollRepository {
           { column: 'start_date', order: 'desc' },
         ]),
     );
+  }
+
+  /* ------------------------------ end of service ------------------ */
+
+  findEosEmployee(id: string): Promise<EosEmployeeRow | undefined> {
+    return first(
+      this.knex
+        .from(`${S}.hr_employees`)
+        .select(
+          'id',
+          'employee_code',
+          'full_name',
+          'branch_id',
+          'hire_date',
+          'termination_date',
+          'employment_status',
+          'base_salary',
+          'currency_code',
+        )
+        .where({ id }),
+    );
+  }
+
+  /*
+   * Allowances of the latest contract (also an ended one).
+   */
+  async findLatestAllowances(
+    employeeId: string,
+  ): Promise<Record<string, number>> {
+    const row = await first<{ allowances: Record<string, number> | null }>(
+      this.knex
+        .from(`${S}.hr_contracts`)
+        .select('allowances')
+        .where({ employee_id: employeeId })
+        .orderBy('start_date', 'desc'),
+    );
+
+    return row?.allowances ?? {};
   }
 
   /* ------------------------------ lines --------------------------- */
