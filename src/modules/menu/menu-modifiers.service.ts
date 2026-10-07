@@ -1,0 +1,405 @@
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import Decimal from 'decimal.js';
+
+import { assertBranchInScope } from '../../auth/authorization/data-scope';
+import type { DataScope } from '../../auth/authorization/data-scope';
+
+import {
+  BranchOverrideDto,
+  CreateModifierGroupDto,
+  LinkModifierGroupDto,
+  ModifierOptionDto,
+  UpdateModifierGroupDto,
+  UpdateModifierOptionDto,
+} from './dto/modifier.dto';
+
+import { MenuRepository } from './menu.repository';
+import type {
+  ModifierGroup,
+  ModifierGroupView,
+  ModifierOption,
+} from './menu.types';
+
+function isUniqueViolation(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { code?: unknown }).code === '23505'
+  );
+}
+
+/*
+ * FR-MNU-003 / 004 — modifier groups, options, item links and branch
+ * overrides (BR-MNU-04 / 06).
+ */
+@Injectable()
+export class MenuModifiersService {
+  constructor(private readonly repository: MenuRepository) {}
+
+  async list(
+    includeInactive: boolean,
+    ids?: string[],
+  ): Promise<ModifierGroupView[]> {
+    const groups = await this.repository.listGroups(includeInactive, ids);
+    const options = await this.repository.listOptions(
+      groups.map((group) => group.id),
+      includeInactive,
+    );
+    const overrides = await this.repository.listOverrides(
+      options.map((option) => option.id),
+    );
+
+    return groups.map((group) => ({
+      ...group,
+      options: options
+        .filter((option) => option.modifier_group_id === group.id)
+        .map((option) => ({
+          ...option,
+          branch_overrides: overrides.filter(
+            (override) => override.modifier_option_id === option.id,
+          ),
+        })),
+    }));
+  }
+
+  async get(id: string): Promise<ModifierGroupView> {
+    const [group] = await this.list(true, [id]);
+
+    if (!group) {
+      throw new NotFoundException({
+        code: 'MODIFIER_GROUP_NOT_FOUND',
+        message: 'Modifier group was not found.',
+      });
+    }
+
+    return group;
+  }
+
+  async create(
+    dto: CreateModifierGroupDto,
+    actorUserId: string,
+  ): Promise<ModifierGroupView> {
+    const isRequired = dto.is_required ?? false;
+
+    this.assertRange(dto.min_select, dto.max_select, isRequired);
+
+    const id = await this.repository.knex.transaction(async (trx) => {
+      const groupId = await this.repository.insertGroup(trx, {
+        name: dto.name.trim(),
+        min_select: dto.min_select,
+        max_select: dto.max_select,
+        is_required: isRequired,
+        created_by: actorUserId,
+      });
+
+      await this.repository.insertOptions(
+        trx,
+        (dto.options ?? []).map((option, index) =>
+          this.optionRow(groupId, option, index),
+        ),
+      );
+
+      return groupId;
+    });
+
+    return this.get(id);
+  }
+
+  async update(
+    id: string,
+    dto: UpdateModifierGroupDto,
+    actorUserId: string,
+  ): Promise<ModifierGroupView> {
+    const group = await this.loadGroup(id);
+    const min = dto.min_select ?? group.min_select;
+    const max = dto.max_select ?? group.max_select;
+    const isRequired = dto.is_required ?? group.is_required;
+
+    this.assertRange(min, max, isRequired);
+
+    const data: Record<string, unknown> = {};
+
+    if (dto.name !== undefined) data.name = dto.name.trim();
+    if (dto.min_select !== undefined) data.min_select = dto.min_select;
+    if (dto.max_select !== undefined) data.max_select = dto.max_select;
+    if (dto.is_required !== undefined) data.is_required = dto.is_required;
+    if (dto.status !== undefined) data.status = dto.status;
+
+    if (Object.keys(data).length === 0) {
+      throw new UnprocessableEntityException({
+        code: 'NOTHING_TO_UPDATE',
+        message: 'At least one field is required.',
+      });
+    }
+
+    await this.repository.updateGroup(this.repository.knex, id, {
+      ...data,
+      updated_by: actorUserId,
+    });
+
+    return this.get(id);
+  }
+
+  async addOption(
+    groupId: string,
+    dto: ModifierOptionDto,
+  ): Promise<ModifierGroupView> {
+    await this.loadGroup(groupId);
+    await this.repository.insertOptions(this.repository.knex, [
+      this.optionRow(groupId, dto, dto.sort_order ?? 0),
+    ]);
+
+    return this.get(groupId);
+  }
+
+  /*
+   * BR-MNU-05 — options are deactivated, never deleted.
+   */
+  async updateOption(
+    optionId: string,
+    dto: UpdateModifierOptionDto,
+  ): Promise<ModifierGroupView> {
+    const option = await this.loadOption(optionId);
+    const data: Record<string, unknown> = {};
+
+    if (dto.name !== undefined) data.name = dto.name.trim();
+    if (dto.price_delta !== undefined)
+      data.price_delta = new Decimal(dto.price_delta).toFixed(4);
+    if (dto.sort_order !== undefined) data.sort_order = dto.sort_order;
+    if (dto.status !== undefined) data.status = dto.status;
+
+    if (Object.keys(data).length === 0) {
+      throw new UnprocessableEntityException({
+        code: 'NOTHING_TO_UPDATE',
+        message: 'At least one field is required.',
+      });
+    }
+
+    await this.repository.updateOption(optionId, data);
+
+    return this.get(option.modifier_group_id);
+  }
+
+  /*
+   * FR-MNU-004 — switch an option off in one branch (optionally until
+   * expires_at; an expired override is ignored).
+   */
+  async disableInBranch(
+    optionId: string,
+    dto: BranchOverrideDto,
+    actorUserId: string,
+    scope: DataScope,
+  ): Promise<ModifierGroupView> {
+    const option = await this.loadOption(optionId);
+
+    assertBranchInScope(scope, dto.branch_id);
+
+    if (!(await this.repository.branchExists(dto.branch_id))) {
+      throw new NotFoundException({
+        code: 'BRANCH_NOT_FOUND',
+        message: 'Branch was not found.',
+      });
+    }
+
+    if (dto.expires_at && new Date(dto.expires_at).getTime() <= Date.now()) {
+      throw new UnprocessableEntityException({
+        code: 'INVALID_EXPIRY',
+        message: 'expires_at must be in the future.',
+      });
+    }
+
+    await this.repository.upsertOverride({
+      modifier_option_id: optionId,
+      branch_id: dto.branch_id,
+      reason: dto.reason?.trim() || null,
+      expires_at: dto.expires_at ?? null,
+      created_by: actorUserId,
+      created_at: new Date(),
+    });
+
+    return this.get(option.modifier_group_id);
+  }
+
+  async enableInBranch(
+    optionId: string,
+    branchId: string,
+    scope: DataScope,
+  ): Promise<ModifierGroupView> {
+    const option = await this.loadOption(optionId);
+
+    assertBranchInScope(scope, branchId);
+
+    if ((await this.repository.deleteOverride(optionId, branchId)) === 0) {
+      throw new NotFoundException({
+        code: 'OVERRIDE_NOT_FOUND',
+        message: 'The option is not switched off in this branch.',
+      });
+    }
+
+    return this.get(option.modifier_group_id);
+  }
+
+  /* ------------------------------ item links ---------------------- */
+
+  async groupsOfItem(
+    itemId: string,
+  ): Promise<
+    (ModifierGroupView & { link_id: string; display_order: number })[]
+  > {
+    const links = await this.repository.listItemLinks(itemId);
+
+    if (links.length === 0) return [];
+
+    const groups = new Map(
+      (
+        await this.list(
+          true,
+          links.map((link) => link.modifier_group_id),
+        )
+      ).map((group) => [group.id, group]),
+    );
+
+    return links.flatMap((link) => {
+      const group = groups.get(link.modifier_group_id);
+
+      return group
+        ? [{ ...group, link_id: link.id, display_order: link.display_order }]
+        : [];
+    });
+  }
+
+  async link(itemId: string, dto: LinkModifierGroupDto): Promise<void> {
+    if (!(await this.repository.findItem(this.repository.knex, itemId))) {
+      throw new NotFoundException({
+        code: 'ITEM_NOT_FOUND',
+        message: 'Menu item was not found.',
+      });
+    }
+
+    const group = await this.loadGroup(dto.modifier_group_id);
+
+    if (group.status !== 'active') {
+      throw new UnprocessableEntityException({
+        code: 'MODIFIER_GROUP_INACTIVE',
+        message: 'The modifier group is inactive.',
+      });
+    }
+
+    if (
+      (await this.repository.countActiveOptions(
+        this.repository.knex,
+        group.id,
+      )) === 0
+    ) {
+      throw new UnprocessableEntityException({
+        code: 'MODIFIER_GROUP_EMPTY',
+        message: 'Add options to the modifier group first.',
+      });
+    }
+
+    try {
+      await this.repository.insertLink({
+        item_id: itemId,
+        modifier_group_id: group.id,
+        display_order: dto.display_order ?? 0,
+      });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new ConflictException({
+          code: 'DUPLICATE_LINK',
+          message: 'The group is already linked to this item.',
+        });
+      }
+      throw error;
+    }
+  }
+
+  async relink(
+    itemId: string,
+    groupId: string,
+    displayOrder: number,
+  ): Promise<void> {
+    if (
+      (await this.repository.updateLink(itemId, groupId, displayOrder)) === 0
+    ) {
+      throw new NotFoundException({
+        code: 'LINK_NOT_FOUND',
+        message: 'The group is not linked to this item.',
+      });
+    }
+  }
+
+  async unlink(itemId: string, groupId: string): Promise<void> {
+    if ((await this.repository.deleteLink(itemId, groupId)) === 0) {
+      throw new NotFoundException({
+        code: 'LINK_NOT_FOUND',
+        message: 'The group is not linked to this item.',
+      });
+    }
+  }
+
+  /* ------------------------------ helpers ------------------------- */
+
+  /*
+   * BR-MNU-04: 0 ≤ min ≤ max; a required group needs min ≥ 1.
+   */
+  private assertRange(min: number, max: number, isRequired: boolean): void {
+    if (min > max) {
+      throw new UnprocessableEntityException({
+        code: 'INVALID_SELECTION_RANGE',
+        message: 'min_select must not be more than max_select.',
+      });
+    }
+
+    if (isRequired && min < 1) {
+      throw new UnprocessableEntityException({
+        code: 'INVALID_SELECTION_RANGE',
+        message: 'A required group needs min_select of at least 1.',
+      });
+    }
+  }
+
+  private optionRow(
+    groupId: string,
+    option: ModifierOptionDto,
+    index: number,
+  ): Record<string, unknown> {
+    return {
+      modifier_group_id: groupId,
+      name: option.name.trim(),
+      price_delta: new Decimal(option.price_delta ?? 0).toFixed(4),
+      sort_order: option.sort_order ?? index,
+    };
+  }
+
+  private async loadGroup(id: string): Promise<ModifierGroup> {
+    const group = await this.repository.findGroup(this.repository.knex, id);
+
+    if (!group) {
+      throw new NotFoundException({
+        code: 'MODIFIER_GROUP_NOT_FOUND',
+        message: 'Modifier group was not found.',
+      });
+    }
+
+    return group;
+  }
+
+  private async loadOption(id: string): Promise<ModifierOption> {
+    const option = await this.repository.findOption(id);
+
+    if (!option) {
+      throw new NotFoundException({
+        code: 'MODIFIER_OPTION_NOT_FOUND',
+        message: 'Modifier option was not found.',
+      });
+    }
+
+    return option;
+  }
+}

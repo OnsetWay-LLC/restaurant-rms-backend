@@ -30,6 +30,7 @@ import { HrPayrollModule } from './modules/hr/payroll/payroll.module';
 import { HrAdvancesModule } from './modules/hr/advances/advances.module';
 import { HrShiftSwapsModule } from './modules/hr/shift-swaps/shift-swaps.module';
 import { HrPerformanceModule } from './modules/hr/performance/performance.module';
+import { MenuModule } from './modules/menu/menu.module';
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -63,6 +64,7 @@ import { HrPerformanceModule } from './modules/hr/performance/performance.module
     HrAdvancesModule,
     HrShiftSwapsModule,
     HrPerformanceModule,
+    MenuModule,
   ],
   controllers: [AppController],
   providers: [AppService],

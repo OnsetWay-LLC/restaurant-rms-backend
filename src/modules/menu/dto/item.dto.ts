@@ -1,0 +1,219 @@
+import { Type } from 'class-transformer';
+import {
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+  ValidateIf,
+} from 'class-validator';
+
+import { ITEM_STATUSES } from '../menu.types';
+import type { ItemStatus } from '../menu.types';
+
+const SKU = /^[A-Za-z0-9._\-/]{1,60}$/;
+
+export class CreateItemDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(150)
+  name!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  description?: string;
+
+  @IsUUID()
+  category_id!: string;
+
+  @IsOptional()
+  @IsUUID()
+  branch_id?: string;
+
+  @IsOptional()
+  @Matches(SKU, {
+    message: 'sku may contain letters, digits and . _ - / (max 60)',
+  })
+  sku?: string;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  @Max(10000000)
+  base_price?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  is_open_price?: boolean;
+
+  @ValidateIf(
+    (dto: CreateItemDto) =>
+      dto.is_open_price === true || dto.min_amount !== undefined,
+  )
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0.0001)
+  min_amount?: number;
+
+  @ValidateIf(
+    (dto: CreateItemDto) =>
+      dto.is_open_price === true || dto.max_amount !== undefined,
+  )
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0.0001)
+  max_amount?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  default_tax_group_code?: string;
+
+  @IsOptional()
+  @IsIn(ITEM_STATUSES)
+  status?: ItemStatus;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  sort_order?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  is_featured?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  badge_label?: string;
+}
+
+export class UpdateItemDto {
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(150)
+  name?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  description?: string | null;
+
+  @IsOptional()
+  @IsUUID()
+  category_id?: string;
+
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @Matches(SKU, {
+    message: 'sku may contain letters, digits and . _ - / (max 60)',
+  })
+  sku?: string | null;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  @Max(10000000)
+  base_price?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  is_open_price?: boolean;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0.0001)
+  min_amount?: number;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0.0001)
+  max_amount?: number;
+
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsString()
+  @MaxLength(40)
+  default_tax_group_code?: string | null;
+
+  @IsOptional()
+  @IsIn(ITEM_STATUSES)
+  status?: ItemStatus;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  sort_order?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  is_featured?: boolean;
+
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsString()
+  @MaxLength(40)
+  badge_label?: string | null;
+}
+
+export class ListItemsQueryDto {
+  @IsOptional()
+  @IsUUID()
+  category_id?: string;
+
+  @IsOptional()
+  @IsUUID()
+  branch_id?: string;
+
+  @IsOptional()
+  @IsIn(ITEM_STATUSES)
+  status?: ItemStatus;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  limit?: number;
+}
+
+export class AddBarcodeDto {
+  @IsString()
+  @Matches(/^[A-Za-z0-9\-.]{3,60}$/, {
+    message: 'barcode must be 3–60 letters / digits',
+  })
+  barcode!: string;
+
+  @IsOptional()
+  @IsIn(['ean13', 'ean8', 'upc', 'code128', 'qr', 'other'])
+  barcode_type?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  is_primary?: boolean;
+}
+
+export class LookupQueryDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(60)
+  barcode!: string;
+}

@@ -1,0 +1,481 @@
+import { Injectable } from '@nestjs/common';
+import type { Knex } from 'knex';
+
+import { DatabaseService } from '../../database/database.service';
+
+import type {
+  ItemBarcode,
+  ItemModifierLink,
+  ItemStatus,
+  MenuCategory,
+  MenuItem,
+  MenuItemView,
+  ModifierGroup,
+  ModifierOption,
+  OptionBranchOverride,
+} from './menu.types';
+
+const S = 'app';
+
+type Db = Knex | Knex.Transaction;
+
+async function first<T>(query: Knex.QueryBuilder): Promise<T | undefined> {
+  const row: unknown = await query.first();
+
+  return row as T | undefined;
+}
+
+async function many<T>(query: Knex.QueryBuilder): Promise<T[]> {
+  const rows: unknown = await query;
+
+  return rows as T[];
+}
+
+const ITEM_VIEW_COLUMNS = [
+  'i.id',
+  'i.branch_id',
+  'i.category_id',
+  'c.name as category_name',
+  'i.name',
+  'i.description',
+  'i.sku',
+  'i.base_price',
+  'i.is_open_price',
+  'i.min_amount',
+  'i.max_amount',
+  'i.default_tax_group_code',
+  'i.status',
+  'i.sort_order',
+  'i.is_featured',
+  'i.badge_label',
+  'i.archived_at',
+  'i.created_by',
+  'i.updated_by',
+  'i.created_at',
+  'i.updated_at',
+];
+
+@Injectable()
+export class MenuRepository {
+  constructor(private readonly databaseService: DatabaseService) {}
+
+  get knex(): Knex {
+    return this.databaseService.getConnection();
+  }
+
+  async branchExists(id: string): Promise<boolean> {
+    return (
+      (await first(
+        this.knex.from(`${S}.branches`).select('id').where({ id }),
+      )) !== undefined
+    );
+  }
+
+  /* ------------------------------ categories ---------------------- */
+
+  listCategories(
+    includeInactive: boolean,
+  ): Promise<(MenuCategory & { item_count: number })[]> {
+    const query = this.knex
+      .from(`${S}.mnu_categories as c`)
+      .select(
+        'c.*',
+        this.knex.raw(
+          `(SELECT count(*)::int FROM ${S}.mnu_items i WHERE i.category_id = c.id AND i.status <> 'archived') AS item_count`,
+        ),
+      )
+      .orderBy([{ column: 'c.sort_order' }, { column: 'c.created_at' }]);
+
+    if (!includeInactive) void query.where('c.status', 'active');
+
+    return many(query);
+  }
+
+  findCategory(db: Db, id: string): Promise<MenuCategory | undefined> {
+    return first(db.from(`${S}.mnu_categories`).select('*').where({ id }));
+  }
+
+  async insertCategory(data: Record<string, unknown>): Promise<string> {
+    const [row] = await this.knex('mnu_categories')
+      .withSchema(S)
+      .insert(data)
+      .returning<{ id: string }[]>('id');
+
+    return row?.id ?? '';
+  }
+
+  async updateCategory(
+    db: Db,
+    id: string,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    await db('mnu_categories')
+      .withSchema(S)
+      .where({ id })
+      .update({ ...data, updated_at: this.knex.fn.now() });
+  }
+
+  async countCategoryChildren(
+    id: string,
+  ): Promise<{ children: number; items: number; active_items: number }> {
+    const row = await first<{
+      children: number;
+      items: number;
+      active_items: number;
+    }>(
+      this.knex.select(
+        this.knex.raw(
+          `(SELECT count(*)::int FROM ${S}.mnu_categories WHERE parent_category_id = ?) AS children`,
+          [id],
+        ),
+        this.knex.raw(
+          `(SELECT count(*)::int FROM ${S}.mnu_items WHERE category_id = ?) AS items`,
+          [id],
+        ),
+        this.knex.raw(
+          `(SELECT count(*)::int FROM ${S}.mnu_items WHERE category_id = ? AND status = 'active') AS active_items`,
+          [id],
+        ),
+      ),
+    );
+
+    return row ?? { children: 0, items: 0, active_items: 0 };
+  }
+
+  async deleteCategory(id: string): Promise<void> {
+    await this.knex('mnu_categories').withSchema(S).where({ id }).delete();
+  }
+
+  /* ------------------------------ items --------------------------- */
+
+  findItem(db: Db, id: string): Promise<MenuItem | undefined> {
+    return first(db.from(`${S}.mnu_items`).select('*').where({ id }));
+  }
+
+  findItemView(id: string): Promise<MenuItemView | undefined> {
+    return first(this.itemViewQuery().where('i.id', id));
+  }
+
+  async listItems(filters: {
+    category_id?: string;
+    branch_id?: string;
+    status?: ItemStatus;
+    search?: string;
+    limit: number;
+    offset: number;
+  }): Promise<{ items: MenuItemView[]; total: number }> {
+    const apply = (query: Knex.QueryBuilder) => {
+      if (filters.category_id)
+        void query.where('i.category_id', filters.category_id);
+      if (filters.branch_id) {
+        const branchId = filters.branch_id;
+        void query.where((builder) => {
+          void builder
+            .whereNull('i.branch_id')
+            .orWhere('i.branch_id', branchId);
+        });
+      }
+      if (filters.status) void query.where('i.status', filters.status);
+      else void query.whereNot('i.status', 'archived');
+      if (filters.search) {
+        const term = `%${filters.search.replace(/[%_\\]/g, (char) => `\\${char}`)}%`;
+        void query.where((builder) => {
+          void builder
+            .whereILike('i.name', term)
+            .orWhereILike('i.sku', term)
+            .orWhereExists(
+              this.knex
+                .from(`${S}.mnu_item_barcodes as b`)
+                .select('b.id')
+                .whereRaw('b.item_id = i.id')
+                .where('b.barcode', filters.search ?? ''),
+            );
+        });
+      }
+    };
+
+    const itemsQuery = this.itemViewQuery()
+      .orderBy([
+        { column: 'c.sort_order' },
+        { column: 'i.sort_order' },
+        { column: 'i.created_at' },
+      ])
+      .limit(filters.limit)
+      .offset(filters.offset);
+    apply(itemsQuery);
+
+    const countQuery = this.knex
+      .from(`${S}.mnu_items as i`)
+      .count<{ count: string }[]>('i.id as count');
+    apply(countQuery);
+
+    const items = await many<MenuItemView>(itemsQuery);
+    const counted: unknown = await countQuery;
+
+    return {
+      items,
+      total: Number((counted as { count: string }[])[0]?.count ?? 0),
+    };
+  }
+
+  async insertItem(db: Db, data: Record<string, unknown>): Promise<string> {
+    const [row] = await db('mnu_items')
+      .withSchema(S)
+      .insert(data)
+      .returning<{ id: string }[]>('id');
+
+    return row?.id ?? '';
+  }
+
+  async updateItem(
+    db: Db,
+    id: string,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    await db('mnu_items')
+      .withSchema(S)
+      .where({ id })
+      .update({ ...data, updated_at: this.knex.fn.now() });
+  }
+
+  findSimilarItem(
+    name: string,
+    categoryId: string,
+    excludeId?: string,
+  ): Promise<{ id: string } | undefined> {
+    const query = this.knex
+      .from(`${S}.mnu_items`)
+      .select('id')
+      .where({ category_id: categoryId, status: 'active' })
+      .whereRaw('lower(trim(name)) = lower(trim(?))', [name]);
+
+    if (excludeId) void query.whereNot('id', excludeId);
+
+    return first(query);
+  }
+
+  /* ------------------------------ barcodes ------------------------ */
+
+  listBarcodes(itemId: string): Promise<ItemBarcode[]> {
+    return many(
+      this.knex
+        .from(`${S}.mnu_item_barcodes`)
+        .select(
+          'id',
+          'item_id',
+          'barcode',
+          'barcode_type',
+          'is_primary',
+          'created_at',
+        )
+        .where({ item_id: itemId })
+        .orderBy([
+          { column: 'is_primary', order: 'desc' },
+          { column: 'created_at' },
+        ]),
+    );
+  }
+
+  async insertBarcode(db: Db, data: Record<string, unknown>): Promise<void> {
+    await db('mnu_item_barcodes').withSchema(S).insert(data);
+  }
+
+  async clearPrimaryBarcode(db: Db, itemId: string): Promise<void> {
+    await db('mnu_item_barcodes')
+      .withSchema(S)
+      .where({ item_id: itemId })
+      .update({ is_primary: false });
+  }
+
+  async deleteBarcode(itemId: string, barcodeId: string): Promise<number> {
+    return this.knex('mnu_item_barcodes')
+      .withSchema(S)
+      .where({ id: barcodeId, item_id: itemId })
+      .delete();
+  }
+
+  async findItemIdByBarcode(barcode: string): Promise<string | null> {
+    const row = await first<{ item_id: string }>(
+      this.knex
+        .from(`${S}.mnu_item_barcodes`)
+        .select('item_id')
+        .where({ barcode }),
+    );
+
+    return row?.item_id ?? null;
+  }
+
+  /* ------------------------------ modifiers ----------------------- */
+
+  listGroups(
+    includeInactive: boolean,
+    ids?: string[],
+  ): Promise<ModifierGroup[]> {
+    const query = this.knex
+      .from(`${S}.mnu_modifier_groups`)
+      .select('*')
+      .orderBy('name');
+
+    if (!includeInactive) void query.where({ status: 'active' });
+    if (ids) void query.whereIn('id', ids);
+
+    return many(query);
+  }
+
+  findGroup(db: Db, id: string): Promise<ModifierGroup | undefined> {
+    return first(db.from(`${S}.mnu_modifier_groups`).select('*').where({ id }));
+  }
+
+  async insertGroup(db: Db, data: Record<string, unknown>): Promise<string> {
+    const [row] = await db('mnu_modifier_groups')
+      .withSchema(S)
+      .insert(data)
+      .returning<{ id: string }[]>('id');
+
+    return row?.id ?? '';
+  }
+
+  async updateGroup(
+    db: Db,
+    id: string,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    await db('mnu_modifier_groups')
+      .withSchema(S)
+      .where({ id })
+      .update({ ...data, updated_at: this.knex.fn.now() });
+  }
+
+  listOptions(
+    groupIds: string[],
+    includeInactive: boolean,
+  ): Promise<ModifierOption[]> {
+    if (groupIds.length === 0) return Promise.resolve([]);
+
+    const query = this.knex
+      .from(`${S}.mnu_modifier_options`)
+      .select('*')
+      .whereIn('modifier_group_id', groupIds)
+      .orderBy([{ column: 'sort_order' }, { column: 'created_at' }]);
+
+    if (!includeInactive) void query.where({ status: 'active' });
+
+    return many(query);
+  }
+
+  findOption(id: string): Promise<ModifierOption | undefined> {
+    return first(
+      this.knex.from(`${S}.mnu_modifier_options`).select('*').where({ id }),
+    );
+  }
+
+  async insertOptions(
+    db: Db,
+    rows: Record<string, unknown>[],
+  ): Promise<string[]> {
+    if (rows.length === 0) return [];
+
+    const inserted = await db('mnu_modifier_options')
+      .withSchema(S)
+      .insert(rows)
+      .returning<{ id: string }[]>('id');
+
+    return inserted.map((row) => row.id);
+  }
+
+  async updateOption(id: string, data: Record<string, unknown>): Promise<void> {
+    await this.knex('mnu_modifier_options')
+      .withSchema(S)
+      .where({ id })
+      .update({ ...data, updated_at: this.knex.fn.now() });
+  }
+
+  async countActiveOptions(db: Db, groupId: string): Promise<number> {
+    const row = await first<{ n: number }>(
+      db
+        .from(`${S}.mnu_modifier_options`)
+        .select(db.raw('count(*)::int AS n'))
+        .where({ modifier_group_id: groupId, status: 'active' }),
+    );
+
+    return row?.n ?? 0;
+  }
+
+  listOverrides(optionIds: string[]): Promise<OptionBranchOverride[]> {
+    if (optionIds.length === 0) return Promise.resolve([]);
+
+    return many(
+      this.knex
+        .from(`${S}.mnu_modifier_option_branch_overrides`)
+        .select('*')
+        .whereIn('modifier_option_id', optionIds)
+        .where((builder) => {
+          void builder
+            .whereNull('expires_at')
+            .orWhere('expires_at', '>', this.knex.fn.now());
+        }),
+    );
+  }
+
+  /*
+   * Re-switching off an option replaces the previous record.
+   */
+  async upsertOverride(data: Record<string, unknown>): Promise<void> {
+    await this.knex('mnu_modifier_option_branch_overrides')
+      .withSchema(S)
+      .insert(data)
+      .onConflict(['modifier_option_id', 'branch_id'])
+      .merge(['reason', 'expires_at', 'created_by', 'created_at']);
+  }
+
+  async deleteOverride(optionId: string, branchId: string): Promise<number> {
+    return this.knex('mnu_modifier_option_branch_overrides')
+      .withSchema(S)
+      .where({ modifier_option_id: optionId, branch_id: branchId })
+      .delete();
+  }
+
+  /* ------------------------------ item ↔ group -------------------- */
+
+  listItemLinks(itemId: string): Promise<ItemModifierLink[]> {
+    return many(
+      this.knex
+        .from(`${S}.mnu_item_modifier_groups`)
+        .select('id', 'item_id', 'modifier_group_id', 'display_order')
+        .where({ item_id: itemId })
+        .orderBy([{ column: 'display_order' }, { column: 'created_at' }]),
+    );
+  }
+
+  async insertLink(data: Record<string, unknown>): Promise<void> {
+    await this.knex('mnu_item_modifier_groups').withSchema(S).insert(data);
+  }
+
+  async updateLink(
+    itemId: string,
+    groupId: string,
+    displayOrder: number,
+  ): Promise<number> {
+    return this.knex('mnu_item_modifier_groups')
+      .withSchema(S)
+      .where({ item_id: itemId, modifier_group_id: groupId })
+      .update({ display_order: displayOrder });
+  }
+
+  async deleteLink(itemId: string, groupId: string): Promise<number> {
+    return this.knex('mnu_item_modifier_groups')
+      .withSchema(S)
+      .where({ item_id: itemId, modifier_group_id: groupId })
+      .delete();
+  }
+
+  private itemViewQuery(): Knex.QueryBuilder {
+    return this.knex
+      .from(`${S}.mnu_items as i`)
+      .join(`${S}.mnu_categories as c`, 'c.id', 'i.category_id')
+      .select(
+        ...ITEM_VIEW_COLUMNS,
+        this.knex.raw('(i.image_path IS NOT NULL) AS has_image'),
+      );
+  }
+}
