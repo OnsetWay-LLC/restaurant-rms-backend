@@ -6,7 +6,11 @@ import { DatabaseModule } from '../../database/database.module';
 import { RestaurantModule } from '../organization/restaurant/restaurant.module';
 
 import { MenuAvailabilityService } from './menu-availability.service';
+import { MenuBranchService } from './menu-branch.service';
 import { MenuCategoriesService } from './menu-categories.service';
+import { MenuCombosController } from './menu-combos.controller';
+import { MenuCombosRepository } from './menu-combos.repository';
+import { MenuCombosService } from './menu-combos.service';
 import { MenuConfigController } from './menu-config.controller';
 import { MenuConfigRepository } from './menu-config.repository';
 import { MenuController } from './menu.controller';
@@ -17,7 +21,7 @@ import { MenuRepository } from './menu.repository';
 
 @Module({
   imports: [DatabaseModule, AuthModule, RestaurantModule],
-  controllers: [MenuController, MenuConfigController],
+  controllers: [MenuController, MenuConfigController, MenuCombosController],
   providers: [
     MenuRepository,
     MenuCategoriesService,
@@ -26,7 +30,15 @@ import { MenuRepository } from './menu.repository';
     MenuConfigRepository,
     MenuPricingService,
     MenuAvailabilityService,
+    MenuCombosRepository,
+    MenuCombosService,
+    MenuBranchService,
   ],
-  exports: [MenuRepository, MenuPricingService, MenuAvailabilityService],
+  exports: [
+    MenuRepository,
+    MenuPricingService,
+    MenuAvailabilityService,
+    MenuBranchService,
+  ],
 })
 export class MenuModule {}
