@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   IsIn,
   IsNotEmpty,
   IsNumber,
@@ -46,4 +47,12 @@ export class CreateDisciplinaryDto {
   @IsOptional()
   @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, { message: 'period must be YYYY-MM' })
   period?: string;
+
+  /*
+   * Bonus only: a recurring incentive is part of the social security
+   * base (project decision).
+   */
+  @IsOptional()
+  @IsBoolean()
+  is_recurring?: boolean;
 }

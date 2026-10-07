@@ -92,7 +92,19 @@ export class DisciplinaryService {
       });
     }
 
+    if (dto.is_recurring && dto.category !== 'bonus') {
+      throw new UnprocessableEntityException({
+        code: 'RECURRING_ONLY_FOR_BONUS',
+        message: 'Only an incentive (bonus) can be recurring.',
+      });
+    }
+
     const period = dto.period ?? new Date().toISOString().slice(0, 7);
+    const requested = `${period}-01`;
+    const payMonth = await this.disciplineRepository.openPayrollMonth(
+      this.disciplineRepository.knex,
+      requested,
+    );
 
     const id = await this.disciplineRepository.insertAction(
       this.disciplineRepository.knex,
@@ -105,7 +117,9 @@ export class DisciplinaryService {
         amount:
           dto.amount !== undefined ? new Decimal(dto.amount).toFixed(4) : null,
         days: dto.days !== undefined ? new Decimal(dto.days).toFixed(2) : null,
-        period_month: `${period}-01`,
+        period_month: payMonth,
+        original_period_month: payMonth !== requested ? requested : null,
+        is_recurring: dto.category === 'bonus' && dto.is_recurring === true,
         source: 'manual',
         created_by: actorUserId,
       },
@@ -184,7 +198,26 @@ export class DisciplinaryService {
         });
       }
 
+      /*
+       * The payroll of its month was approved meanwhile: it moves to
+       * the next open month.
+       */
+      const payMonth =
+        decision === 'approve'
+          ? await this.disciplineRepository.openPayrollMonth(
+              trx,
+              action.period_month,
+            )
+          : action.period_month;
+
       await this.disciplineRepository.updateAction(trx, id, {
+        ...(payMonth !== action.period_month
+          ? {
+              period_month: payMonth,
+              original_period_month:
+                action.original_period_month ?? action.period_month,
+            }
+          : {}),
         status: decision === 'approve' ? 'approved' : 'rejected',
         decided_by: actorUserId,
         decided_at: new Date(),
@@ -312,6 +345,11 @@ export class DisciplinaryService {
     let cancelled = 0;
 
     await this.disciplineRepository.knex.transaction(async (trx) => {
+      const payMonth = await this.disciplineRepository.openPayrollMonth(
+        trx,
+        monthStart,
+      );
+
       for (const action of existing) {
         const tier = tiers.find(
           (t) => t.tier_level === action.lateness_tier_level,
@@ -355,7 +393,8 @@ export class DisciplinaryService {
               tier.penalty_type === 'salary_deduction'
                 ? tier.penalty_days
                 : null,
-            period_month: monthStart,
+            period_month: payMonth,
+            original_period_month: payMonth !== monthStart ? monthStart : null,
             source: 'lateness_policy',
             lateness_tier_level: tier.tier_level,
             lateness_count: late,

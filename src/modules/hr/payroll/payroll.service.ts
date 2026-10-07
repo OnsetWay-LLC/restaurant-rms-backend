@@ -57,8 +57,8 @@ const SOURCE_LABELS: Record<string, string> = {
 /*
  * FR-HRM-015 / 016 / 017 — payroll runs.
  * Project decisions: one run per month at the head office for all
- * branches; social security only (employee + employer %, base salary
- * without allowances); no income tax.
+ * branches; social security only (employee + employer %, on base salary
+ * + allowances + recurring incentives); no income tax.
  *
  * Per employee (BR-HRM-06: only approved monthly sheets are used):
  *   earnings   = base + allowances (+ prorated for partial months)
@@ -573,6 +573,7 @@ export class PayrollService {
         reason: string;
         amount: string | null;
         days: string | null;
+        is_recurring: boolean;
       }[];
     },
   ) {
@@ -629,6 +630,7 @@ export class PayrollService {
     }
 
     let bonus = ZERO;
+    let recurringBonus = ZERO;
     let penalty = ZERO;
 
     for (const action of input.actions) {
@@ -639,8 +641,9 @@ export class PayrollService {
 
       if (action.action_type === 'incentive') {
         bonus = bonus.plus(amount);
+        if (action.is_recurring) recurringBonus = recurringBonus.plus(amount);
         components.push({
-          code: 'bonus',
+          code: action.is_recurring ? 'recurring_bonus' : 'bonus',
           type: 'earning',
           label: action.reason,
           amount: money(amount),
@@ -680,9 +683,12 @@ export class PayrollService {
     const gross = earnings.minus(deductions);
 
     /*
-     * Social security on the base salary only (allowances excluded).
+     * Social security base (project decision 2026-10-07): base salary
+     * + allowances + recurring incentives.
      */
-    const ssBase = employee.social_security_enrolled ? base : ZERO;
+    const ssBase = employee.social_security_enrolled
+      ? base.plus(allowances).plus(recurringBonus)
+      : ZERO;
     const employeeSs = ssBase.times(input.empRate);
     const employerSs = ssBase.times(input.erRate);
     const net = gross.minus(employeeSs);

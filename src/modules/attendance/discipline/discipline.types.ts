@@ -40,6 +40,8 @@ export interface LatenessTier {
 
 export interface DisciplinaryAction {
   id: string;
+  is_recurring: boolean;
+  original_period_month: string | null;
   employee_id: string;
   branch_id: string;
   action_type: ActionType;

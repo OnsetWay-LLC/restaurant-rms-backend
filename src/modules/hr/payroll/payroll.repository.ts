@@ -237,6 +237,7 @@ export class PayrollRepository {
           'reason',
           'amount',
           'days',
+          'is_recurring',
         )
         .where({ period_month: monthStart, status: 'approved' })
         .whereIn('category', ['deduction', 'bonus']),

@@ -272,14 +272,40 @@ export class DisciplineRepository {
         .select('*')
         .where({
           branch_id: branchId,
-          period_month: monthStart,
           source: 'lateness_policy',
         })
+        .whereRaw('coalesce(original_period_month, period_month) = ?', [
+          monthStart,
+        ])
         .whereNot('status', 'cancelled'),
     );
   }
 
   /* ------------------------------ disciplinary -------------------- */
+
+  /*
+   * First month from monthStart whose payroll is not approved / waiting
+   * approval (penalties and incentives move forward).
+   */
+  async openPayrollMonth(db: Db, monthStart: string): Promise<string> {
+    const rows = await many<{ period_month: string }>(
+      db
+        .from(`${S}.hr_payroll_runs`)
+        .select('period_month')
+        .where('period_month', '>=', monthStart)
+        .whereIn('status', ['pending_approval', 'posted']),
+    );
+    const closed = new Set(rows.map((row) => row.period_month));
+    let month = monthStart;
+
+    while (closed.has(month)) {
+      const d = new Date(`${month}T00:00:00Z`);
+      d.setUTCMonth(d.getUTCMonth() + 1);
+      month = d.toISOString().slice(0, 10);
+    }
+
+    return month;
+  }
 
   async insertAction(db: Db, data: Record<string, unknown>): Promise<string> {
     const [row] = await db('hr_disciplinary_actions')

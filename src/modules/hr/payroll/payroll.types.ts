@@ -129,6 +129,7 @@ export interface DisciplinaryRow {
   reason: string;
   amount: string | null;
   days: string | null;
+  is_recurring: boolean;
 }
 
 export interface ContractAllowanceRow {
