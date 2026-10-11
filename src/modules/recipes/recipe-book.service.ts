@@ -1,0 +1,998 @@
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import Decimal from 'decimal.js';
+import type { Knex } from 'knex';
+
+import { UomConversionService } from '../uom/uom-conversion.service';
+
+import {
+  CreateRecipeDto,
+  IngredientDto,
+  ListRecipesQueryDto,
+  UpdateIngredientDto,
+  UpdateRecipeDto,
+  UpdateVersionDto,
+} from './dto/recipe.dto';
+import { RecipeBookRepository } from './recipe-book.repository';
+import type {
+  IngredientOption,
+  IngredientView,
+  Recipe,
+  RecipeDetail,
+  RecipeIngredient,
+  RecipeListRow,
+  RecipeVersion,
+  VersionDetail,
+} from './recipe-book.types';
+import { RecipesRepository } from './recipes.repository';
+
+/* BR-RCP-04 */
+const MAX_LEVELS = 5;
+const HIGH_SHRINKAGE_PCT = 50;
+
+type Db = Knex | Knex.Transaction;
+
+function isUniqueViolation(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { code?: unknown }).code === '23505'
+  );
+}
+
+/*
+ * The immutability triggers raise RCP_VERSION_IMMUTABLE.
+ */
+function isImmutableError(error: unknown): boolean {
+  return (
+    error instanceof Error && error.message.includes('RCP_VERSION_IMMUTABLE')
+  );
+}
+
+/*
+ * RCP B-1a — recipes, versions and ingredients (FR-RCP-001 … 005, 013).
+ * Writing happens on the draft version only; approval is B-1b.
+ */
+@Injectable()
+export class RecipeBookService {
+  constructor(
+    private readonly repository: RecipeBookRepository,
+    private readonly settingsRepository: RecipesRepository,
+    private readonly uomConversionService: UomConversionService,
+  ) {}
+
+  /* ------------------------------ read ---------------------------- */
+
+  list(query: ListRecipesQueryDto): Promise<RecipeListRow[]> {
+    return this.repository.listRecipes({
+      recipe_type: query.recipe_type,
+      status: query.status,
+      menu_item_id: query.menu_item_id,
+      search: query.search?.trim() || undefined,
+    });
+  }
+
+  async get(id: string): Promise<RecipeDetail> {
+    const row = await this.repository.findRecipeRow(id);
+
+    if (!row) throw this.recipeNotFound();
+
+    const versions = await this.repository.listVersions(
+      this.repository.knex,
+      id,
+    );
+    const current =
+      versions.find((version) => version.id === row.current_version_id) ?? null;
+    const open =
+      versions.find(
+        (version) =>
+          version.status === 'draft' || version.status === 'pending_approval',
+      ) ?? null;
+    const details = await this.versionDetails(
+      row,
+      [current, open].filter(
+        (version): version is NonNullable<typeof version> => version !== null,
+      ),
+    );
+
+    return {
+      ...row,
+      current_version: current ? (details.get(current.id) ?? null) : null,
+      open_version: open ? (details.get(open.id) ?? null) : null,
+    };
+  }
+
+  async versions(
+    id: string,
+  ): Promise<(RecipeVersion & { yield_uom_code: string })[]> {
+    await this.loadRecipe(this.repository.knex, id);
+
+    return this.repository.listVersions(this.repository.knex, id);
+  }
+
+  async version(id: string, versionId: string): Promise<VersionDetail> {
+    const recipe = await this.loadRecipe(this.repository.knex, id);
+    const version = await this.repository.findVersion(
+      this.repository.knex,
+      id,
+      versionId,
+    );
+
+    if (!version) throw this.versionNotFound();
+
+    return (await this.versionDetails(recipe, [version])).get(
+      version.id,
+    ) as VersionDetail;
+  }
+
+  ingredientOptions(search: string | undefined): Promise<IngredientOption[]> {
+    return this.repository.ingredientOptions(search?.trim() || undefined);
+  }
+
+  /* ------------------------------ recipes ------------------------- */
+
+  async create(
+    dto: CreateRecipeDto,
+    actorUserId: string,
+  ): Promise<RecipeDetail> {
+    const id = await this.repository.knex.transaction(async (trx) => {
+      const target = await this.resolveTarget(trx, dto);
+
+      await this.assertYieldUnit(trx, target.output_item_id, dto.yield_uom_id);
+      this.assertYieldIo(
+        dto.total_input_qty ?? null,
+        dto.total_output_qty ?? null,
+      );
+
+      let recipeId: string;
+
+      try {
+        recipeId = await this.repository.insertRecipe(trx, {
+          recipe_type: dto.recipe_type,
+          name: dto.name.trim(),
+          menu_item_id: target.menu_item_id,
+          output_item_id: target.output_item_id,
+          branch_id: null,
+          status: 'draft',
+          created_by: actorUserId,
+        });
+      } catch (error) {
+        if (isUniqueViolation(error)) throw this.duplicateRecipe();
+        throw error;
+      }
+
+      const versionId = await this.repository.insertVersion(trx, {
+        recipe_id: recipeId,
+        version_no: 1,
+        status: 'draft',
+        yield_qty: new Decimal(dto.yield_qty).toFixed(4),
+        yield_uom_id: dto.yield_uom_id,
+        expected_yield_pct: dto.expected_yield_pct ?? null,
+        total_input_qty: dto.total_input_qty ?? null,
+        total_output_qty: dto.total_output_qty ?? null,
+        notes: dto.notes?.trim() || null,
+        created_by: actorUserId,
+      });
+
+      const recipe = (await this.repository.findRecipe(
+        trx,
+        recipeId,
+      )) as Recipe;
+      const ingredients = dto.ingredients ?? [];
+
+      await this.repository.insertIngredients(
+        trx,
+        await this.ingredientRows(trx, versionId, ingredients),
+      );
+      await this.assertGraph(
+        trx,
+        recipe,
+        ingredients.map((item) => item.inventory_item_id),
+      );
+
+      return recipeId;
+    });
+
+    return this.get(id);
+  }
+
+  async rename(
+    id: string,
+    dto: UpdateRecipeDto,
+    actorUserId: string,
+  ): Promise<RecipeDetail> {
+    await this.repository.knex.transaction(async (trx) => {
+      await this.loadWritable(trx, id);
+      await this.repository.updateRecipe(trx, id, {
+        name: dto.name.trim(),
+        updated_by: actorUserId,
+      });
+    });
+
+    return this.get(id);
+  }
+
+  /*
+   * BR-RCP-12: recipes are archived, never deleted. A prep recipe
+   * still used by other recipes cannot be archived (FR-RCP-004).
+   */
+  async archive(id: string, actorUserId: string): Promise<RecipeDetail> {
+    await this.repository.knex.transaction(async (trx) => {
+      const recipe = await this.loadWritable(trx, id);
+
+      if (recipe.output_item_id) {
+        const users = await this.repository.recipesUsingItem(
+          trx,
+          recipe.output_item_id,
+          recipe.id,
+        );
+
+        if (users.length > 0) {
+          throw new ConflictException({
+            code: 'RECIPE_IN_USE',
+            message:
+              'Other recipes use this prep product; remove it from them first.',
+            used_by: users,
+          });
+        }
+      }
+
+      await this.repository.updateRecipe(trx, id, {
+        status: 'archived',
+        archived_at: new Date(),
+        updated_by: actorUserId,
+      });
+    });
+
+    return this.get(id);
+  }
+
+  /* ------------------------------ versions ------------------------ */
+
+  /*
+   * FR-RCP-005 — a change starts as a new draft copied from the
+   * current approved version.
+   */
+  async newVersion(id: string, actorUserId: string): Promise<VersionDetail> {
+    const versionId = await this.repository.knex.transaction(async (trx) => {
+      const recipe = await this.loadWritable(trx, id);
+      const open = await this.repository.findOpenVersion(trx, id);
+
+      if (open) {
+        throw new ConflictException({
+          code: 'OPEN_VERSION_EXISTS',
+          message:
+            'The recipe already has a draft or a version waiting for approval.',
+          version_id: open.id,
+          status: open.status,
+        });
+      }
+
+      const current = recipe.current_version_id
+        ? await this.repository.findVersion(trx, id, recipe.current_version_id)
+        : undefined;
+
+      if (!current) {
+        throw new UnprocessableEntityException({
+          code: 'NO_APPROVED_VERSION',
+          message: 'The recipe has no approved version to copy yet.',
+        });
+      }
+
+      const newId = await this.repository.insertVersion(trx, {
+        recipe_id: id,
+        version_no: await this.repository.nextVersionNo(trx, id),
+        status: 'draft',
+        yield_qty: current.yield_qty,
+        yield_uom_id: current.yield_uom_id,
+        expected_yield_pct: current.expected_yield_pct,
+        total_input_qty: current.total_input_qty,
+        total_output_qty: current.total_output_qty,
+        notes: current.notes,
+        created_by: actorUserId,
+      });
+
+      await this.repository.copyIngredients(trx, current.id, newId);
+
+      return newId;
+    });
+
+    return this.version(id, versionId);
+  }
+
+  async updateVersion(
+    id: string,
+    versionId: string,
+    dto: UpdateVersionDto,
+    actorUserId: string,
+  ): Promise<VersionDetail> {
+    await this.repository.knex.transaction(async (trx) => {
+      const recipe = await this.loadWritable(trx, id);
+      const version = await this.loadDraft(trx, id, versionId);
+      const data: Record<string, unknown> = {};
+
+      if (dto.yield_qty !== undefined)
+        data.yield_qty = new Decimal(dto.yield_qty).toFixed(4);
+      if (dto.yield_uom_id !== undefined) {
+        await this.assertYieldUnit(
+          trx,
+          recipe.output_item_id,
+          dto.yield_uom_id,
+        );
+        data.yield_uom_id = dto.yield_uom_id;
+      }
+      if (dto.expected_yield_pct !== undefined)
+        data.expected_yield_pct = dto.expected_yield_pct;
+      if (dto.total_input_qty !== undefined)
+        data.total_input_qty = dto.total_input_qty;
+      if (dto.total_output_qty !== undefined)
+        data.total_output_qty = dto.total_output_qty;
+      if (dto.notes !== undefined) data.notes = dto.notes?.trim() || null;
+
+      if (Object.keys(data).length === 0) throw this.nothingToUpdate();
+
+      this.assertYieldIo(
+        dto.total_input_qty !== undefined
+          ? dto.total_input_qty
+          : version.total_input_qty,
+        dto.total_output_qty !== undefined
+          ? dto.total_output_qty
+          : version.total_output_qty,
+      );
+
+      await this.repository.updateVersion(trx, versionId, {
+        ...data,
+        updated_by: actorUserId,
+      });
+    });
+
+    return this.version(id, versionId);
+  }
+
+  /*
+   * A draft can be dropped, except the first version of a recipe that
+   * was never approved (archive the recipe instead).
+   */
+  async deleteVersion(id: string, versionId: string): Promise<RecipeDetail> {
+    await this.repository.knex.transaction(async (trx) => {
+      await this.loadWritable(trx, id);
+      await this.loadDraft(trx, id, versionId);
+
+      if ((await this.repository.countVersions(trx, id)) === 1) {
+        throw new ConflictException({
+          code: 'ONLY_VERSION',
+          message:
+            'This is the only version of the recipe; archive the recipe instead.',
+        });
+      }
+
+      await this.repository.deleteVersion(trx, versionId);
+    });
+
+    return this.get(id);
+  }
+
+  /* ------------------------------ ingredients --------------------- */
+
+  async addIngredient(
+    id: string,
+    versionId: string,
+    dto: IngredientDto,
+  ): Promise<VersionDetail> {
+    await this.repository.knex.transaction(async (trx) => {
+      const recipe = await this.loadWritable(trx, id);
+
+      await this.loadDraft(trx, id, versionId);
+      await this.repository.insertIngredients(
+        trx,
+        await this.ingredientRows(trx, versionId, [dto]),
+      );
+      await this.assertGraph(
+        trx,
+        recipe,
+        await this.repository.ingredientItemIds(trx, versionId),
+      );
+    });
+
+    return this.version(id, versionId);
+  }
+
+  async updateIngredient(
+    id: string,
+    versionId: string,
+    ingredientId: string,
+    dto: UpdateIngredientDto,
+  ): Promise<VersionDetail> {
+    await this.repository.knex.transaction(async (trx) => {
+      await this.loadWritable(trx, id);
+      await this.loadDraft(trx, id, versionId);
+
+      const line = await this.repository.findIngredient(
+        trx,
+        versionId,
+        ingredientId,
+      );
+
+      if (!line) throw this.ingredientNotFound();
+
+      const data: Record<string, unknown> = {};
+
+      if (dto.is_optional !== undefined) data.is_optional = dto.is_optional;
+      if (dto.sort_order !== undefined) data.sort_order = dto.sort_order;
+      if (dto.notes !== undefined) data.notes = dto.notes?.trim() || null;
+
+      if (
+        dto.net_qty !== undefined ||
+        dto.uom_id !== undefined ||
+        dto.shrinkage_pct !== undefined
+      ) {
+        const [row] = await this.ingredientRows(trx, versionId, [
+          {
+            inventory_item_id: line.inventory_item_id,
+            net_qty: dto.net_qty ?? Number(line.net_qty),
+            uom_id: dto.uom_id ?? line.uom_id,
+            shrinkage_pct: dto.shrinkage_pct ?? Number(line.shrinkage_pct),
+          },
+        ]);
+
+        data.net_qty = row?.net_qty;
+        data.uom_id = row?.uom_id;
+        data.shrinkage_pct = row?.shrinkage_pct;
+        data.base_qty = row?.base_qty;
+      }
+
+      if (Object.keys(data).length === 0) throw this.nothingToUpdate();
+
+      await this.repository.updateIngredient(trx, ingredientId, data);
+    });
+
+    return this.version(id, versionId);
+  }
+
+  async removeIngredient(
+    id: string,
+    versionId: string,
+    ingredientId: string,
+  ): Promise<VersionDetail> {
+    await this.repository.knex.transaction(async (trx) => {
+      await this.loadWritable(trx, id);
+      await this.loadDraft(trx, id, versionId);
+
+      if (!(await this.repository.findIngredient(trx, versionId, ingredientId)))
+        throw this.ingredientNotFound();
+
+      await this.repository.deleteIngredient(trx, ingredientId);
+    });
+
+    return this.version(id, versionId);
+  }
+
+  /* ------------------------------ helpers ------------------------- */
+
+  private async resolveTarget(
+    db: Db,
+    dto: CreateRecipeDto,
+  ): Promise<{ menu_item_id: string | null; output_item_id: string | null }> {
+    if (dto.recipe_type === 'menu') {
+      if (!dto.menu_item_id || dto.output_item_id) {
+        throw new UnprocessableEntityException({
+          code: 'MENU_ITEM_REQUIRED',
+          message: 'A menu recipe needs menu_item_id (and no output_item_id).',
+        });
+      }
+
+      const item = await this.repository.findMenuItem(db, dto.menu_item_id);
+
+      if (!item || item.status === 'archived') {
+        throw new UnprocessableEntityException({
+          code: 'ITEM_NOT_FOUND_OR_INACTIVE',
+          message: 'The menu item was not found or is archived.',
+        });
+      }
+
+      if (
+        await this.repository.findActiveRecipeFor(
+          db,
+          'menu_item_id',
+          item.id,
+          null,
+        )
+      )
+        throw this.duplicateRecipe();
+
+      return { menu_item_id: item.id, output_item_id: null };
+    }
+
+    if (!dto.output_item_id || dto.menu_item_id) {
+      throw new UnprocessableEntityException({
+        code: 'OUTPUT_ITEM_REQUIRED',
+        message:
+          'A prep recipe needs output_item_id (the inventory item it produces).',
+      });
+    }
+
+    const [output] = await this.repository.findInventoryItems(db, [
+      dto.output_item_id,
+    ]);
+
+    if (!output || output.status !== 'active') {
+      throw new UnprocessableEntityException({
+        code: 'OUTPUT_ITEM_NOT_FOUND',
+        message: 'The output inventory item was not found or is archived.',
+      });
+    }
+
+    if (
+      await this.repository.findActiveRecipeFor(
+        db,
+        'output_item_id',
+        output.id,
+        null,
+      )
+    )
+      throw this.duplicateRecipe();
+
+    return { menu_item_id: null, output_item_id: output.id };
+  }
+
+  /*
+   * A prep batch is counted in its output item: the yield unit must
+   * convert to the item base unit.
+   */
+  private async assertYieldUnit(
+    db: Db,
+    outputItemId: string | null,
+    yieldUomId: string,
+  ): Promise<void> {
+    if (!(await this.repository.findUnit(db, yieldUomId))) {
+      throw new UnprocessableEntityException({
+        code: 'UNIT_NOT_FOUND',
+        message: 'The yield unit was not found.',
+      });
+    }
+
+    if (!outputItemId) return;
+
+    const [output] = await this.repository.findInventoryItems(db, [
+      outputItemId,
+    ]);
+
+    if (output && output.base_uom_id !== yieldUomId) {
+      await this.uomConversionService.convert({
+        item_id: outputItemId,
+        from_unit_id: yieldUomId,
+        to_unit_id: output.base_uom_id,
+        qty: 1,
+      });
+    }
+  }
+
+  private assertYieldIo(
+    input: number | string | null,
+    output: number | string | null,
+  ): void {
+    if ((input === null) !== (output === null)) {
+      throw new UnprocessableEntityException({
+        code: 'YIELD_IO_INCOMPLETE',
+        message: 'Send both total_input_qty and total_output_qty, or neither.',
+      });
+    }
+  }
+
+  /*
+   * FR-RCP-003: gross = net / (1 − shrinkage%); base_qty = gross in
+   * the item base unit (what the stock loses).
+   */
+  private async ingredientRows(
+    db: Db,
+    versionId: string,
+    items: IngredientDto[],
+  ): Promise<Record<string, unknown>[]> {
+    const found = await this.repository.findInventoryItems(db, [
+      ...new Set(items.map((item) => item.inventory_item_id)),
+    ]);
+    const rows: Record<string, unknown>[] = [];
+
+    for (const [index, item] of items.entries()) {
+      const stock = found.find((row) => row.id === item.inventory_item_id);
+
+      if (!stock || stock.status !== 'active') {
+        throw new UnprocessableEntityException({
+          code: 'INGREDIENT_NOT_FOUND',
+          message:
+            'An ingredient was not found or is archived in the inventory.',
+          inventory_item_id: item.inventory_item_id,
+        });
+      }
+
+      if (!(await this.repository.findUnit(db, item.uom_id))) {
+        throw new UnprocessableEntityException({
+          code: 'UNIT_NOT_FOUND',
+          message: 'The ingredient unit was not found.',
+        });
+      }
+
+      const shrinkage = new Decimal(item.shrinkage_pct ?? 0);
+      const gross = new Decimal(item.net_qty).div(
+        new Decimal(1).minus(shrinkage.div(100)),
+      );
+      const base =
+        item.uom_id === stock.base_uom_id
+          ? gross
+          : new Decimal(
+              (
+                await this.uomConversionService.convert({
+                  item_id: stock.id,
+                  from_unit_id: item.uom_id,
+                  to_unit_id: stock.base_uom_id,
+                  qty: gross.toNumber(),
+                })
+              ).qty_converted,
+            );
+
+      rows.push({
+        version_id: versionId,
+        inventory_item_id: stock.id,
+        net_qty: new Decimal(item.net_qty).toFixed(6),
+        uom_id: item.uom_id,
+        shrinkage_pct: shrinkage.toFixed(2),
+        base_qty: base.toDecimalPlaces(6, Decimal.ROUND_HALF_UP).toFixed(6),
+        is_optional: item.is_optional ?? false,
+        sort_order: item.sort_order ?? index,
+        notes: item.notes?.trim() || null,
+      });
+    }
+
+    return rows;
+  }
+
+  /*
+   * FR-RCP-004 / BR-RCP-04 — sub-recipes: an ingredient that is the
+   * product of a prep recipe links the two recipes. The prep recipe must
+   * be active, the links must not loop, and the longest chain is 5.
+   * Returns the levels of this recipe.
+   */
+  private async assertGraph(
+    db: Db,
+    recipe: Recipe,
+    proposedItemIds: string[],
+  ): Promise<number> {
+    const graph = await this.buildGraph(db);
+
+    for (const itemId of new Set(proposedItemIds)) {
+      const producer = graph.producer.get(itemId);
+
+      if (
+        producer &&
+        producer !== recipe.id &&
+        graph.status.get(producer) !== 'active'
+      ) {
+        throw new UnprocessableEntityException({
+          code: 'SUB_RECIPE_NOT_ACTIVE',
+          message: 'The prep recipe of this ingredient is not approved yet.',
+          inventory_item_id: itemId,
+          prep_recipe_id: producer,
+        });
+      }
+    }
+
+    graph.uses.set(recipe.id, new Set(proposedItemIds));
+    graph.names.set(recipe.id, recipe.name);
+    if (recipe.output_item_id && !recipe.branch_id)
+      graph.producer.set(recipe.output_item_id, recipe.id);
+
+    const memo = new Map<string, number>();
+    const stack: string[] = [];
+
+    const visit = (id: string): number => {
+      const at = stack.indexOf(id);
+
+      if (at >= 0) {
+        throw new UnprocessableEntityException({
+          code: 'CIRCULAR_RECIPE_REFERENCE',
+          message: 'The recipes use each other in a loop.',
+          path: [...stack.slice(at), id].map(
+            (recipeId) => graph.names.get(recipeId) ?? recipeId,
+          ),
+        });
+      }
+
+      const known = memo.get(id);
+
+      if (known !== undefined) return known;
+
+      stack.push(id);
+
+      let deepest = 0;
+
+      for (const itemId of graph.uses.get(id) ?? []) {
+        const child = graph.producer.get(itemId);
+
+        if (child) deepest = Math.max(deepest, visit(child));
+      }
+
+      stack.pop();
+      memo.set(id, deepest + 1);
+
+      return deepest + 1;
+    };
+
+    let longest = 0;
+
+    for (const id of graph.uses.keys()) longest = Math.max(longest, visit(id));
+
+    if (longest > MAX_LEVELS) {
+      throw new UnprocessableEntityException({
+        code: 'MAX_SUB_RECIPE_DEPTH_EXCEEDED',
+        message: `Recipes can be nested ${MAX_LEVELS} levels at most.`,
+        max_levels: MAX_LEVELS,
+        levels: longest,
+      });
+    }
+
+    return memo.get(recipe.id) ?? 1;
+  }
+
+  private async buildGraph(db: Db): Promise<{
+    uses: Map<string, Set<string>>;
+    producer: Map<string, string>;
+    names: Map<string, string>;
+    status: Map<string, string>;
+  }> {
+    const edges = await this.repository.recipeEdges(db);
+    const uses = new Map<string, Set<string>>();
+    const producer = new Map<string, string>();
+    const names = new Map<string, string>();
+    const status = new Map<string, string>();
+
+    for (const edge of edges) {
+      const set = uses.get(edge.recipe_id) ?? new Set<string>();
+
+      if (edge.inventory_item_id) set.add(edge.inventory_item_id);
+      uses.set(edge.recipe_id, set);
+      names.set(edge.recipe_id, edge.recipe_name);
+      status.set(edge.recipe_id, edge.status);
+
+      /* only head-office prep recipes define a product */
+      if (
+        edge.recipe_type === 'prep' &&
+        edge.output_item_id &&
+        !edge.branch_id
+      ) {
+        producer.set(edge.output_item_id, edge.recipe_id);
+      }
+    }
+
+    return { uses, producer, names, status };
+  }
+
+  /*
+   * Levels without throwing (read side).
+   */
+  private levelsOf(
+    graph: { uses: Map<string, Set<string>>; producer: Map<string, string> },
+    itemIds: string[],
+  ): number {
+    const memo = new Map<string, number>();
+
+    const visit = (id: string, path: Set<string>): number => {
+      if (path.has(id)) return 0;
+
+      const known = memo.get(id);
+
+      if (known !== undefined) return known;
+
+      path.add(id);
+
+      let deepest = 0;
+
+      for (const itemId of graph.uses.get(id) ?? []) {
+        const child = graph.producer.get(itemId);
+
+        if (child) deepest = Math.max(deepest, visit(child, path));
+      }
+
+      path.delete(id);
+      memo.set(id, deepest + 1);
+
+      return deepest + 1;
+    };
+
+    let deepest = 0;
+
+    for (const itemId of itemIds) {
+      const child = graph.producer.get(itemId);
+
+      if (child) deepest = Math.max(deepest, visit(child, new Set()));
+    }
+
+    return deepest + 1;
+  }
+
+  private async versionDetails(
+    recipe: Recipe,
+    versions: (RecipeVersion & { yield_uom_code: string })[],
+  ): Promise<Map<string, VersionDetail>> {
+    const db = this.repository.knex;
+    const ingredients = await this.repository.listIngredients(
+      db,
+      versions.map((version) => version.id),
+    );
+    const settings = await this.settingsRepository.getSettings();
+    const graph = await this.buildGraph(db);
+    const result = new Map<string, VersionDetail>();
+
+    for (const version of versions) {
+      const own = ingredients.filter((line) => line.version_id === version.id);
+      const views: IngredientView[] = own.map((line) => ({
+        ...line,
+        warnings: this.ingredientWarnings(line),
+      }));
+
+      result.set(version.id, {
+        ...version,
+        ingredients: views,
+        warnings: this.versionWarnings(
+          recipe,
+          version,
+          own,
+          new Decimal(settings.yield_variance_warning_pts),
+        ),
+        levels: this.levelsOf(
+          graph,
+          own.map((line) => line.inventory_item_id),
+        ),
+      });
+    }
+
+    return result;
+  }
+
+  private ingredientWarnings(line: RecipeIngredient): string[] {
+    const shrinkage = new Decimal(line.shrinkage_pct);
+    const warnings: string[] = [];
+
+    /* FR-RCP-003: guidance only */
+    if (shrinkage.isZero()) warnings.push('SHRINKAGE_NOT_SET');
+    if (shrinkage.greaterThan(HIGH_SHRINKAGE_PCT))
+      warnings.push('HIGH_SHRINKAGE');
+
+    return warnings;
+  }
+
+  private versionWarnings(
+    recipe: Recipe,
+    version: RecipeVersion,
+    lines: RecipeIngredient[],
+    variancePoints: Decimal,
+  ): string[] {
+    const warnings: string[] = [];
+
+    if (lines.length === 0) warnings.push('NO_INGREDIENTS');
+
+    const ids = lines.map((line) => line.inventory_item_id);
+
+    /* FR-RCP-008: duplicate lines are summed; suggest merging */
+    if (new Set(ids).size !== ids.length) warnings.push('DUPLICATE_INGREDIENT');
+
+    if (version.actual_yield_pct !== null) {
+      const actual = new Decimal(version.actual_yield_pct);
+
+      /* FR-RCP-002 */
+      if (actual.greaterThan(100)) warnings.push('OUTPUT_ABOVE_INPUT');
+
+      if (
+        version.expected_yield_pct !== null &&
+        actual
+          .minus(version.expected_yield_pct)
+          .abs()
+          .greaterThan(variancePoints)
+      ) {
+        warnings.push('YIELD_VARIANCE');
+      }
+    } else if (recipe.recipe_type === 'prep') {
+      /* needed before approval (FR-RCP-002 YIELD_DATA_REQUIRED) */
+      warnings.push('YIELD_DATA_MISSING');
+    }
+
+    return warnings;
+  }
+
+  private async loadRecipe(db: Db, id: string): Promise<Recipe> {
+    const recipe = await this.repository.findRecipe(db, id);
+
+    if (!recipe) throw this.recipeNotFound();
+
+    return recipe;
+  }
+
+  private async loadWritable(
+    trx: Knex.Transaction,
+    id: string,
+  ): Promise<Recipe> {
+    const recipe = await this.loadRecipe(trx, id);
+
+    if (recipe.status === 'archived') {
+      throw new ConflictException({
+        code: 'RECIPE_ARCHIVED',
+        message: 'The recipe is archived.',
+      });
+    }
+
+    return recipe;
+  }
+
+  private async loadDraft(
+    trx: Knex.Transaction,
+    recipeId: string,
+    versionId: string,
+  ): Promise<RecipeVersion> {
+    const version = await this.repository.findVersion(trx, recipeId, versionId);
+
+    if (!version) throw this.versionNotFound();
+
+    if (version.status !== 'draft') {
+      throw new ConflictException({
+        code: 'VERSION_IMMUTABLE',
+        message:
+          'Only a draft version can be changed; open a new version instead.',
+        status: version.status,
+      });
+    }
+
+    return version;
+  }
+
+  private recipeNotFound(): NotFoundException {
+    return new NotFoundException({
+      code: 'RECIPE_NOT_FOUND',
+      message: 'Recipe was not found.',
+    });
+  }
+
+  private versionNotFound(): NotFoundException {
+    return new NotFoundException({
+      code: 'VERSION_NOT_FOUND',
+      message: 'Recipe version was not found.',
+    });
+  }
+
+  private ingredientNotFound(): NotFoundException {
+    return new NotFoundException({
+      code: 'INGREDIENT_LINE_NOT_FOUND',
+      message: 'The ingredient line was not found.',
+    });
+  }
+
+  private duplicateRecipe(): ConflictException {
+    return new ConflictException({
+      code: 'DUPLICATE_ACTIVE_RECIPE',
+      message: 'This item already has a recipe; edit it with a new version.',
+    });
+  }
+
+  private nothingToUpdate(): UnprocessableEntityException {
+    return new UnprocessableEntityException({
+      code: 'NOTHING_TO_UPDATE',
+      message: 'At least one field is required.',
+    });
+  }
+
+  /*
+   * Kept for the approval flow (B-1b): trigger errors become 409.
+   */
+  static mapImmutable(error: unknown): never {
+    if (isImmutableError(error)) {
+      throw new ConflictException({
+        code: 'VERSION_IMMUTABLE',
+        message: 'Approved versions cannot change.',
+      });
+    }
+
+    throw error;
+  }
+}

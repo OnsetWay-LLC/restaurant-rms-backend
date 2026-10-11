@@ -1,0 +1,120 @@
+export type RecipeType = 'menu' | 'prep';
+export type RecipeStatus = 'draft' | 'active' | 'archived';
+export type VersionStatus =
+  'draft' | 'pending_approval' | 'approved' | 'superseded';
+
+export interface Recipe {
+  id: string;
+  recipe_type: RecipeType;
+  name: string;
+  menu_item_id: string | null;
+  output_item_id: string | null;
+  branch_id: string | null;
+  status: RecipeStatus;
+  current_version_id: string | null;
+  archived_at: Date | null;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: Date;
+  updated_at: Date | null;
+}
+
+export interface RecipeListRow extends Recipe {
+  menu_item_name: string | null;
+  output_item_name: string | null;
+  current_version_no: number | null;
+  open_version_no: number | null;
+  open_version_status: VersionStatus | null;
+}
+
+export interface RecipeVersion {
+  id: string;
+  recipe_id: string;
+  version_no: number;
+  status: VersionStatus;
+  yield_qty: string;
+  yield_uom_id: string;
+  expected_yield_pct: string | null;
+  total_input_qty: string | null;
+  total_output_qty: string | null;
+  actual_yield_pct: string | null;
+  notes: string | null;
+  rejection_reason: string | null;
+  submitted_by: string | null;
+  submitted_at: Date | null;
+  approved_by: string | null;
+  approved_at: Date | null;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: Date;
+  updated_at: Date | null;
+}
+
+export interface RecipeIngredient {
+  id: string;
+  version_id: string;
+  inventory_item_id: string;
+  item_name: string;
+  item_sku: string;
+  net_qty: string;
+  uom_id: string;
+  uom_code: string;
+  shrinkage_pct: string;
+  gross_qty: string;
+  base_qty: string;
+  base_uom_id: string;
+  base_uom_code: string;
+  is_optional: boolean;
+  sort_order: number;
+  notes: string | null;
+  /* the ingredient is the product of a prep recipe (a sub-recipe) */
+  prep_recipe_id: string | null;
+  prep_recipe_name: string | null;
+}
+
+export interface IngredientView extends RecipeIngredient {
+  warnings: string[];
+}
+
+export interface VersionDetail extends RecipeVersion {
+  yield_uom_code: string;
+  ingredients: IngredientView[];
+  warnings: string[];
+  /* longest chain of recipes from this one down (1 = raw items only) */
+  levels: number;
+}
+
+export interface RecipeDetail extends RecipeListRow {
+  current_version: VersionDetail | null;
+  open_version: VersionDetail | null;
+}
+
+export interface InventoryItemLite {
+  id: string;
+  name: string;
+  sku: string;
+  base_uom_id: string;
+  status: string;
+}
+
+export interface IngredientOption {
+  id: string;
+  sku: string;
+  name: string;
+  base_uom_id: string;
+  base_uom_code: string;
+  moving_avg_cost: string;
+  prep_recipe_id: string | null;
+  prep_recipe_name: string | null;
+}
+
+/* recipe -> inventory items it uses (current + open version) */
+export interface RecipeEdgeRow {
+  recipe_id: string;
+  recipe_name: string;
+  recipe_type: RecipeType;
+  status: RecipeStatus;
+  branch_id: string | null;
+  output_item_id: string | null;
+  inventory_item_id: string | null;
+}
