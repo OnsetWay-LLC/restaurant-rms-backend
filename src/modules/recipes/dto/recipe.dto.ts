@@ -201,6 +201,12 @@ export class ListRecipesQueryDto {
   @IsUUID()
   menu_item_id?: string;
 
+  /* a branch id, or "head_office" for the restaurant-wide recipes */
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== 'head_office')
+  @IsUUID()
+  branch_id?: string;
+
   @IsOptional()
   @IsString()
   @MaxLength(100)
@@ -212,4 +218,16 @@ export class IngredientOptionsQueryDto {
   @IsString()
   @MaxLength(100)
   search?: string;
+}
+
+export class RejectVersionDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(1000)
+  reason!: string;
+}
+
+export class BranchCopyDto {
+  @IsUUID()
+  branch_id!: string;
 }

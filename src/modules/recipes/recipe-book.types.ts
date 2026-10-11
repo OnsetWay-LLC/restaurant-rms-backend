@@ -10,6 +10,8 @@ export interface Recipe {
   menu_item_id: string | null;
   output_item_id: string | null;
   branch_id: string | null;
+  /* branch copy: the head-office recipe it came from */
+  source_recipe_id: string | null;
   status: RecipeStatus;
   current_version_id: string | null;
   archived_at: Date | null;
@@ -20,6 +22,7 @@ export interface Recipe {
 }
 
 export interface RecipeListRow extends Recipe {
+  branch_name: string | null;
   menu_item_name: string | null;
   output_item_name: string | null;
   current_version_no: number | null;
@@ -117,4 +120,22 @@ export interface RecipeEdgeRow {
   branch_id: string | null;
   output_item_id: string | null;
   inventory_item_id: string | null;
+}
+
+export interface PendingApprovalRow {
+  recipe_id: string;
+  recipe_name: string;
+  recipe_type: RecipeType;
+  branch_id: string | null;
+  branch_name: string | null;
+  version_id: string;
+  version_no: number;
+  submitted_by: string | null;
+  submitted_by_name: string | null;
+  submitted_at: Date | null;
+  is_new_recipe: boolean;
+}
+
+export interface PendingApprovalView extends PendingApprovalRow {
+  can_approve: boolean;
 }

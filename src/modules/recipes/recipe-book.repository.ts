@@ -5,6 +5,7 @@ import { DatabaseService } from '../../database/database.service';
 
 import type {
   IngredientOption,
+  PendingApprovalRow,
   InventoryItemLite,
   Recipe,
   RecipeEdgeRow,
@@ -47,6 +48,7 @@ export class RecipeBookRepository {
       .from(`${S}.rcp_recipes as r`)
       .leftJoin(`${S}.mnu_items as mi`, 'mi.id', 'r.menu_item_id')
       .leftJoin(`${S}.inv_items as oi`, 'oi.id', 'r.output_item_id')
+      .leftJoin(`${S}.branches as b`, 'b.id', 'r.branch_id')
       .leftJoin(
         `${S}.rcp_recipe_versions as cv`,
         'cv.id',
@@ -59,6 +61,7 @@ export class RecipeBookRepository {
       })
       .select(
         'r.*',
+        'b.name as branch_name',
         'mi.name as menu_item_name',
         'oi.name as output_item_name',
         'cv.version_no as current_version_no',
@@ -71,12 +74,19 @@ export class RecipeBookRepository {
     recipe_type?: string;
     status?: string;
     menu_item_id?: string;
+    branch_id?: string;
     search?: string;
   }): Promise<RecipeListRow[]> {
     const query = this.listQuery(this.knex).orderBy([
       { column: 'r.recipe_type' },
       { column: 'r.name' },
+      { column: 'b.name', nulls: 'first' },
     ]);
+
+    if (filters.branch_id === 'head_office')
+      void query.whereNull('r.branch_id');
+    else if (filters.branch_id)
+      void query.where('r.branch_id', filters.branch_id);
 
     if (filters.recipe_type)
       void query.where('r.recipe_type', filters.recipe_type);
@@ -342,6 +352,52 @@ export class RecipeBookRepository {
         .select('inventory_item_id')
         .where({ version_id: versionId }),
     ).then((rows) => rows.map((row) => row.inventory_item_id));
+  }
+
+  /* ------------------------------ approvals ----------------------- */
+
+  listPending(): Promise<PendingApprovalRow[]> {
+    return many(
+      this.knex
+        .from(`${S}.rcp_recipe_versions as v`)
+        .join(`${S}.rcp_recipes as r`, 'r.id', 'v.recipe_id')
+        .leftJoin(`${S}.branches as b`, 'b.id', 'r.branch_id')
+        .leftJoin(`${S}.sec_users as u`, 'u.id', 'v.submitted_by')
+        .select(
+          'r.id as recipe_id',
+          'r.name as recipe_name',
+          'r.recipe_type',
+          'r.branch_id',
+          'b.name as branch_name',
+          'v.id as version_id',
+          'v.version_no',
+          'v.submitted_by',
+          'u.full_name as submitted_by_name',
+          'v.submitted_at',
+          this.knex.raw('(r.current_version_id IS NULL) AS is_new_recipe'),
+        )
+        .where('v.status', 'pending_approval')
+        .whereNot('r.status', 'archived')
+        .orderBy('v.submitted_at'),
+    );
+  }
+
+  countIngredients(db: Db, versionId: string): Promise<number> {
+    return first<{ count: string }>(
+      db
+        .from(`${S}.rcp_recipe_ingredients`)
+        .count('id as count')
+        .where({ version_id: versionId }),
+    ).then((row) => Number(row?.count ?? 0));
+  }
+
+  findBranch(
+    db: Db,
+    id: string,
+  ): Promise<{ id: string; name: string; status: string } | undefined> {
+    return first(
+      db.from(`${S}.branches`).select('id', 'name', 'status').where({ id }),
+    );
   }
 
   /* ------------------------------ lookups ------------------------- */

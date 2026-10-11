@@ -1,5 +1,6 @@
 import {
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   UnprocessableEntityException,
@@ -7,9 +8,13 @@ import {
 import Decimal from 'decimal.js';
 import type { Knex } from 'knex';
 
+import type { AuthorizationAssignment } from '../../auth/authorization/authorization.types';
+import { hasPermissionForBranch } from '../../auth/authorization/permission-check';
+
 import { UomConversionService } from '../uom/uom-conversion.service';
 
 import {
+  BranchCopyDto,
   CreateRecipeDto,
   IngredientDto,
   ListRecipesQueryDto,
@@ -21,6 +26,7 @@ import { RecipeBookRepository } from './recipe-book.repository';
 import type {
   IngredientOption,
   IngredientView,
+  PendingApprovalView,
   Recipe,
   RecipeDetail,
   RecipeIngredient,
@@ -36,20 +42,13 @@ const HIGH_SHRINKAGE_PCT = 50;
 
 type Db = Knex | Knex.Transaction;
 
+type Assignments = AuthorizationAssignment[];
+
 function isUniqueViolation(error: unknown): boolean {
   return (
     typeof error === 'object' &&
     error !== null &&
     (error as { code?: unknown }).code === '23505'
-  );
-}
-
-/*
- * The immutability triggers raise RCP_VERSION_IMMUTABLE.
- */
-function isImmutableError(error: unknown): boolean {
-  return (
-    error instanceof Error && error.message.includes('RCP_VERSION_IMMUTABLE')
   );
 }
 
@@ -72,6 +71,7 @@ export class RecipeBookService {
       recipe_type: query.recipe_type,
       status: query.status,
       menu_item_id: query.menu_item_id,
+      branch_id: query.branch_id,
       search: query.search?.trim() || undefined,
     });
   }
@@ -203,10 +203,11 @@ export class RecipeBookService {
   async rename(
     id: string,
     dto: UpdateRecipeDto,
+    assignments: Assignments,
     actorUserId: string,
   ): Promise<RecipeDetail> {
     await this.repository.knex.transaction(async (trx) => {
-      await this.loadWritable(trx, id);
+      await this.loadWritable(trx, id, assignments);
       await this.repository.updateRecipe(trx, id, {
         name: dto.name.trim(),
         updated_by: actorUserId,
@@ -220,9 +221,13 @@ export class RecipeBookService {
    * BR-RCP-12: recipes are archived, never deleted. A prep recipe
    * still used by other recipes cannot be archived (FR-RCP-004).
    */
-  async archive(id: string, actorUserId: string): Promise<RecipeDetail> {
+  async archive(
+    id: string,
+    assignments: Assignments,
+    actorUserId: string,
+  ): Promise<RecipeDetail> {
     await this.repository.knex.transaction(async (trx) => {
-      const recipe = await this.loadWritable(trx, id);
+      const recipe = await this.loadWritable(trx, id, assignments);
 
       if (recipe.output_item_id) {
         const users = await this.repository.recipesUsingItem(
@@ -257,9 +262,13 @@ export class RecipeBookService {
    * FR-RCP-005 — a change starts as a new draft copied from the
    * current approved version.
    */
-  async newVersion(id: string, actorUserId: string): Promise<VersionDetail> {
+  async newVersion(
+    id: string,
+    assignments: Assignments,
+    actorUserId: string,
+  ): Promise<VersionDetail> {
     const versionId = await this.repository.knex.transaction(async (trx) => {
-      const recipe = await this.loadWritable(trx, id);
+      const recipe = await this.loadWritable(trx, id, assignments);
       const open = await this.repository.findOpenVersion(trx, id);
 
       if (open) {
@@ -308,10 +317,11 @@ export class RecipeBookService {
     id: string,
     versionId: string,
     dto: UpdateVersionDto,
+    assignments: Assignments,
     actorUserId: string,
   ): Promise<VersionDetail> {
     await this.repository.knex.transaction(async (trx) => {
-      const recipe = await this.loadWritable(trx, id);
+      const recipe = await this.loadWritable(trx, id, assignments);
       const version = await this.loadDraft(trx, id, versionId);
       const data: Record<string, unknown> = {};
 
@@ -357,9 +367,13 @@ export class RecipeBookService {
    * A draft can be dropped, except the first version of a recipe that
    * was never approved (archive the recipe instead).
    */
-  async deleteVersion(id: string, versionId: string): Promise<RecipeDetail> {
+  async deleteVersion(
+    id: string,
+    versionId: string,
+    assignments: Assignments,
+  ): Promise<RecipeDetail> {
     await this.repository.knex.transaction(async (trx) => {
-      await this.loadWritable(trx, id);
+      await this.loadWritable(trx, id, assignments);
       await this.loadDraft(trx, id, versionId);
 
       if ((await this.repository.countVersions(trx, id)) === 1) {
@@ -382,9 +396,10 @@ export class RecipeBookService {
     id: string,
     versionId: string,
     dto: IngredientDto,
+    assignments: Assignments,
   ): Promise<VersionDetail> {
     await this.repository.knex.transaction(async (trx) => {
-      const recipe = await this.loadWritable(trx, id);
+      const recipe = await this.loadWritable(trx, id, assignments);
 
       await this.loadDraft(trx, id, versionId);
       await this.repository.insertIngredients(
@@ -406,9 +421,10 @@ export class RecipeBookService {
     versionId: string,
     ingredientId: string,
     dto: UpdateIngredientDto,
+    assignments: Assignments,
   ): Promise<VersionDetail> {
     await this.repository.knex.transaction(async (trx) => {
-      await this.loadWritable(trx, id);
+      await this.loadWritable(trx, id, assignments);
       await this.loadDraft(trx, id, versionId);
 
       const line = await this.repository.findIngredient(
@@ -457,9 +473,10 @@ export class RecipeBookService {
     id: string,
     versionId: string,
     ingredientId: string,
+    assignments: Assignments,
   ): Promise<VersionDetail> {
     await this.repository.knex.transaction(async (trx) => {
-      await this.loadWritable(trx, id);
+      await this.loadWritable(trx, id, assignments);
       await this.loadDraft(trx, id, versionId);
 
       if (!(await this.repository.findIngredient(trx, versionId, ingredientId)))
@@ -471,7 +488,359 @@ export class RecipeBookService {
     return this.version(id, versionId);
   }
 
+  /* ------------------------------ approval ------------------------ */
+
+  /*
+   * FR-RCP-007 — draft -> pending_approval. Checked here and again on
+   * approval: ingredients, prep yield data (FR-RCP-002), sub-recipes.
+   */
+  async submit(
+    id: string,
+    versionId: string,
+    assignments: Assignments,
+    actorUserId: string,
+  ): Promise<VersionDetail> {
+    await this.repository.knex.transaction(async (trx) => {
+      const recipe = await this.loadWritable(trx, id, assignments);
+      const version = await this.loadDraft(trx, id, versionId);
+
+      await this.assertReady(trx, recipe, version);
+      await this.repository.updateVersion(trx, versionId, {
+        status: 'pending_approval',
+        submitted_by: actorUserId,
+        submitted_at: new Date(),
+        rejection_reason: null,
+        updated_by: actorUserId,
+      });
+    });
+
+    return this.version(id, versionId);
+  }
+
+  /*
+   * Back to draft by a writer (e.g. to fix something before review).
+   */
+  async withdraw(
+    id: string,
+    versionId: string,
+    assignments: Assignments,
+    actorUserId: string,
+  ): Promise<VersionDetail> {
+    await this.repository.knex.transaction(async (trx) => {
+      await this.loadWritable(trx, id, assignments);
+      await this.loadPending(trx, id, versionId);
+      await this.repository.updateVersion(trx, versionId, {
+        status: 'draft',
+        submitted_by: null,
+        submitted_at: null,
+        updated_by: actorUserId,
+      });
+    });
+
+    return this.version(id, versionId);
+  }
+
+  /*
+   * Approver = a role picked in the kitchen settings (restaurant wide,
+   * or on the recipe branch for a branch copy), never the submitter
+   * (BR-RCP-08). The approved version becomes current; the previous one
+   * is superseded (FR-RCP-005).
+   */
+  async approve(
+    id: string,
+    versionId: string,
+    assignments: Assignments,
+    actorUserId: string,
+  ): Promise<RecipeDetail> {
+    await this.repository.knex.transaction(async (trx) => {
+      const recipe = await this.loadOpenRecipe(trx, id);
+      const version = await this.loadPending(trx, id, versionId);
+
+      await this.assertApprover(assignments, recipe, version, actorUserId);
+      await this.assertReady(trx, recipe, version);
+
+      if (recipe.current_version_id) {
+        await this.repository.updateVersion(trx, recipe.current_version_id, {
+          status: 'superseded',
+        });
+      }
+
+      await this.repository.updateVersion(trx, versionId, {
+        status: 'approved',
+        approved_by: actorUserId,
+        approved_at: new Date(),
+      });
+      await this.repository.updateRecipe(trx, id, {
+        current_version_id: versionId,
+        status: 'active',
+        updated_by: actorUserId,
+      });
+    });
+
+    return this.get(id);
+  }
+
+  async reject(
+    id: string,
+    versionId: string,
+    reason: string,
+    assignments: Assignments,
+    actorUserId: string,
+  ): Promise<VersionDetail> {
+    await this.repository.knex.transaction(async (trx) => {
+      const recipe = await this.loadOpenRecipe(trx, id);
+      const version = await this.loadPending(trx, id, versionId);
+
+      await this.assertApprover(assignments, recipe, version, actorUserId);
+      await this.repository.updateVersion(trx, versionId, {
+        status: 'draft',
+        rejection_reason: reason.trim(),
+        updated_by: actorUserId,
+      });
+    });
+
+    return this.version(id, versionId);
+  }
+
+  async pendingApprovals(
+    assignments: Assignments,
+    actorUserId: string,
+  ): Promise<PendingApprovalView[]> {
+    const settings = await this.settingsRepository.getSettings();
+    const rows = await this.repository.listPending();
+
+    return rows.map((row) => ({
+      ...row,
+      can_approve:
+        row.submitted_by !== actorUserId &&
+        this.isApprover(
+          assignments,
+          settings.approver_role_codes,
+          row.branch_id,
+        ),
+    }));
+  }
+
+  /* ------------------------------ branch copies ------------------- */
+
+  /*
+   * Decision 2026-10-11: a branch can change a head-office recipe for
+   * itself — the copy starts as v1 draft from the current approved
+   * version and goes through the same approval.
+   */
+  async branchCopy(
+    id: string,
+    dto: BranchCopyDto,
+    assignments: Assignments,
+    actorUserId: string,
+  ): Promise<RecipeDetail> {
+    const copyId = await this.repository.knex.transaction(async (trx) => {
+      const source = await this.loadOpenRecipe(trx, id);
+
+      if (source.branch_id) {
+        throw new UnprocessableEntityException({
+          code: 'NOT_HEAD_OFFICE_RECIPE',
+          message: 'Copy the head-office recipe, not a branch copy.',
+        });
+      }
+
+      const branch = await this.repository.findBranch(trx, dto.branch_id);
+
+      if (!branch)
+        throw new NotFoundException({
+          code: 'BRANCH_NOT_FOUND',
+          message: 'Branch was not found.',
+        });
+
+      if (
+        !hasPermissionForBranch(assignments, 'rcp.recipe.update', branch.id)
+      ) {
+        throw new ForbiddenException({
+          code: 'RECIPE_SCOPE_DENIED',
+          message: 'You cannot change recipes of this branch.',
+        });
+      }
+
+      const current = source.current_version_id
+        ? await this.repository.findVersion(trx, id, source.current_version_id)
+        : undefined;
+
+      if (!current) {
+        throw new UnprocessableEntityException({
+          code: 'NO_APPROVED_VERSION',
+          message: 'The recipe has no approved version to copy yet.',
+        });
+      }
+
+      const column = source.menu_item_id ? 'menu_item_id' : 'output_item_id';
+      const target = (source.menu_item_id ?? source.output_item_id) as string;
+
+      if (
+        await this.repository.findActiveRecipeFor(
+          trx,
+          column,
+          target,
+          branch.id,
+        )
+      )
+        throw this.duplicateRecipe();
+
+      let recipeId: string;
+
+      try {
+        recipeId = await this.repository.insertRecipe(trx, {
+          recipe_type: source.recipe_type,
+          name: source.name,
+          menu_item_id: source.menu_item_id,
+          output_item_id: source.output_item_id,
+          branch_id: branch.id,
+          source_recipe_id: source.id,
+          status: 'draft',
+          created_by: actorUserId,
+        });
+      } catch (error) {
+        if (isUniqueViolation(error)) throw this.duplicateRecipe();
+        throw error;
+      }
+
+      const versionId = await this.repository.insertVersion(trx, {
+        recipe_id: recipeId,
+        version_no: 1,
+        status: 'draft',
+        yield_qty: current.yield_qty,
+        yield_uom_id: current.yield_uom_id,
+        expected_yield_pct: current.expected_yield_pct,
+        total_input_qty: current.total_input_qty,
+        total_output_qty: current.total_output_qty,
+        notes: current.notes,
+        created_by: actorUserId,
+      });
+
+      await this.repository.copyIngredients(trx, current.id, versionId);
+
+      return recipeId;
+    });
+
+    return this.get(copyId);
+  }
+
   /* ------------------------------ helpers ------------------------- */
+
+  private isApprover(
+    assignments: Assignments,
+    roles: string[],
+    branchId: string | null,
+  ): boolean {
+    return assignments.some(
+      (assignment) =>
+        roles.includes(assignment.role_code) &&
+        (assignment.scope_type === 'tenant' ||
+          (assignment.scope_type === 'branch' &&
+            branchId !== null &&
+            assignment.branch_id === branchId)),
+    );
+  }
+
+  private async assertApprover(
+    assignments: Assignments,
+    recipe: Recipe,
+    version: RecipeVersion,
+    actorUserId: string,
+  ): Promise<void> {
+    const settings = await this.settingsRepository.getSettings();
+
+    if (
+      !this.isApprover(
+        assignments,
+        settings.approver_role_codes,
+        recipe.branch_id,
+      )
+    ) {
+      throw new ForbiddenException({
+        code: 'NOT_RECIPE_APPROVER',
+        message:
+          'Your role is not allowed to approve recipes (kitchen settings).',
+        approver_roles: settings.approver_role_codes,
+      });
+    }
+
+    if (version.submitted_by === actorUserId) {
+      throw new ForbiddenException({
+        code: 'SELF_APPROVAL_FORBIDDEN',
+        message: 'You cannot approve or reject your own request.',
+      });
+    }
+  }
+
+  /*
+   * BR-RCP-03 (at least one ingredient), FR-RCP-002 (prep yield data),
+   * FR-RCP-004 (sub-recipes active, no loops, 5 levels).
+   */
+  private async assertReady(
+    db: Db,
+    recipe: Recipe,
+    version: RecipeVersion,
+  ): Promise<void> {
+    if ((await this.repository.countIngredients(db, version.id)) === 0) {
+      throw new UnprocessableEntityException({
+        code: 'RECIPE_EMPTY',
+        message: 'Add at least one ingredient first.',
+      });
+    }
+
+    if (
+      recipe.recipe_type === 'prep' &&
+      (version.total_input_qty === null || version.total_output_qty === null)
+    ) {
+      throw new UnprocessableEntityException({
+        code: 'YIELD_DATA_REQUIRED',
+        message:
+          'A prep recipe needs total_input_qty and total_output_qty before approval.',
+      });
+    }
+
+    await this.assertGraph(
+      db,
+      recipe,
+      await this.repository.ingredientItemIds(db, version.id),
+    );
+  }
+
+  private async loadOpenRecipe(
+    trx: Knex.Transaction,
+    id: string,
+  ): Promise<Recipe> {
+    const recipe = await this.loadRecipe(trx, id);
+
+    if (recipe.status === 'archived') {
+      throw new ConflictException({
+        code: 'RECIPE_ARCHIVED',
+        message: 'The recipe is archived.',
+      });
+    }
+
+    return recipe;
+  }
+
+  private async loadPending(
+    trx: Knex.Transaction,
+    recipeId: string,
+    versionId: string,
+  ): Promise<RecipeVersion> {
+    const version = await this.repository.findVersion(trx, recipeId, versionId);
+
+    if (!version) throw this.versionNotFound();
+
+    if (version.status !== 'pending_approval') {
+      throw new ConflictException({
+        code: 'VERSION_NOT_PENDING',
+        message: 'The version is not waiting for approval.',
+        status: version.status,
+      });
+    }
+
+    return version;
+  }
 
   private async resolveTarget(
     db: Db,
@@ -910,11 +1279,31 @@ export class RecipeBookService {
     return recipe;
   }
 
+  /*
+   * Head-office recipes need restaurant-wide rcp.recipe.update; a
+   * branch copy needs it for that branch.
+   */
   private async loadWritable(
     trx: Knex.Transaction,
     id: string,
+    assignments: Assignments,
   ): Promise<Recipe> {
     const recipe = await this.loadRecipe(trx, id);
+
+    if (
+      !hasPermissionForBranch(
+        assignments,
+        'rcp.recipe.update',
+        recipe.branch_id,
+      )
+    ) {
+      throw new ForbiddenException({
+        code: 'RECIPE_SCOPE_DENIED',
+        message: recipe.branch_id
+          ? 'You cannot change recipes of this branch.'
+          : 'Only restaurant-wide users can change head-office recipes.',
+      });
+    }
 
     if (recipe.status === 'archived') {
       throw new ConflictException({
@@ -980,19 +1369,5 @@ export class RecipeBookService {
       code: 'NOTHING_TO_UPDATE',
       message: 'At least one field is required.',
     });
-  }
-
-  /*
-   * Kept for the approval flow (B-1b): trigger errors become 409.
-   */
-  static mapImmutable(error: unknown): never {
-    if (isImmutableError(error)) {
-      throw new ConflictException({
-        code: 'VERSION_IMMUTABLE',
-        message: 'Approved versions cannot change.',
-      });
-    }
-
-    throw error;
   }
 }
