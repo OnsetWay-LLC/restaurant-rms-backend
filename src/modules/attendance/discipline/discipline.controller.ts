@@ -40,6 +40,7 @@ import { LatenessPolicyDto } from './dto/lateness-policy.dto';
 import { ListAbsencesQueryDto } from './dto/list-absences-query.dto';
 import { ListDisciplinaryQueryDto } from './dto/list-disciplinary-query.dto';
 import { ListSheetsQueryDto } from './dto/list-sheets-query.dto';
+import { MyPeriodQueryDto } from './dto/my-period-query.dto';
 import { BranchPeriodDto } from './dto/period.dto';
 import { RunAbsencesDto } from './dto/run-absences.dto';
 import { VoidAbsenceDto } from './dto/void-absence.dto';
@@ -55,6 +56,16 @@ class ActionDecisionDto {
   @MaxLength(500)
   reason?: string;
 }
+
+/*
+ * The "me" endpoints filter by the caller's own employee id, so they
+ * need no branch filter.
+ */
+const OWN_RECORDS_SCOPE: DataScope = {
+  all_branches: true,
+  branch_ids: [],
+  excluded_branch_ids: [],
+};
 
 /*
  * Phase 4 — absences, lateness, penalties / incentives, monthly sheets.
@@ -230,6 +241,36 @@ export class DisciplineController {
     @CurrentDataScope() scope: DataScope,
   ) {
     return this.sheetsService.generate(dto, user.claims.sub, scope);
+  }
+
+  /*
+   * My monthly sheet with its days (null before HR generates it).
+   */
+  @Get('attendance/me/monthly-sheets')
+  @RequirePermission('att.check_in.create', { scope: 'any' })
+  async mySheet(
+    @Query() query: MyPeriodQueryDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ) {
+    const employeeId = await this.attendanceRepository.findEmployeeIdByUser(
+      user.claims.sub,
+    );
+
+    if (!employeeId) {
+      throw new ForbiddenException({
+        code: 'NOT_LINKED_TO_EMPLOYEE',
+        message: 'Your user is not linked to an employee file.',
+      });
+    }
+
+    const [sheet] = await this.sheetsService.list(
+      { employee_id: employeeId, period: query.period },
+      OWN_RECORDS_SCOPE,
+    );
+
+    return sheet
+      ? this.sheetsService.getOne(sheet.id, OWN_RECORDS_SCOPE)
+      : null;
   }
 
   @Get('attendance/monthly-sheets')

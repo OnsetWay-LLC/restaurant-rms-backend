@@ -17,6 +17,7 @@ import { ListShiftSwapsQueryDto } from './dto/list-shift-swaps-query.dto';
 
 import { ShiftSwapsRepository } from './shift-swaps.repository';
 import type {
+  SwapCandidate,
   ShiftSwapRequest,
   ShiftSwapView,
   SwapAssignmentRow,
@@ -131,6 +132,71 @@ export class ShiftSwapsService {
       });
 
     return this.getView(id);
+  }
+
+  /*
+   * Colleagues an employee can ask to take / exchange one of his own
+   * future shifts (same branch, working). A normal employee has no
+   * hr.employee.view, so the picker reads this instead.
+   */
+  async candidates(
+    shiftAssignmentId: string,
+    userId: string,
+  ): Promise<{ shift_assignment_id: string; candidates: SwapCandidate[] }> {
+    const ownId = await this.requireOwnEmployee(userId);
+    const mine = await this.repository.findAssignment(
+      this.repository.knex,
+      shiftAssignmentId,
+    );
+
+    if (!mine) {
+      throw new NotFoundException({
+        code: 'SHIFT_ASSIGNMENT_NOT_FOUND',
+        message: 'Shift assignment was not found.',
+      });
+    }
+
+    if (mine.employee_id !== ownId) {
+      throw new ForbiddenException({
+        code: 'NOT_YOUR_SHIFT',
+        message: 'You can only swap your own shift.',
+      });
+    }
+
+    const colleagues = await this.repository.listColleagues(
+      mine.branch_id,
+      ownId,
+    );
+    const ids = colleagues.map((colleague) => colleague.id);
+    const busy = await this.repository.busyEmployees(
+      ids,
+      new Date(mine.planned_start_at),
+      new Date(mine.planned_end_at),
+    );
+    const shifts = await this.repository.listFutureShifts(
+      ids,
+      new Date(Date.now() + 14 * 24 * 3600000),
+    );
+
+    return {
+      shift_assignment_id: mine.id,
+      candidates: colleagues.map((colleague) => ({
+        employee_id: colleague.id,
+        full_name: colleague.full_name,
+        employee_code: colleague.employee_code,
+        position_title: colleague.position_title,
+        busy_at_my_shift: busy.has(colleague.id),
+        shifts: shifts
+          .filter((shift) => shift.employee_id === colleague.id)
+          .map((shift) => ({
+            id: shift.id,
+            work_date: shift.work_date,
+            planned_start_at: shift.planned_start_at,
+            planned_end_at: shift.planned_end_at,
+            shift_name: shift.shift_name,
+          })),
+      })),
+    };
   }
 
   async list(

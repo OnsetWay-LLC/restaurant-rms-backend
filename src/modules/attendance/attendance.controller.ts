@@ -49,6 +49,16 @@ import { AttendanceShiftsService } from './attendance-shifts.service';
 import { AttendanceSummaryService } from './attendance-summary.service';
 
 /*
+ * The "me" endpoints filter by the caller's own employee id, so they
+ * need no branch filter.
+ */
+const OWN_RECORDS_SCOPE: DataScope = {
+  all_branches: true,
+  branch_ids: [],
+  excluded_branch_ids: [],
+};
+
+/*
  * ATT — attendance (FR-ATT-001..009).
  */
 @Controller('attendance')
@@ -206,6 +216,29 @@ export class AttendanceController {
   @RequirePermission('att.check_in.create', { scope: 'any' })
   myToday(@CurrentUser() currentUser: AuthenticatedUserContext) {
     return this.punchesService.myToday(currentUser.claims.sub);
+  }
+
+  /*
+   * My schedule (the employee has no att.shift.view).
+   */
+  @Get('me/shift-assignments')
+  @RequirePermission('att.check_in.create', { scope: 'any' })
+  async myShiftAssignments(
+    @Query() query: MyRangeQueryDto,
+    @CurrentUser() currentUser: AuthenticatedUserContext,
+  ) {
+    const employee = await this.punchesService.getMyEmployee(
+      currentUser.claims.sub,
+    );
+
+    return this.shiftsService.getAssignments(
+      {
+        employee_id: employee.id,
+        date_from: query.date_from,
+        date_to: query.date_to,
+      },
+      OWN_RECORDS_SCOPE,
+    );
   }
 
   @Get('me/check-ins')

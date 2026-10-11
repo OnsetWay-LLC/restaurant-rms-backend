@@ -6,6 +6,7 @@ import type { DataScope } from '../../../auth/authorization/data-scope';
 import { DatabaseService } from '../../../database/database.service';
 
 import type {
+  SwapColleagueShift,
   ShiftSwapRequest,
   ShiftSwapView,
   SwapAssignmentRow,
@@ -46,6 +47,88 @@ export class ShiftSwapsRepository {
     );
 
     return row?.employee_id ?? null;
+  }
+
+  /*
+   * Working colleagues of the branch (for the swap picker).
+   */
+  listColleagues(
+    branchId: string,
+    excludeEmployeeId: string,
+  ): Promise<
+    {
+      id: string;
+      full_name: string;
+      employee_code: string;
+      position_title: string | null;
+    }[]
+  > {
+    return many(
+      this.knex
+        .from(`${S}.hr_employees as e`)
+        .leftJoin(`${S}.hr_positions as p`, 'p.id', 'e.position_id')
+        .select(
+          'e.id',
+          'e.full_name',
+          'e.employee_code',
+          'p.title as position_title',
+        )
+        .where('e.branch_id', branchId)
+        .whereIn('e.employment_status', ['active', 'on_leave'])
+        .whereNot('e.id', excludeEmployeeId)
+        .orderBy('e.full_name'),
+    );
+  }
+
+  listFutureShifts(
+    employeeIds: string[],
+    until: Date,
+  ): Promise<(SwapColleagueShift & { employee_id: string })[]> {
+    if (employeeIds.length === 0) return Promise.resolve([]);
+
+    return many(
+      this.knex
+        .from(`${S}.att_shift_assignments as a`)
+        .leftJoin(
+          `${S}.att_shift_templates as t`,
+          't.id',
+          'a.shift_template_id',
+        )
+        .select(
+          'a.id',
+          'a.employee_id',
+          'a.work_date',
+          'a.planned_start_at',
+          'a.planned_end_at',
+          't.name as shift_name',
+        )
+        .whereIn('a.employee_id', employeeIds)
+        .where('a.planned_start_at', '>', this.knex.fn.now())
+        .where('a.planned_start_at', '<', until)
+        .orderBy('a.planned_start_at'),
+    );
+  }
+
+  /*
+   * Employees (of the list) with a shift overlapping the window.
+   */
+  async busyEmployees(
+    employeeIds: string[],
+    start: Date,
+    end: Date,
+  ): Promise<Set<string>> {
+    if (employeeIds.length === 0) return new Set();
+
+    const rows = await many<{ employee_id: string }>(
+      this.knex
+        .from(`${S}.att_shift_assignments`)
+        .distinct('employee_id')
+        .whereIn('employee_id', employeeIds)
+        .where('planned_start_at', '<', end)
+        .where('planned_end_at', '>', start),
+    );
+
+    return new Set(rows.map((row) => row.employee_id));
   }
 
   findEmployee(id: string): Promise<SwapEmployeeRow | undefined> {

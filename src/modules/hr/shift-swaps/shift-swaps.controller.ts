@@ -23,11 +23,12 @@ import { PermissionGuard } from '../../../auth/guards/permission.guard';
 
 import { CreateShiftSwapDto } from './dto/create-shift-swap.dto';
 import { ListShiftSwapsQueryDto } from './dto/list-shift-swaps-query.dto';
+import { SwapCandidatesQueryDto } from './dto/swap-candidates-query.dto';
 import { SwapReasonDto } from './dto/swap-reason.dto';
 
 import { ShiftSwapsService } from './shift-swaps.service';
 import type { SwapActor } from './shift-swaps.service';
-import type { ShiftSwapView } from './shift-swaps.types';
+import type { ShiftSwapView, SwapCandidate } from './shift-swaps.types';
 
 function actorOf(user: AuthenticatedUserContext): SwapActor {
   return {
@@ -51,6 +52,21 @@ export class ShiftSwapsController {
     @CurrentUser() user: AuthenticatedUserContext,
   ): Promise<ShiftSwapView> {
     return this.shiftSwapsService.create(dto, actorOf(user));
+  }
+
+  /*
+   * The colleague picker of the employee (no hr.employee.view needed).
+   */
+  @Get('shift-swap-requests/candidates')
+  @RequirePermission('hr.shift_swap.create', { scope: 'any' })
+  candidates(
+    @Query() query: SwapCandidatesQueryDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<{ shift_assignment_id: string; candidates: SwapCandidate[] }> {
+    return this.shiftSwapsService.candidates(
+      query.shift_assignment_id,
+      user.claims.sub,
+    );
   }
 
   @Get('shift-swap-requests')

@@ -64,3 +64,22 @@ export interface SwapEmployeeRow {
   branch_id: string;
   employment_status: string;
 }
+
+export interface SwapColleagueShift {
+  id: string;
+  work_date: string;
+  planned_start_at: Date;
+  planned_end_at: Date;
+  shift_name: string | null;
+}
+
+export interface SwapCandidate {
+  employee_id: string;
+  full_name: string;
+  employee_code: string;
+  position_title: string | null;
+  /* already has a shift overlapping mine: can only exchange, not cover */
+  busy_at_my_shift: boolean;
+  /* their future shifts (next 14 days) I can exchange mine with */
+  shifts: SwapColleagueShift[];
+}
