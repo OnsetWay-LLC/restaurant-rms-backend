@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { Knex } from 'knex';
 
+import { publicUploadsBaseUrl } from '../../common/uploads/public-uploads';
 import { DatabaseService } from '../../database/database.service';
 
 import type {
@@ -29,6 +30,16 @@ async function many<T>(query: Knex.QueryBuilder): Promise<T[]> {
   const rows: unknown = await query;
 
   return rows as T[];
+}
+
+/*
+ * Full public link of the item image (null without one).
+ */
+export function imageUrlColumn(knex: Knex): Knex.Raw {
+  return knex.raw(
+    'CASE WHEN i.image_path IS NULL THEN NULL ELSE ?::text || i.image_path END AS image_url',
+    [publicUploadsBaseUrl()],
+  );
 }
 
 const ITEM_VIEW_COLUMNS = [
@@ -476,6 +487,7 @@ export class MenuRepository {
       .select(
         ...ITEM_VIEW_COLUMNS,
         this.knex.raw('(i.image_path IS NOT NULL) AS has_image'),
+        imageUrlColumn(this.knex),
       );
   }
 }

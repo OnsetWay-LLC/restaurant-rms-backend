@@ -3,6 +3,11 @@ import { AppModule } from './app.module';
 import { ValidationPipe } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 
+import {
+  PUBLIC_UPLOADS_PREFIX,
+  publicUploadsRoot,
+} from './common/uploads/public-uploads';
+
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
@@ -18,6 +23,15 @@ async function bootstrap() {
       /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy,
     );
   }
+
+  /*
+   * Public files (menu images): /uploads/<path>, no token.
+   */
+  app.useStaticAssets(publicUploadsRoot(), {
+    prefix: PUBLIC_UPLOADS_PREFIX,
+    index: false,
+    dotfiles: 'deny',
+  });
 
   app.setGlobalPrefix('api/v1');
 

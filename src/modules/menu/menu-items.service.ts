@@ -5,7 +5,6 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import Decimal from 'decimal.js';
-import type { ReadStream } from 'node:fs';
 
 import {
   AddBarcodeDto,
@@ -15,11 +14,7 @@ import {
 } from './dto/item.dto';
 import { ReorderDto } from './dto/category.dto';
 
-import {
-  openMenuImage,
-  removeMenuImage,
-  saveMenuImage,
-} from './menu-image-storage';
+import { removeMenuImage, saveMenuImage } from './menu-image-storage';
 import { MenuModifiersService } from './menu-modifiers.service';
 import { MenuRepository } from './menu.repository';
 import type {
@@ -318,22 +313,6 @@ export class MenuItemsService {
     await removeMenuImage(item.image_path);
 
     return this.detail(id);
-  }
-
-  async openImage(id: string): Promise<{ stream: ReadStream; mime: string }> {
-    const item = await this.loadItem(id);
-    const stream = item.image_path
-      ? await openMenuImage(item.image_path)
-      : null;
-
-    if (!stream || !item.image_mime) {
-      throw new NotFoundException({
-        code: 'IMAGE_NOT_FOUND',
-        message: 'The item has no image.',
-      });
-    }
-
-    return { stream, mime: item.image_mime };
   }
 
   /* ------------------------------ barcodes ------------------------ */

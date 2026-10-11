@@ -68,6 +68,7 @@ export interface BranchMenuItem {
   is_featured: boolean;
   badge_label: string | null;
   has_image: boolean;
+  image_url: string | null;
   is_open_price: boolean;
   price: string | null;
   min_amount: string | null;

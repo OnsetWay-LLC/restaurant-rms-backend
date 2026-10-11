@@ -133,6 +133,7 @@ export class MenuBranchService {
         is_featured: item.is_featured,
         badge_label: item.badge_label,
         has_image: item.has_image,
+        image_url: item.image_url,
         is_open_price: item.is_open_price,
         price: price?.price ?? null,
         min_amount: price?.min_amount ?? null,

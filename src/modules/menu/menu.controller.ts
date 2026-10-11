@@ -10,15 +10,12 @@ import {
   Patch,
   Post,
   Query,
-  Res,
-  StreamableFile,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { IsInt, Min } from 'class-validator';
-import type { Response } from 'express';
 
 import type { AuthenticatedUserContext } from '../../auth/authenticated-user.types';
 import type { DataScope } from '../../auth/authorization/data-scope';
@@ -208,21 +205,6 @@ export class MenuController {
     @CurrentUser() user: AuthenticatedUserContext,
   ): Promise<MenuItemDetail> {
     return this.itemsService.setImage(id, file, user.claims.sub);
-  }
-
-  @Get('items/:id/image')
-  @RequirePermission('mnu.item.view', { scope: 'any' })
-  async image(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Res({ passthrough: true }) res: Response,
-  ): Promise<StreamableFile> {
-    const file = await this.itemsService.openImage(id);
-
-    res.setHeader('Content-Type', file.mime);
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'private, max-age=300');
-
-    return new StreamableFile(file.stream);
   }
 
   @Delete('items/:id/image')

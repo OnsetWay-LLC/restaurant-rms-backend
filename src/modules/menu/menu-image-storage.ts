@@ -1,17 +1,20 @@
 import { UnprocessableEntityException } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import type { ReadStream } from 'node:fs';
-import { access, mkdir, unlink, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+
+import {
+  removePublicFile,
+  savePublicFile,
+} from '../../common/uploads/public-uploads';
 
 import type { UploadedImage } from './menu.types';
 
 /*
- * FR-MNU-012 — item image: JPG, PNG or WEBP up to 5 MB, kept on the
- * server disk (HR_STORAGE_DIR or ./storage, folder menu-images).
+ * FR-MNU-012 — item image: JPG, PNG or WEBP up to 5 MB, saved as is in
+ * the public uploads folder (uploads/menu/items). The item keeps the
+ * relative path and the API returns `image_url`.
  */
 export const MAX_MENU_IMAGE_SIZE = 5 * 1024 * 1024;
+
+const MENU_IMAGE_FOLDER = 'menu/items';
 
 const ALLOWED: Record<
   string,
@@ -34,22 +37,6 @@ const ALLOWED: Record<
   },
 };
 
-function storageRoot(): string {
-  return resolve(process.env.HR_STORAGE_DIR ?? join(process.cwd(), 'storage'));
-}
-
-function resolveStored(relativePath: string): string {
-  const root = storageRoot();
-  const absolutePath = resolve(root, relativePath);
-  const fromRoot = relative(root, absolutePath);
-
-  if (fromRoot.startsWith('..') || isAbsolute(fromRoot)) {
-    throw new Error('Invalid stored file path.');
-  }
-
-  return absolutePath;
-}
-
 export async function saveMenuImage(
   file: UploadedImage,
 ): Promise<{ path: string; mime: string }> {
@@ -69,37 +56,13 @@ export async function saveMenuImage(
     });
   }
 
-  const relativePath = join('menu-images', `${randomUUID()}${rule.ext}`);
-  const absolutePath = resolveStored(relativePath);
+  const path = await savePublicFile(file.buffer, MENU_IMAGE_FOLDER, rule.ext);
 
-  await mkdir(dirname(absolutePath), { recursive: true });
-  await writeFile(absolutePath, file.buffer);
-
-  return { path: relativePath.split('\\').join('/'), mime: file.mimetype };
-}
-
-export async function openMenuImage(
-  relativePath: string,
-): Promise<ReadStream | null> {
-  const absolutePath = resolveStored(relativePath);
-
-  try {
-    await access(absolutePath);
-  } catch {
-    return null;
-  }
-
-  return createReadStream(absolutePath);
+  return { path, mime: file.mimetype };
 }
 
 export async function removeMenuImage(
   relativePath: string | null,
 ): Promise<void> {
-  if (!relativePath) return;
-
-  try {
-    await unlink(resolveStored(relativePath));
-  } catch {
-    /* already gone */
-  }
+  await removePublicFile(relativePath);
 }

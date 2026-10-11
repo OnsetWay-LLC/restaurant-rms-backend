@@ -58,6 +58,7 @@ export interface MenuItemView extends Omit<
 > {
   category_name: string;
   has_image: boolean;
+  image_url: string | null;
 }
 
 export interface ItemBarcode {

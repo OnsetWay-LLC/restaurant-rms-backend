@@ -60,3 +60,6 @@ jwt-public.pem
 
 # HR document uploads (server disk storage)
 /storage/
+
+# Public uploads (menu images; server disk storage)
+/uploads/

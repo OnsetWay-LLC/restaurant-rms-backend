@@ -5,6 +5,7 @@ import { DatabaseService } from '../../database/database.service';
 
 import type { Combo, ComboSlot, ComboSlotItem } from './menu-combos.types';
 import type { ItemModifierLink, ItemStatus, MenuItem } from './menu.types';
+import { imageUrlColumn } from './menu.repository';
 
 const S = 'app';
 
@@ -180,10 +181,14 @@ export class MenuCombosRepository {
   listBranchItems(
     branchId: string,
     includeNotActive: boolean,
-  ): Promise<(MenuItem & { has_image: boolean })[]> {
+  ): Promise<(MenuItem & { has_image: boolean; image_url: string | null })[]> {
     const query = this.knex
       .from(`${S}.mnu_items as i`)
-      .select('i.*', this.knex.raw('(i.image_path IS NOT NULL) AS has_image'))
+      .select(
+        'i.*',
+        this.knex.raw('(i.image_path IS NOT NULL) AS has_image'),
+        imageUrlColumn(this.knex),
+      )
       .where((builder) => {
         void builder.whereNull('i.branch_id').orWhere('i.branch_id', branchId);
       })
