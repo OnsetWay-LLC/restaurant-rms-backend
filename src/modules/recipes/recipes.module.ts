@@ -4,11 +4,14 @@ import { AuthModule } from '../../auth/auth.module';
 import { DatabaseModule } from '../../database/database.module';
 
 import { RestaurantModule } from '../organization/restaurant/restaurant.module';
+import { MenuModule } from '../menu/menu.module';
 import { UomModule } from '../uom/uom.module';
 
 import { RecipeBookController } from './recipe-book.controller';
 import { RecipeBookRepository } from './recipe-book.repository';
 import { RecipeBookService } from './recipe-book.service';
+import { RecipeCostingController } from './recipe-costing.controller';
+import { RecipeCostingService } from './recipe-costing.service';
 import { RecipeSettingsService } from './recipe-settings.service';
 import { RecipesController } from './recipes.controller';
 import { RecipesRepository } from './recipes.repository';
@@ -18,14 +21,25 @@ import { RecipesRepository } from './recipes.repository';
  * matched before /recipes/:id.
  */
 @Module({
-  imports: [DatabaseModule, AuthModule, RestaurantModule, UomModule],
-  controllers: [RecipesController, RecipeBookController],
+  imports: [
+    DatabaseModule,
+    AuthModule,
+    RestaurantModule,
+    UomModule,
+    MenuModule,
+  ],
+  controllers: [
+    RecipesController,
+    RecipeBookController,
+    RecipeCostingController,
+  ],
   providers: [
     RecipesRepository,
     RecipeSettingsService,
     RecipeBookRepository,
     RecipeBookService,
+    RecipeCostingService,
   ],
-  exports: [RecipeSettingsService, RecipeBookService],
+  exports: [RecipeSettingsService, RecipeBookService, RecipeCostingService],
 })
 export class RecipesModule {}

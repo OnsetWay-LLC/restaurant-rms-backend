@@ -3,6 +3,7 @@ import type { Knex } from 'knex';
 
 import { DatabaseService } from '../../database/database.service';
 
+import type { CostSnapshot } from './recipe-costing.types';
 import type {
   IngredientOption,
   PendingApprovalRow,
@@ -518,6 +519,77 @@ export class RecipeBookRepository {
         .where('g.inventory_item_id', itemId)
         .whereNot('r.status', 'archived')
         .whereNot('r.id', excludeRecipeId),
+    );
+  }
+
+  /* ------------------------------ costing ------------------------- */
+
+  itemCosts(
+    db: Db,
+    ids: string[],
+  ): Promise<{ id: string; moving_avg_cost: string; base_uom_id: string }[]> {
+    if (ids.length === 0) return Promise.resolve([]);
+
+    return many(
+      db
+        .from(`${S}.inv_items`)
+        .select('id', 'moving_avg_cost', 'base_uom_id')
+        .whereIn('id', ids),
+    );
+  }
+
+  /*
+   * Active prep recipes producing these items, head office or the given
+   * branch (a branch copy wins over the head-office recipe).
+   */
+  producers(
+    db: Db,
+    itemIds: string[],
+    branchId: string | null,
+  ): Promise<Recipe[]> {
+    if (itemIds.length === 0) return Promise.resolve([]);
+
+    const query = db
+      .from(`${S}.rcp_recipes`)
+      .select('*')
+      .where({ recipe_type: 'prep', status: 'active' })
+      .whereIn('output_item_id', itemIds);
+
+    if (branchId) {
+      void query.where((builder) => {
+        void builder.whereNull('branch_id').orWhere('branch_id', branchId);
+      });
+    } else {
+      void query.whereNull('branch_id');
+    }
+
+    return many(query);
+  }
+
+  async insertSnapshot(db: Db, data: Record<string, unknown>): Promise<void> {
+    await db('rcp_cost_snapshots').withSchema(S).insert(data);
+  }
+
+  listSnapshots(recipeId: string): Promise<CostSnapshot[]> {
+    return many(
+      this.knex
+        .from(`${S}.rcp_cost_snapshots as s`)
+        .join(`${S}.rcp_recipe_versions as v`, 'v.id', 's.version_id')
+        .select(
+          's.id',
+          's.recipe_id',
+          's.version_id',
+          'v.version_no',
+          's.reason',
+          's.cost_total',
+          's.cost_per_unit',
+          's.cost_complete',
+          's.computed_by',
+          's.computed_at',
+        )
+        .where('s.recipe_id', recipeId)
+        .orderBy('s.computed_at', 'desc')
+        .limit(100),
     );
   }
 }

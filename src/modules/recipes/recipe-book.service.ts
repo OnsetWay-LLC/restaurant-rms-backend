@@ -23,6 +23,7 @@ import {
   UpdateVersionDto,
 } from './dto/recipe.dto';
 import { RecipeBookRepository } from './recipe-book.repository';
+import { RecipeCostingService } from './recipe-costing.service';
 import type {
   IngredientOption,
   IngredientView,
@@ -62,6 +63,7 @@ export class RecipeBookService {
     private readonly repository: RecipeBookRepository,
     private readonly settingsRepository: RecipesRepository,
     private readonly uomConversionService: UomConversionService,
+    private readonly costingService: RecipeCostingService,
   ) {}
 
   /* ------------------------------ read ---------------------------- */
@@ -575,6 +577,15 @@ export class RecipeBookService {
         status: 'active',
         updated_by: actorUserId,
       });
+
+      /* FR-RCP-008: keep the cost at approval time */
+      await this.costingService.snapshot(
+        trx,
+        { ...recipe, current_version_id: versionId, status: 'active' },
+        versionId,
+        'approval',
+        actorUserId,
+      );
     });
 
     return this.get(id);
