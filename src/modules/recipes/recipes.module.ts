@@ -11,6 +11,9 @@ import { UomModule } from '../uom/uom.module';
 import { RecipeAvailabilityController } from './recipe-availability.controller';
 import { RecipeAvailabilityRepository } from './recipe-availability.repository';
 import { RecipeAvailabilityService } from './recipe-availability.service';
+import { RecipeHistoryController } from './recipe-history.controller';
+import { RecipeHistoryRepository } from './recipe-history.repository';
+import { RecipeHistoryService } from './recipe-history.service';
 import { RecipeBookController } from './recipe-book.controller';
 import { RecipeBookRepository } from './recipe-book.repository';
 import { RecipeBookService } from './recipe-book.service';
@@ -46,6 +49,7 @@ import { RecipesRepository } from './recipes.repository';
     RecipesController,
     RecipeProductionController,
     RecipeAvailabilityController,
+    RecipeHistoryController,
     RecipeBookController,
     RecipeCostingController,
     RecipeExtrasController,
@@ -64,6 +68,8 @@ import { RecipesRepository } from './recipes.repository';
     RecipeSpecCardService,
     RecipeAvailabilityRepository,
     RecipeAvailabilityService,
+    RecipeHistoryRepository,
+    RecipeHistoryService,
   ],
   exports: [RecipeSettingsService, RecipeBookService, RecipeCostingService],
 })
