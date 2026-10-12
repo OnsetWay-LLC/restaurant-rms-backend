@@ -1,0 +1,64 @@
+export interface ModifierIngredientRow {
+  id: string;
+  inventory_item_id: string;
+  item_name: string;
+  direction: 'add' | 'remove';
+  net_qty: string;
+  uom_id: string;
+  uom_code: string;
+  shrinkage_pct: string;
+  base_qty: string;
+  base_uom_code: string;
+  moving_avg_cost: string;
+}
+
+export interface ModifierIngredientLine extends Omit<
+  ModifierIngredientRow,
+  'moving_avg_cost'
+> {
+  unit_cost: string;
+  line_cost: string;
+  cost_missing: boolean;
+}
+
+export interface ModifierIngredients {
+  modifier_option_id: string;
+  option_name: string;
+  group_name: string;
+  lines: ModifierIngredientLine[];
+  /* stock cost the option adds minus what it saves */
+  cost_added: string;
+  cost_removed: string;
+  net_cost: string;
+}
+
+export interface SubstituteRow {
+  id: string;
+  recipe_id: string;
+  original_item_id: string;
+  original_item_name: string;
+  original_unit_cost: string;
+  substitute_item_id: string;
+  substitute_item_name: string;
+  substitute_unit_cost: string;
+  conversion_ratio: string;
+  status: 'approved' | 'pending_approval';
+  notes: string | null;
+  created_by: string | null;
+  created_at: Date;
+  approved_by: string | null;
+  approved_at: Date | null;
+}
+
+export interface SubstituteView extends Omit<
+  SubstituteRow,
+  'original_unit_cost' | 'substitute_unit_cost'
+> {
+  /* cost of one base unit of the original vs the substitute amount for it */
+  original_cost: string;
+  substitute_cost: string;
+  cost_delta: string;
+  cost_delta_pct: string | null;
+  /* usable in availability only when approved */
+  usable: boolean;
+}

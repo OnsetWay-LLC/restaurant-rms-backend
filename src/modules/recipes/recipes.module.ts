@@ -12,6 +12,8 @@ import { RecipeBookRepository } from './recipe-book.repository';
 import { RecipeBookService } from './recipe-book.service';
 import { RecipeCostingController } from './recipe-costing.controller';
 import { RecipeCostingService } from './recipe-costing.service';
+import { RecipeExtrasController } from './recipe-extras.controller';
+import { RecipeExtrasService } from './recipe-extras.service';
 import { RecipeSettingsService } from './recipe-settings.service';
 import { RecipesController } from './recipes.controller';
 import { RecipesRepository } from './recipes.repository';
@@ -32,6 +34,7 @@ import { RecipesRepository } from './recipes.repository';
     RecipesController,
     RecipeBookController,
     RecipeCostingController,
+    RecipeExtrasController,
   ],
   providers: [
     RecipesRepository,
@@ -39,6 +42,7 @@ import { RecipesRepository } from './recipes.repository';
     RecipeBookRepository,
     RecipeBookService,
     RecipeCostingService,
+    RecipeExtrasService,
   ],
   exports: [RecipeSettingsService, RecipeBookService, RecipeCostingService],
 })

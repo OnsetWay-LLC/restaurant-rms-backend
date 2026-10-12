@@ -149,6 +149,11 @@ export class RecipeBookService {
         dto.total_input_qty ?? null,
         dto.total_output_qty ?? null,
       );
+      await this.assertPortion(
+        trx,
+        dto.portion_size ?? null,
+        dto.portion_uom_id ?? null,
+      );
 
       let recipeId: string;
 
@@ -176,6 +181,9 @@ export class RecipeBookService {
         expected_yield_pct: dto.expected_yield_pct ?? null,
         total_input_qty: dto.total_input_qty ?? null,
         total_output_qty: dto.total_output_qty ?? null,
+        portion_size: dto.portion_size ?? null,
+        portion_uom_id: dto.portion_uom_id ?? null,
+        portion_tolerance_pct: dto.portion_tolerance_pct ?? 5,
         notes: dto.notes?.trim() || null,
         created_by: actorUserId,
       });
@@ -303,6 +311,9 @@ export class RecipeBookService {
         expected_yield_pct: current.expected_yield_pct,
         total_input_qty: current.total_input_qty,
         total_output_qty: current.total_output_qty,
+        portion_size: current.portion_size,
+        portion_uom_id: current.portion_uom_id,
+        portion_tolerance_pct: current.portion_tolerance_pct,
         notes: current.notes,
         created_by: actorUserId,
       });
@@ -344,8 +355,25 @@ export class RecipeBookService {
       if (dto.total_output_qty !== undefined)
         data.total_output_qty = dto.total_output_qty;
       if (dto.notes !== undefined) data.notes = dto.notes?.trim() || null;
+      if (dto.portion_size !== undefined) data.portion_size = dto.portion_size;
+      if (dto.portion_uom_id !== undefined) {
+        data.portion_uom_id = dto.portion_uom_id;
+      }
+      if (dto.portion_tolerance_pct !== undefined) {
+        data.portion_tolerance_pct = dto.portion_tolerance_pct;
+      }
 
       if (Object.keys(data).length === 0) throw this.nothingToUpdate();
+
+      await this.assertPortion(
+        trx,
+        dto.portion_size !== undefined
+          ? dto.portion_size
+          : version.portion_size,
+        dto.portion_uom_id !== undefined
+          ? dto.portion_uom_id
+          : version.portion_uom_id,
+      );
 
       this.assertYieldIo(
         dto.total_input_qty !== undefined
@@ -723,6 +751,9 @@ export class RecipeBookService {
         expected_yield_pct: current.expected_yield_pct,
         total_input_qty: current.total_input_qty,
         total_output_qty: current.total_output_qty,
+        portion_size: current.portion_size,
+        portion_uom_id: current.portion_uom_id,
+        portion_tolerance_pct: current.portion_tolerance_pct,
         notes: current.notes,
         created_by: actorUserId,
       });
@@ -951,6 +982,29 @@ export class RecipeBookService {
     }
   }
 
+  /*
+   * FR-RCP-011 — size and unit together; tolerance 0–50 (DTO).
+   */
+  private async assertPortion(
+    db: Db,
+    size: number | string | null,
+    uomId: string | null,
+  ): Promise<void> {
+    if ((size === null) !== (uomId === null)) {
+      throw new UnprocessableEntityException({
+        code: 'PORTION_INCOMPLETE',
+        message: 'Send both portion_size and portion_uom_id, or neither.',
+      });
+    }
+
+    if (uomId && !(await this.repository.findUnit(db, uomId))) {
+      throw new UnprocessableEntityException({
+        code: 'UNIT_NOT_FOUND',
+        message: 'The portion unit was not found.',
+      });
+    }
+  }
+
   private assertYieldIo(
     input: number | string | null,
     output: number | string | null,
@@ -967,7 +1021,10 @@ export class RecipeBookService {
    * FR-RCP-003: gross = net / (1 − shrinkage%); base_qty = gross in
    * the item base unit (what the stock loses).
    */
-  private async ingredientRows(
+  /*
+   * Also used for the modifier option ingredients.
+   */
+  async ingredientRows(
     db: Db,
     versionId: string,
     items: IngredientDto[],
@@ -1213,8 +1270,19 @@ export class RecipeBookService {
         warnings: this.ingredientWarnings(line),
       }));
 
+      const portion = version.portion_size
+        ? new Decimal(version.portion_size)
+        : null;
+      const tolerance = portion
+        ? portion.mul(version.portion_tolerance_pct).div(100)
+        : null;
+
       result.set(version.id, {
         ...version,
+        portion_min:
+          portion && tolerance ? portion.minus(tolerance).toFixed(4) : null,
+        portion_max:
+          portion && tolerance ? portion.plus(tolerance).toFixed(4) : null,
         ingredients: views,
         warnings: this.versionWarnings(
           recipe,

@@ -5,6 +5,10 @@ import { DatabaseService } from '../../database/database.service';
 
 import type { CostSnapshot } from './recipe-costing.types';
 import type {
+  ModifierIngredientRow,
+  SubstituteRow,
+} from './recipe-extras.types';
+import type {
   IngredientOption,
   PendingApprovalRow,
   InventoryItemLite,
@@ -591,5 +595,143 @@ export class RecipeBookRepository {
         .orderBy('s.computed_at', 'desc')
         .limit(100),
     );
+  }
+
+  /* ------------------------------ modifier ingredients ------------ */
+
+  findModifierOption(
+    db: Db,
+    id: string,
+  ): Promise<
+    | {
+        id: string;
+        name: string;
+        status: string;
+        group_id: string;
+        group_name: string;
+      }
+    | undefined
+  > {
+    return first(
+      db
+        .from(`${S}.mnu_modifier_options as o`)
+        .join(`${S}.mnu_modifier_groups as g`, 'g.id', 'o.modifier_group_id')
+        .select(
+          'o.id',
+          'o.name',
+          'o.status',
+          'g.id as group_id',
+          'g.name as group_name',
+        )
+        .where('o.id', id),
+    );
+  }
+
+  listModifierIngredients(
+    db: Db,
+    optionId: string,
+  ): Promise<ModifierIngredientRow[]> {
+    return many(
+      db
+        .from(`${S}.rcp_modifier_option_ingredients as m`)
+        .join(`${S}.inv_items as i`, 'i.id', 'm.inventory_item_id')
+        .join(`${S}.uom_units as u`, 'u.id', 'm.uom_id')
+        .join(`${S}.uom_units as bu`, 'bu.id', 'i.base_uom_id')
+        .select(
+          'm.id',
+          'm.inventory_item_id',
+          'i.name as item_name',
+          'm.direction',
+          'm.net_qty',
+          'm.uom_id',
+          'u.code as uom_code',
+          'm.shrinkage_pct',
+          'm.base_qty',
+          'bu.code as base_uom_code',
+          'i.moving_avg_cost',
+        )
+        .where('m.modifier_option_id', optionId)
+        .orderBy([{ column: 'm.direction' }, { column: 'i.name' }]),
+    );
+  }
+
+  async replaceModifierIngredients(
+    db: Db,
+    optionId: string,
+    rows: Record<string, unknown>[],
+  ): Promise<void> {
+    await db('rcp_modifier_option_ingredients')
+      .withSchema(S)
+      .where({ modifier_option_id: optionId })
+      .delete();
+
+    if (rows.length > 0) {
+      await db('rcp_modifier_option_ingredients').withSchema(S).insert(rows);
+    }
+  }
+
+  /* ------------------------------ substitutes --------------------- */
+
+  listSubstitutes(db: Db, recipeId: string): Promise<SubstituteRow[]> {
+    return many(
+      db
+        .from(`${S}.rcp_recipe_substitutes as s`)
+        .join(`${S}.inv_items as oi`, 'oi.id', 's.original_item_id')
+        .join(`${S}.inv_items as si`, 'si.id', 's.substitute_item_id')
+        .select(
+          's.*',
+          'oi.name as original_item_name',
+          'oi.moving_avg_cost as original_unit_cost',
+          'si.name as substitute_item_name',
+          'si.moving_avg_cost as substitute_unit_cost',
+        )
+        .where('s.recipe_id', recipeId)
+        .orderBy([{ column: 'oi.name' }, { column: 's.created_at' }]),
+    );
+  }
+
+  findSubstitute(
+    db: Db,
+    recipeId: string,
+    id: string,
+  ): Promise<SubstituteRow | undefined> {
+    return first(
+      db
+        .from(`${S}.rcp_recipe_substitutes as s`)
+        .join(`${S}.inv_items as oi`, 'oi.id', 's.original_item_id')
+        .join(`${S}.inv_items as si`, 'si.id', 's.substitute_item_id')
+        .select(
+          's.*',
+          'oi.name as original_item_name',
+          'oi.moving_avg_cost as original_unit_cost',
+          'si.name as substitute_item_name',
+          'si.moving_avg_cost as substitute_unit_cost',
+        )
+        .where({ 's.recipe_id': recipeId, 's.id': id }),
+    );
+  }
+
+  async insertSubstitute(
+    db: Db,
+    data: Record<string, unknown>,
+  ): Promise<string> {
+    const [row] = await db('rcp_recipe_substitutes')
+      .withSchema(S)
+      .insert(data)
+      .returning<{ id: string }[]>('id');
+
+    return row?.id ?? '';
+  }
+
+  async updateSubstitute(
+    db: Db,
+    id: string,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    await db('rcp_recipe_substitutes').withSchema(S).where({ id }).update(data);
+  }
+
+  async deleteSubstitute(db: Db, id: string): Promise<void> {
+    await db('rcp_recipe_substitutes').withSchema(S).where({ id }).delete();
   }
 }

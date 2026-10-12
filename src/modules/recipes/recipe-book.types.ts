@@ -41,6 +41,10 @@ export interface RecipeVersion {
   total_input_qty: string | null;
   total_output_qty: string | null;
   actual_yield_pct: string | null;
+  /* FR-RCP-011 portion control */
+  portion_size: string | null;
+  portion_uom_id: string | null;
+  portion_tolerance_pct: string;
   notes: string | null;
   rejection_reason: string | null;
   submitted_by: string | null;
@@ -81,6 +85,9 @@ export interface IngredientView extends RecipeIngredient {
 
 export interface VersionDetail extends RecipeVersion {
   yield_uom_code: string;
+  /* accepted portion range (size ± tolerance), null without a size */
+  portion_min: string | null;
+  portion_max: string | null;
   ingredients: IngredientView[];
   warnings: string[];
   /* longest chain of recipes from this one down (1 = raw items only) */
