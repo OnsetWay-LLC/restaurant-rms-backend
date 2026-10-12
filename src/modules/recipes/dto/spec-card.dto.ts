@@ -1,0 +1,49 @@
+import {
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
+
+export class SpecCardQueryDto {
+  /* default: the current approved version (else the open draft) */
+  @IsOptional()
+  @IsUUID()
+  version_id?: string;
+}
+
+/*
+ * RCP B-4b — PUT /recipes/:id/spec-card. Every field optional; null
+ * clears it.
+ */
+export class UpdateSpecCardDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  plating_instructions_ar?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  plating_instructions_en?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  serving_vessel?: string | null;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(1440)
+  prep_time_minutes?: number | null;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(1440)
+  cook_time_minutes?: number | null;
+}

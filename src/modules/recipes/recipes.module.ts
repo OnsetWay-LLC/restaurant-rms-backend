@@ -18,6 +18,9 @@ import { RecipeExtrasService } from './recipe-extras.service';
 import { RecipeProductionController } from './recipe-production.controller';
 import { RecipeProductionRepository } from './recipe-production.repository';
 import { RecipeProductionService } from './recipe-production.service';
+import { RecipeSpecCardController } from './recipe-spec-card.controller';
+import { RecipeSpecCardRepository } from './recipe-spec-card.repository';
+import { RecipeSpecCardService } from './recipe-spec-card.service';
 import { RecipeSettingsService } from './recipe-settings.service';
 import { RecipesController } from './recipes.controller';
 import { RecipesRepository } from './recipes.repository';
@@ -42,6 +45,7 @@ import { RecipesRepository } from './recipes.repository';
     RecipeBookController,
     RecipeCostingController,
     RecipeExtrasController,
+    RecipeSpecCardController,
   ],
   providers: [
     RecipesRepository,
@@ -52,6 +56,8 @@ import { RecipesRepository } from './recipes.repository';
     RecipeExtrasService,
     RecipeProductionRepository,
     RecipeProductionService,
+    RecipeSpecCardRepository,
+    RecipeSpecCardService,
   ],
   exports: [RecipeSettingsService, RecipeBookService, RecipeCostingService],
 })

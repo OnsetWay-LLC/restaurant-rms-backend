@@ -37,8 +37,12 @@ const ALLOWED: Record<
   },
 };
 
+/*
+ * `folder`: other modules reuse the same checks (RCP spec card photos).
+ */
 export async function saveMenuImage(
   file: UploadedImage,
+  folder: string = MENU_IMAGE_FOLDER,
 ): Promise<{ path: string; mime: string }> {
   if (file.size > MAX_MENU_IMAGE_SIZE) {
     throw new UnprocessableEntityException({
@@ -56,7 +60,7 @@ export async function saveMenuImage(
     });
   }
 
-  const path = await savePublicFile(file.buffer, MENU_IMAGE_FOLDER, rule.ext);
+  const path = await savePublicFile(file.buffer, folder, rule.ext);
 
   return { path, mime: file.mimetype };
 }

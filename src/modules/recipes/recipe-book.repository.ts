@@ -350,6 +350,27 @@ export class RecipeBookRepository {
     );
   }
 
+  /*
+   * RCP B-4b — a new version starts with the spec card of the version it
+   * came from (FR-RCP-014); the two cards are edited separately.
+   */
+  async copySpecCard(
+    db: Db,
+    fromVersionId: string,
+    toVersionId: string,
+  ): Promise<void> {
+    await db.raw(
+      `INSERT INTO ${S}.rcp_spec_cards
+         (version_id, photo_path, plating_instructions_ar, plating_instructions_en,
+          serving_vessel, prep_time_minutes, cook_time_minutes, updated_by)
+       SELECT ?, photo_path, plating_instructions_ar, plating_instructions_en,
+              serving_vessel, prep_time_minutes, cook_time_minutes, updated_by
+         FROM ${S}.rcp_spec_cards
+        WHERE version_id = ?`,
+      [toVersionId, fromVersionId],
+    );
+  }
+
   ingredientItemIds(db: Db, versionId: string): Promise<string[]> {
     return many<{ inventory_item_id: string }>(
       db

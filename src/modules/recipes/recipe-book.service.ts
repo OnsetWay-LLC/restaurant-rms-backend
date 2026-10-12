@@ -319,6 +319,7 @@ export class RecipeBookService {
       });
 
       await this.repository.copyIngredients(trx, current.id, newId);
+      await this.repository.copySpecCard(trx, current.id, newId);
 
       return newId;
     });
@@ -759,6 +760,7 @@ export class RecipeBookService {
       });
 
       await this.repository.copyIngredients(trx, current.id, versionId);
+      await this.repository.copySpecCard(trx, current.id, versionId);
 
       return recipeId;
     });
