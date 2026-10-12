@@ -4,7 +4,13 @@ import type { DataScope } from '../../../auth/authorization/data-scope';
  * FR-INV-001 — movement types (SRS enum).
  */
 export type StockMovementType =
-  'receive' | 'issue' | 'transfer' | 'adjustment' | 'waste' | 'count';
+  | 'receive'
+  | 'issue'
+  | 'transfer'
+  | 'adjustment'
+  | 'waste'
+  | 'count'
+  | 'production';
 
 /*
  * Phase 1: types accepted by POST /inventory/movements.
@@ -27,6 +33,11 @@ export const STOCK_MOVEMENT_TYPES: StockMovementType[] = [
   'adjustment',
   'waste',
   'count',
+  /*
+   * RCP B-4 — prep batch production (ingredients out, prepared product
+   * in). Posted by the recipes module only.
+   */
+  'production',
 ];
 
 export interface StockMovement {

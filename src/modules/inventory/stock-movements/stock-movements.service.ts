@@ -264,6 +264,36 @@ export interface InternalTransferInput {
 }
 
 /*
+ * RCP B-4 — one production movement inside the caller's transaction.
+ * qty_signed < 0: an ingredient leaves (FEFO over every shelf, blocked
+ * and expired batches skipped). qty_signed > 0: the prepared product
+ * enters as a new batch at unit_cost_base (cost of the consumed
+ * ingredients). No journal entry: stock value moves from one item to
+ * another inside the inventory account.
+ */
+export interface InternalProductionInput {
+  item_id: string;
+  warehouse_id: string;
+  location_id: string | null;
+
+  /*
+   * Base unit.
+   */
+  qty_signed: string;
+
+  /*
+   * Stock in only.
+   */
+  unit_cost_base?: string;
+  batch_no?: string;
+  expiry_date?: string;
+
+  source_type: string;
+  source_ref_id: string;
+  reason: string | null;
+}
+
+/*
  * WHS — POST /inventory/relocations (shelf → shelf, same warehouse).
  */
 export interface RelocationInput {
@@ -582,6 +612,71 @@ export class StockMovementsService {
       assignments: [],
       allowFrozenWarehouse: true,
       allowSystemWarehouse: input.allow_system_warehouse ?? false,
+    });
+  }
+
+  /*
+   * RCP B-4 — see InternalProductionInput. The caller checks permissions;
+   * the data scope is checked on the warehouse like any movement.
+   */
+  async postProductionMovement(
+    trx: Knex.Transaction,
+    input: InternalProductionInput,
+    actorUserId: string,
+    scope: DataScope,
+  ): Promise<StockMovement[]> {
+    const signed = new Decimal(input.qty_signed);
+
+    if (signed.isZero()) {
+      throw new UnprocessableEntityException({
+        code: 'ZERO_QUANTITY_MOVEMENT',
+        message: 'Movement quantity cannot be zero.',
+      });
+    }
+
+    const item = await this.stockMovementsRepository.findItemForMovement(
+      input.item_id,
+    );
+
+    if (!item) {
+      throw this.itemNotFoundOrInactive();
+    }
+
+    const isInflow = signed.gt(0);
+
+    const prepared: PreparedMovement = {
+      item_id: input.item_id,
+      warehouse_id: input.warehouse_id,
+      movement_type: 'production',
+      qty_entered: signed.abs().toFixed(4),
+      uom_entered_id: item.base_uom_id,
+      qty_signed: signed.toFixed(4),
+      reversed_movement_id: null,
+      source_type: input.source_type,
+      source_ref_id: input.source_ref_id,
+      batch_id: null,
+      new_batch:
+        isInflow && input.batch_no && input.expiry_date
+          ? {
+              batch_no: input.batch_no,
+              expiry_date: input.expiry_date,
+              supplier_batch_ref: null,
+            }
+          : null,
+      reason: input.reason,
+      unit_cost_base: isInflow ? (input.unit_cost_base ?? null) : null,
+      original_unit_cost: null,
+      supplier_id: null,
+      location_id: input.location_id,
+      location_exact: input.location_id !== null,
+      fefo_strict: true,
+    };
+
+    return this.postMovement(trx, prepared, {
+      clientGeneratedId: randomUUID(),
+      actorUserId,
+      scope,
+      assignments: [],
     });
   }
 

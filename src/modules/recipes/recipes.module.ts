@@ -5,6 +5,7 @@ import { DatabaseModule } from '../../database/database.module';
 
 import { RestaurantModule } from '../organization/restaurant/restaurant.module';
 import { MenuModule } from '../menu/menu.module';
+import { StockMovementsModule } from '../inventory/stock-movements/stock-movements.module';
 import { UomModule } from '../uom/uom.module';
 
 import { RecipeBookController } from './recipe-book.controller';
@@ -14,13 +15,17 @@ import { RecipeCostingController } from './recipe-costing.controller';
 import { RecipeCostingService } from './recipe-costing.service';
 import { RecipeExtrasController } from './recipe-extras.controller';
 import { RecipeExtrasService } from './recipe-extras.service';
+import { RecipeProductionController } from './recipe-production.controller';
+import { RecipeProductionRepository } from './recipe-production.repository';
+import { RecipeProductionService } from './recipe-production.service';
 import { RecipeSettingsService } from './recipe-settings.service';
 import { RecipesController } from './recipes.controller';
 import { RecipesRepository } from './recipes.repository';
 
 /*
- * RecipesController (settings) is listed first so /recipes/settings is
- * matched before /recipes/:id.
+ * RecipesController (settings) and RecipeProductionController are listed
+ * before RecipeBookController so /recipes/settings and /recipes/production
+ * are matched before /recipes/:id.
  */
 @Module({
   imports: [
@@ -29,9 +34,11 @@ import { RecipesRepository } from './recipes.repository';
     RestaurantModule,
     UomModule,
     MenuModule,
+    StockMovementsModule,
   ],
   controllers: [
     RecipesController,
+    RecipeProductionController,
     RecipeBookController,
     RecipeCostingController,
     RecipeExtrasController,
@@ -43,6 +50,8 @@ import { RecipesRepository } from './recipes.repository';
     RecipeBookService,
     RecipeCostingService,
     RecipeExtrasService,
+    RecipeProductionRepository,
+    RecipeProductionService,
   ],
   exports: [RecipeSettingsService, RecipeBookService, RecipeCostingService],
 })
