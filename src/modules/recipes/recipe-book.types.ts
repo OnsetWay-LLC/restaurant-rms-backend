@@ -14,6 +14,10 @@ export interface Recipe {
   source_recipe_id: string | null;
   status: RecipeStatus;
   current_version_id: string | null;
+  /* B-4b — FR-RCP-012 */
+  auto_86_enabled: boolean;
+  auto_86_updated_by: string | null;
+  auto_86_updated_at: Date | null;
   archived_at: Date | null;
   created_by: string | null;
   updated_by: string | null;

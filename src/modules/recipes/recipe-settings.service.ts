@@ -14,6 +14,7 @@ import type { RecipeSettings, RecipeSettingsView } from './recipes.types';
 const KITCHEN_FIELDS = [
   'approver_role_codes',
   'yield_variance_warning_pts',
+  'auto_86_interval_minutes',
 ] as const;
 const COST_FIELDS = [
   'food_cost_warning_pct',
@@ -161,6 +162,10 @@ export class RecipeSettingsService {
       data.yield_variance_warning_pts = new Decimal(
         dto.yield_variance_warning_pts,
       ).toFixed(2);
+    }
+
+    if (dto.auto_86_interval_minutes !== undefined) {
+      data.auto_86_interval_minutes = dto.auto_86_interval_minutes;
     }
 
     await this.repository.updateSettings({

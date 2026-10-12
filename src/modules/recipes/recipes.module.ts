@@ -8,6 +8,9 @@ import { MenuModule } from '../menu/menu.module';
 import { StockMovementsModule } from '../inventory/stock-movements/stock-movements.module';
 import { UomModule } from '../uom/uom.module';
 
+import { RecipeAvailabilityController } from './recipe-availability.controller';
+import { RecipeAvailabilityRepository } from './recipe-availability.repository';
+import { RecipeAvailabilityService } from './recipe-availability.service';
 import { RecipeBookController } from './recipe-book.controller';
 import { RecipeBookRepository } from './recipe-book.repository';
 import { RecipeBookService } from './recipe-book.service';
@@ -42,6 +45,7 @@ import { RecipesRepository } from './recipes.repository';
   controllers: [
     RecipesController,
     RecipeProductionController,
+    RecipeAvailabilityController,
     RecipeBookController,
     RecipeCostingController,
     RecipeExtrasController,
@@ -58,6 +62,8 @@ import { RecipesRepository } from './recipes.repository';
     RecipeProductionService,
     RecipeSpecCardRepository,
     RecipeSpecCardService,
+    RecipeAvailabilityRepository,
+    RecipeAvailabilityService,
   ],
   exports: [RecipeSettingsService, RecipeBookService, RecipeCostingService],
 })

@@ -21,6 +21,7 @@ import {
   ListProductionQueryDto,
   ProductionPreviewQueryDto,
 } from './dto/production.dto';
+import { RecipeAvailabilityService } from './recipe-availability.service';
 import { RecipeBookRepository } from './recipe-book.repository';
 import type {
   Recipe,
@@ -77,6 +78,7 @@ export class RecipeProductionService {
     private readonly settingsRepository: RecipesRepository,
     private readonly uomConversionService: UomConversionService,
     private readonly stockMovementsService: StockMovementsService,
+    private readonly availabilityService: RecipeAvailabilityService,
   ) {}
 
   /*
@@ -349,6 +351,11 @@ export class RecipeProductionService {
       }
       throw error;
     }
+
+    /*
+     * B-4b — the batch may put items back on sale (automatic 86).
+     */
+    this.availabilityService.runInBackground('production');
 
     return this.get(productionId, scope);
   }

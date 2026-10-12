@@ -5,6 +5,9 @@ export interface RecipeSettings {
   food_cost_critical_pct: string;
   substitute_approval_pct: string;
   yield_variance_warning_pts: string;
+  /* B-4b — automatic 86 check, every N minutes (set by the owner) */
+  auto_86_interval_minutes: number;
+  auto_86_last_run_at: Date | null;
   updated_by: string | null;
   updated_at: Date | null;
 }
