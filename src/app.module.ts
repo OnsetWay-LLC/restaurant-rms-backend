@@ -32,6 +32,7 @@ import { HrShiftSwapsModule } from './modules/hr/shift-swaps/shift-swaps.module'
 import { HrPerformanceModule } from './modules/hr/performance/performance.module';
 import { MenuModule } from './modules/menu/menu.module';
 import { RecipesModule } from './modules/recipes/recipes.module';
+import { TaxModule } from './modules/tax/tax.module';
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -67,6 +68,7 @@ import { RecipesModule } from './modules/recipes/recipes.module';
     HrPerformanceModule,
     MenuModule,
     RecipesModule,
+    TaxModule,
   ],
   controllers: [AppController],
   providers: [AppService],
