@@ -26,6 +26,7 @@ import type { DataScope } from '../../../auth/authorization/data-scope';
 import { CurrentDataScope } from '../../../auth/decorators/data-scope.decorator';
 import { CurrentUser } from '../../../auth/decorators/current-user.decorator';
 import { RequirePermission } from '../../../auth/decorators/require-permission.decorator';
+import { SelfService } from '../../../auth/decorators/self-service.decorator';
 
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
 import { PermissionGuard } from '../../../auth/guards/permission.guard';
@@ -207,7 +208,7 @@ export class DisciplineController {
   }
 
   @Get('hr/me/disciplinary-actions')
-  @RequirePermission('att.check_in.create', { scope: 'any' })
+  @SelfService('att.check_in.create', 'self')
   async myActions(
     @Query() query: ListDisciplinaryQueryDto,
     @CurrentUser() user: AuthenticatedUserContext,
@@ -247,7 +248,7 @@ export class DisciplineController {
    * My monthly sheet with its days (null before HR generates it).
    */
   @Get('attendance/me/monthly-sheets')
-  @RequirePermission('att.check_in.create', { scope: 'any' })
+  @SelfService('att.check_in.create', 'self')
   async mySheet(
     @Query() query: MyPeriodQueryDto,
     @CurrentUser() user: AuthenticatedUserContext,

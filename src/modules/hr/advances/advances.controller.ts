@@ -18,6 +18,7 @@ import type { DataScope } from '../../../auth/authorization/data-scope';
 import { CurrentDataScope } from '../../../auth/decorators/data-scope.decorator';
 import { CurrentUser } from '../../../auth/decorators/current-user.decorator';
 import { RequirePermission } from '../../../auth/decorators/require-permission.decorator';
+import { SelfService } from '../../../auth/decorators/self-service.decorator';
 
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
 import { PermissionGuard } from '../../../auth/guards/permission.guard';
@@ -49,7 +50,7 @@ export class AdvancesController {
   constructor(private readonly advancesService: AdvancesService) {}
 
   @Post('requests')
-  @RequirePermission('hr.advance.create', { scope: 'any' })
+  @SelfService('hr.advance.create', 'target')
   create(
     @Body() dto: CreateAdvanceDto,
     @CurrentUser() user: AuthenticatedUserContext,
@@ -73,7 +74,7 @@ export class AdvancesController {
   }
 
   @Get('me/requests')
-  @RequirePermission('hr.advance.create', { scope: 'any' })
+  @SelfService('hr.advance.create', 'self')
   mine(
     @Query() query: ListAdvancesQueryDto,
     @CurrentUser() user: AuthenticatedUserContext,
@@ -138,7 +139,7 @@ export class AdvancesController {
 
   @Post('requests/:id/actions/cancel')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission('hr.advance.create', { scope: 'any' })
+  @SelfService('hr.advance.create', 'action')
   cancel(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUserContext,

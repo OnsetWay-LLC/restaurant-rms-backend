@@ -17,6 +17,7 @@ import type { DataScope } from '../../../auth/authorization/data-scope';
 import { CurrentDataScope } from '../../../auth/decorators/data-scope.decorator';
 import { CurrentUser } from '../../../auth/decorators/current-user.decorator';
 import { RequirePermission } from '../../../auth/decorators/require-permission.decorator';
+import { SelfService } from '../../../auth/decorators/self-service.decorator';
 
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
 import { PermissionGuard } from '../../../auth/guards/permission.guard';
@@ -46,7 +47,7 @@ export class ShiftSwapsController {
   constructor(private readonly shiftSwapsService: ShiftSwapsService) {}
 
   @Post('shift-swap-requests')
-  @RequirePermission('hr.shift_swap.create', { scope: 'any' })
+  @SelfService('hr.shift_swap.create', 'self')
   create(
     @Body() dto: CreateShiftSwapDto,
     @CurrentUser() user: AuthenticatedUserContext,
@@ -58,7 +59,7 @@ export class ShiftSwapsController {
    * The colleague picker of the employee (no hr.employee.view needed).
    */
   @Get('shift-swap-requests/candidates')
-  @RequirePermission('hr.shift_swap.create', { scope: 'any' })
+  @SelfService('hr.shift_swap.create', 'self')
   candidates(
     @Query() query: SwapCandidatesQueryDto,
     @CurrentUser() user: AuthenticatedUserContext,
@@ -84,7 +85,7 @@ export class ShiftSwapsController {
   }
 
   @Get('me/shift-swap-requests')
-  @RequirePermission('hr.shift_swap.create', { scope: 'any' })
+  @SelfService('hr.shift_swap.create', 'self')
   mine(
     @Query() query: ListShiftSwapsQueryDto,
     @CurrentUser() user: AuthenticatedUserContext,
@@ -99,7 +100,7 @@ export class ShiftSwapsController {
 
   @Post('shift-swap-requests/:id/actions/approve-peer')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission('hr.shift_swap.create', { scope: 'any' })
+  @SelfService('hr.shift_swap.create', 'self')
   approvePeer(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUserContext,
@@ -120,7 +121,7 @@ export class ShiftSwapsController {
 
   @Post('shift-swap-requests/:id/actions/reject')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission('hr.shift_swap.create', { scope: 'any' })
+  @SelfService('hr.shift_swap.create', 'action')
   reject(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: SwapReasonDto,
@@ -132,7 +133,7 @@ export class ShiftSwapsController {
 
   @Post('shift-swap-requests/:id/actions/cancel')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission('hr.shift_swap.create', { scope: 'any' })
+  @SelfService('hr.shift_swap.create', 'self')
   cancel(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUserContext,

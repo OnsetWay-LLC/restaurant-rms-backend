@@ -21,6 +21,7 @@ import type { DataScope } from '../../../auth/authorization/data-scope';
 import { CurrentDataScope } from '../../../auth/decorators/data-scope.decorator';
 import { CurrentUser } from '../../../auth/decorators/current-user.decorator';
 import { RequirePermission } from '../../../auth/decorators/require-permission.decorator';
+import { SelfService } from '../../../auth/decorators/self-service.decorator';
 
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
 import { PermissionGuard } from '../../../auth/guards/permission.guard';
@@ -75,7 +76,7 @@ export class LeavesController {
   /* ------------------------------ leave types --------------------- */
 
   @Get('leave-types')
-  @RequirePermission('att.leave_request.create', { scope: 'any' })
+  @SelfService('att.leave_request.create', 'action')
   getTypes(@Query() query: ListLeaveTypesQueryDto) {
     return this.balancesService.getTypes(query.include_inactive ?? false);
   }
@@ -155,7 +156,7 @@ export class LeavesController {
   }
 
   @Get('me/leave-balances')
-  @RequirePermission('att.leave_request.create', { scope: 'any' })
+  @SelfService('att.leave_request.create', 'self')
   async myBalances(
     @Query() query: BalanceQueryDto,
     @CurrentUser() user: AuthenticatedUserContext,
@@ -166,7 +167,7 @@ export class LeavesController {
   }
 
   @Get('me/leave-ledger')
-  @RequirePermission('att.leave_request.create', { scope: 'any' })
+  @SelfService('att.leave_request.create', 'self')
   async myLedger(
     @Query() query: LedgerQueryDto,
     @CurrentUser() user: AuthenticatedUserContext,
@@ -183,7 +184,7 @@ export class LeavesController {
 
   @Post('leave-requests')
   @HttpCode(HttpStatus.CREATED)
-  @RequirePermission('att.leave_request.create', { scope: 'any' })
+  @SelfService('att.leave_request.create', 'target')
   createLeave(
     @Body() dto: CreateLeaveRequestDto,
     @CurrentUser() user: AuthenticatedUserContext,
@@ -192,7 +193,7 @@ export class LeavesController {
   }
 
   @Get('me/leave-requests')
-  @RequirePermission('att.leave_request.create', { scope: 'any' })
+  @SelfService('att.leave_request.create', 'self')
   async myLeaves(
     @Query() query: ListLeaveRequestsQueryDto,
     @CurrentUser() user: AuthenticatedUserContext,
@@ -253,7 +254,7 @@ export class LeavesController {
 
   @Post('leave-requests/:id/cancel')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission('att.leave_request.create', { scope: 'any' })
+  @SelfService('att.leave_request.create', 'action')
   cancelLeave(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUserContext,
@@ -265,7 +266,7 @@ export class LeavesController {
 
   @Post('short-leave-requests')
   @HttpCode(HttpStatus.CREATED)
-  @RequirePermission('att.short_leave.create', { scope: 'any' })
+  @SelfService('att.short_leave.create', 'target')
   createShort(
     @Body() dto: CreateShortLeaveDto,
     @CurrentUser() user: AuthenticatedUserContext,
@@ -274,7 +275,7 @@ export class LeavesController {
   }
 
   @Get('me/short-leave-requests')
-  @RequirePermission('att.short_leave.create', { scope: 'any' })
+  @SelfService('att.short_leave.create', 'self')
   async myShort(
     @Query() query: ListLeaveRequestsQueryDto,
     @CurrentUser() user: AuthenticatedUserContext,
@@ -327,7 +328,7 @@ export class LeavesController {
 
   @Post('short-leave-requests/:id/cancel')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission('att.short_leave.create', { scope: 'any' })
+  @SelfService('att.short_leave.create', 'action')
   cancelShort(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUserContext,

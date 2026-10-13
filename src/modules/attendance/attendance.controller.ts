@@ -22,6 +22,7 @@ import type { DataScope } from '../../auth/authorization/data-scope';
 import { CurrentDataScope } from '../../auth/decorators/data-scope.decorator';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { RequirePermission } from '../../auth/decorators/require-permission.decorator';
+import { SelfService } from '../../auth/decorators/self-service.decorator';
 
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { PermissionGuard } from '../../auth/guards/permission.guard';
@@ -200,7 +201,7 @@ export class AttendanceController {
 
   @Post('check-ins')
   @HttpCode(HttpStatus.CREATED)
-  @RequirePermission('att.check_in.create', { scope: 'any' })
+  @SelfService('att.check_in.create', 'self')
   punch(
     @Body() dto: CreateCheckInDto,
     @CurrentUser() currentUser: AuthenticatedUserContext,
@@ -213,7 +214,7 @@ export class AttendanceController {
   }
 
   @Get('me/today')
-  @RequirePermission('att.check_in.create', { scope: 'any' })
+  @SelfService('att.check_in.create', 'self')
   myToday(@CurrentUser() currentUser: AuthenticatedUserContext) {
     return this.punchesService.myToday(currentUser.claims.sub);
   }
@@ -222,7 +223,7 @@ export class AttendanceController {
    * My schedule (the employee has no att.shift.view).
    */
   @Get('me/shift-assignments')
-  @RequirePermission('att.check_in.create', { scope: 'any' })
+  @SelfService('att.check_in.create', 'self')
   async myShiftAssignments(
     @Query() query: MyRangeQueryDto,
     @CurrentUser() currentUser: AuthenticatedUserContext,
@@ -242,7 +243,7 @@ export class AttendanceController {
   }
 
   @Get('me/check-ins')
-  @RequirePermission('att.check_in.create', { scope: 'any' })
+  @SelfService('att.check_in.create', 'self')
   myCheckIns(
     @Query() query: MyRangeQueryDto,
     @CurrentUser() currentUser: AuthenticatedUserContext,
@@ -263,7 +264,7 @@ export class AttendanceController {
 
   @Post('correction-requests')
   @HttpCode(HttpStatus.CREATED)
-  @RequirePermission('att.correction.create', { scope: 'any' })
+  @SelfService('att.correction.create', 'self')
   createCorrection(
     @Body() dto: CreateCorrectionDto,
     @CurrentUser() currentUser: AuthenticatedUserContext,
@@ -276,7 +277,7 @@ export class AttendanceController {
   }
 
   @Get('me/correction-requests')
-  @RequirePermission('att.correction.create', { scope: 'any' })
+  @SelfService('att.correction.create', 'self')
   myCorrections(
     @Query() query: ListApprovalsQueryDto,
     @CurrentUser() currentUser: AuthenticatedUserContext,

@@ -184,7 +184,7 @@ export class PermissionGuard implements CanActivate {
    * - otherwise → union of branches with ALLOW and without DENY.
    * Station assignments do not grant branch-wide data visibility.
    */
-  private resolveDataScope(
+  resolveDataScope(
     assignments: AuthorizationAssignment[],
     permissionCode: string,
   ): DataScope {
