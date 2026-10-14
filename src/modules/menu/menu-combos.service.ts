@@ -18,6 +18,7 @@ import {
 
 import { MenuCombosRepository } from './menu-combos.repository';
 import type { Combo, ComboDetail } from './menu-combos.types';
+import { TaxGroupLookupService } from '../tax/tax-group-lookup.service';
 import { MenuRepository } from './menu.repository';
 
 function isUniqueViolation(error: unknown): boolean {
@@ -38,6 +39,7 @@ export class MenuCombosService {
   constructor(
     private readonly repository: MenuCombosRepository,
     private readonly menuRepository: MenuRepository,
+    private readonly taxGroups: TaxGroupLookupService,
   ) {}
 
   async list(query: ListCombosQueryDto): Promise<ComboDetail[]> {
@@ -70,6 +72,8 @@ export class MenuCombosService {
       dto.branch_id ?? null,
     );
     const status = dto.status ?? 'draft';
+    const taxGroupCode =
+      (await this.taxGroups.normalize(dto.default_tax_group_code)) ?? null;
 
     const id = await this.repository.knex.transaction(async (trx) => {
       const comboId = await this.repository.insertCombo(trx, {
@@ -78,7 +82,7 @@ export class MenuCombosService {
         base_price: new Decimal(dto.base_price).toFixed(4),
         category_id: dto.category_id ?? null,
         branch_id: branchId,
-        default_tax_group_code: dto.default_tax_group_code?.trim() || null,
+        default_tax_group_code: taxGroupCode,
         status,
         sort_order: dto.sort_order ?? 0,
         is_featured: dto.is_featured ?? false,
@@ -104,6 +108,10 @@ export class MenuCombosService {
     dto: UpdateComboDto,
     actorUserId: string,
   ): Promise<ComboDetail> {
+    const taxGroupCode = await this.taxGroups.normalize(
+      dto.default_tax_group_code,
+    );
+
     await this.repository.knex.transaction(async (trx) => {
       const combo = await this.lock(trx, id);
       const data: Record<string, unknown> = {};
@@ -113,9 +121,8 @@ export class MenuCombosService {
         data.description = dto.description?.trim() || null;
       if (dto.base_price !== undefined)
         data.base_price = new Decimal(dto.base_price).toFixed(4);
-      if (dto.default_tax_group_code !== undefined)
-        data.default_tax_group_code =
-          dto.default_tax_group_code?.trim() || null;
+      if (taxGroupCode !== undefined)
+        data.default_tax_group_code = taxGroupCode;
       if (dto.sort_order !== undefined) data.sort_order = dto.sort_order;
       if (dto.is_featured !== undefined) data.is_featured = dto.is_featured;
       if (dto.badge_label !== undefined)

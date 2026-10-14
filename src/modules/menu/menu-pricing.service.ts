@@ -17,6 +17,9 @@ import type {
   ItemTaxGroups,
   SalesChannel,
 } from './menu-config.types';
+import { TaxGroupLookupService } from '../tax/tax-group-lookup.service';
+
+import { categoryTaxGroup } from './menu-tax.helpers';
 import { MenuRepository } from './menu.repository';
 import type { MenuItem } from './menu.types';
 
@@ -42,6 +45,7 @@ export class MenuPricingService {
   constructor(
     private readonly repository: MenuConfigRepository,
     private readonly menuRepository: MenuRepository,
+    private readonly taxGroupLookup: TaxGroupLookupService,
   ) {}
 
   async prices(itemId: string): Promise<ItemPrices> {
@@ -209,10 +213,16 @@ export class MenuPricingService {
   async taxGroups(itemId: string): Promise<ItemTaxGroups> {
     const item = await this.loadItem(itemId);
     const rows = await this.repository.listTaxGroups([itemId]);
+    const categoryCode = categoryTaxGroup(
+      await this.menuRepository.listCategories(true),
+      item.category_id,
+    );
+    const fallback = item.default_tax_group_code ?? categoryCode;
 
     return {
       item_id: item.id,
       default_tax_group_code: item.default_tax_group_code,
+      category_tax_group_code: categoryCode,
       channels: SALES_CHANNELS.map((channel) => {
         const own =
           rows.find((row) => row.channel === channel)?.tax_group_code ?? null;
@@ -220,7 +230,7 @@ export class MenuPricingService {
         return {
           channel,
           tax_group_code: own,
-          effective_tax_group_code: own ?? item.default_tax_group_code,
+          effective_tax_group_code: own ?? fallback,
         };
       }),
     };
@@ -235,12 +245,17 @@ export class MenuPricingService {
     const channel = assertChannel(channelParam);
 
     await this.loadItem(itemId);
-    await this.repository.upsertTaxGroup(
-      itemId,
-      channel,
-      code.trim(),
-      actorUserId,
-    );
+
+    const checked = await this.taxGroupLookup.normalize(code);
+
+    if (!checked) {
+      throw new UnprocessableEntityException({
+        code: 'TAX_GROUP_REQUIRED',
+        message: 'tax_group_code is required; use DELETE to remove it.',
+      });
+    }
+
+    await this.repository.upsertTaxGroup(itemId, channel, checked, actorUserId);
 
     return this.taxGroups(itemId);
   }

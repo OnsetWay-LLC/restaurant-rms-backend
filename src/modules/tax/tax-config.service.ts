@@ -21,7 +21,6 @@ import type {
   BranchTaxView,
   ChannelGroup,
   SetupIssue,
-  TaxChannel,
   TaxSettings,
   TaxSettingsView,
 } from './tax.types';
@@ -429,6 +428,8 @@ export class TaxConfigService {
       }
     }
 
+    await this.menuIssues(issues, settings.tax_basis, groups);
+
     if (!settings.tax_period_months) {
       issues.push({
         severity: 'warning',
@@ -441,6 +442,68 @@ export class TaxConfigService {
       ready: !issues.some((issue) => issue.severity === 'error'),
       issues,
     };
+  }
+
+  /*
+   * Menu codes that are not an active tax group, and (basis item)
+   * active items without a group on the item, a channel or a category.
+   */
+  private async menuIssues(
+    issues: SetupIssue[],
+    basis: TaxSettings['tax_basis'],
+    groups: { code: string }[],
+  ): Promise<void> {
+    const active = new Set(groups.map((group) => group.code));
+    const menu = await this.repository.menuTaxCodes();
+    const used = [
+      ...menu.categories.map((row) => row.tax_group_code),
+      ...menu.items.map((row) => row.default_tax_group_code),
+      ...menu.channels.map((row) => row.tax_group_code),
+      ...menu.combos.map((row) => row.tax_group_code),
+    ].filter((code): code is string => code !== null);
+    const unknown = [...new Set(used.filter((code) => !active.has(code)))];
+
+    if (unknown.length > 0) {
+      issues.push({
+        severity: 'warning',
+        code: 'MENU_TAX_GROUP_UNKNOWN',
+        message:
+          'The menu uses tax group codes that do not exist or are inactive.',
+        codes: unknown,
+      });
+    }
+
+    if (basis !== 'item') return;
+
+    const categories = new Map(menu.categories.map((row) => [row.id, row]));
+    const withChannel = new Set(menu.channels.map((row) => row.item_id));
+    const fromCategory = (id: string): string | null => {
+      let current = categories.get(id);
+
+      for (let depth = 0; current && depth < 10; depth += 1) {
+        if (current.tax_group_code) return current.tax_group_code;
+        current = current.parent_category_id
+          ? categories.get(current.parent_category_id)
+          : undefined;
+      }
+
+      return null;
+    };
+    const missing = menu.items.filter(
+      (item) =>
+        !item.default_tax_group_code &&
+        !withChannel.has(item.id) &&
+        !fromCategory(item.category_id),
+    ).length;
+
+    if (missing > 0) {
+      issues.push({
+        severity: 'warning',
+        code: 'MENU_ITEM_WITHOUT_TAX_GROUP',
+        message: `${missing} active menu item(s) have no tax group on the item or its category.`,
+        count: missing,
+      });
+    }
   }
 
   /* ------------------------------ change log ---------------------- */

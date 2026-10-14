@@ -151,6 +151,8 @@ export interface SetupIssue {
   channel?: string;
   tax_group_code?: string;
   country_code?: string;
+  count?: number;
+  codes?: string[];
 }
 
 export interface AuditRow {

@@ -11,6 +11,7 @@ import {
   IsUUID,
   MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
@@ -35,6 +36,15 @@ export class CreateCategoryDto {
   @IsInt()
   @Min(0)
   sort_order?: number;
+
+  /*
+   * An active tax group (GET /tax/groups). Items without their own
+   * group use it (sub-categories use the nearest parent's).
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  tax_group_code?: string;
 }
 
 export class UpdateCategoryDto {
@@ -52,6 +62,15 @@ export class UpdateCategoryDto {
   @IsOptional()
   @IsIn(['active', 'inactive'])
   status?: 'active' | 'inactive';
+
+  /*
+   * null clears it.
+   */
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsString()
+  @MaxLength(40)
+  tax_group_code?: string | null;
 }
 
 export class SortEntryDto {

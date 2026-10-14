@@ -100,6 +100,11 @@ export interface ItemAvailability {
 export interface ItemTaxGroups {
   item_id: string;
   default_tax_group_code: string | null;
+  /*
+   * From the category (or its nearest parent) — used when the item has
+   * no group of its own (decision 2026-10-13).
+   */
+  category_tax_group_code: string | null;
   channels: {
     channel: SalesChannel;
     tax_group_code: string | null;

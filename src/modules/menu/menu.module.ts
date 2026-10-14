@@ -4,6 +4,7 @@ import { AuthModule } from '../../auth/auth.module';
 import { DatabaseModule } from '../../database/database.module';
 
 import { RestaurantModule } from '../organization/restaurant/restaurant.module';
+import { TaxModule } from '../tax/tax.module';
 
 import { MenuAvailabilityService } from './menu-availability.service';
 import { MenuBranchService } from './menu-branch.service';
@@ -20,7 +21,7 @@ import { MenuPricingService } from './menu-pricing.service';
 import { MenuRepository } from './menu.repository';
 
 @Module({
-  imports: [DatabaseModule, AuthModule, RestaurantModule],
+  imports: [DatabaseModule, AuthModule, RestaurantModule, TaxModule],
   controllers: [MenuController, MenuConfigController, MenuCombosController],
   providers: [
     MenuRepository,

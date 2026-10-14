@@ -14,6 +14,8 @@ import {
 } from './dto/item.dto';
 import { ReorderDto } from './dto/category.dto';
 
+import { TaxGroupLookupService } from '../tax/tax-group-lookup.service';
+
 import { removeMenuImage, saveMenuImage } from './menu-image-storage';
 import { MenuModifiersService } from './menu-modifiers.service';
 import { MenuRepository } from './menu.repository';
@@ -47,6 +49,7 @@ export class MenuItemsService {
   constructor(
     private readonly repository: MenuRepository,
     private readonly modifiersService: MenuModifiersService,
+    private readonly taxGroups: TaxGroupLookupService,
   ) {}
 
   async list(query: ListItemsQueryDto): Promise<{
@@ -136,6 +139,9 @@ export class MenuItemsService {
       });
     }
 
+    const taxGroupCode =
+      (await this.taxGroups.normalize(dto.default_tax_group_code)) ?? null;
+
     const id = await this.insertOrConflict(() =>
       this.repository.insertItem(this.repository.knex, {
         name: dto.name.trim(),
@@ -144,7 +150,7 @@ export class MenuItemsService {
         branch_id: branchId,
         sku: dto.sku?.trim() || null,
         ...values,
-        default_tax_group_code: dto.default_tax_group_code?.trim() || null,
+        default_tax_group_code: taxGroupCode,
         status,
         sort_order: dto.sort_order ?? 0,
         is_featured: dto.is_featured ?? false,
@@ -173,7 +179,9 @@ export class MenuItemsService {
       data.description = dto.description?.trim() || null;
     if (dto.sku !== undefined) data.sku = dto.sku?.trim() || null;
     if (dto.default_tax_group_code !== undefined)
-      data.default_tax_group_code = dto.default_tax_group_code?.trim() || null;
+      data.default_tax_group_code = await this.taxGroups.normalize(
+        dto.default_tax_group_code,
+      );
     if (dto.sort_order !== undefined) data.sort_order = dto.sort_order;
     if (dto.is_featured !== undefined) data.is_featured = dto.is_featured;
     if (dto.badge_label !== undefined)

@@ -15,6 +15,7 @@ import { MenuConfigRepository } from './menu-config.repository';
 import type { SalesChannel } from './menu-config.types';
 import { MenuModifiersService } from './menu-modifiers.service';
 import { MenuPricingService } from './menu-pricing.service';
+import { categoryTaxGroup } from './menu-tax.helpers';
 import { MenuRepository } from './menu.repository';
 
 /*
@@ -66,6 +67,7 @@ export class MenuBranchService {
       branchId,
     );
     const taxRows = await this.configRepository.listTaxGroups(ids);
+    const taxCategories = await this.menuRepository.listCategories(true);
     const links = await this.combosRepository.listLinksForItems(ids);
     const groups = await this.modifiersService.list(false, [
       ...new Set(links.map((link) => link.modifier_group_id)),
@@ -142,7 +144,9 @@ export class MenuBranchService {
         tax_group_code:
           taxRows.find(
             (row) => row.item_id === item.id && row.channel === channel,
-          )?.tax_group_code ?? item.default_tax_group_code,
+          )?.tax_group_code ??
+          item.default_tax_group_code ??
+          categoryTaxGroup(taxCategories, item.category_id),
         available: reason === null,
         unavailable_reason: reason,
         modifier_groups: modifierGroups,
@@ -249,6 +253,7 @@ export class MenuBranchService {
       status: 'active',
       branch_id: branchId,
     });
+    const taxCategories = await this.menuRepository.listCategories(true);
     const slots = await this.combosRepository.listSlots(
       this.combosRepository.knex,
       combos.map((combo) => combo.id),
@@ -292,7 +297,9 @@ export class MenuBranchService {
         description: combo.description,
         category_id: combo.category_id,
         base_price: combo.base_price,
-        tax_group_code: combo.default_tax_group_code,
+        tax_group_code:
+          combo.default_tax_group_code ??
+          categoryTaxGroup(taxCategories, combo.category_id),
         sort_order: combo.sort_order,
         is_featured: combo.is_featured,
         badge_label: combo.badge_label,

@@ -11,6 +11,8 @@ import {
   UpdateCategoryDto,
 } from './dto/category.dto';
 
+import { TaxGroupLookupService } from '../tax/tax-group-lookup.service';
+
 import { MenuRepository } from './menu.repository';
 import type { MenuCategory, MenuCategoryNode } from './menu.types';
 
@@ -20,7 +22,10 @@ import type { MenuCategory, MenuCategoryNode } from './menu.types';
  */
 @Injectable()
 export class MenuCategoriesService {
-  constructor(private readonly repository: MenuRepository) {}
+  constructor(
+    private readonly repository: MenuRepository,
+    private readonly taxGroups: TaxGroupLookupService,
+  ) {}
 
   async tree(
     branchId: string | undefined,
@@ -107,12 +112,16 @@ export class MenuCategoriesService {
       branchId = parent.branch_id ?? branchId;
     }
 
+    const taxGroupCode =
+      (await this.taxGroups.normalize(dto.tax_group_code)) ?? null;
+
     const id = await this.repository.insertCategory({
       name: dto.name.trim(),
       parent_category_id: dto.parent_category_id ?? null,
       branch_id: branchId,
       level,
       sort_order: dto.sort_order ?? 0,
+      tax_group_code: taxGroupCode,
       created_by: actorUserId,
     });
 
@@ -129,6 +138,8 @@ export class MenuCategoriesService {
 
     if (dto.name !== undefined) data.name = dto.name.trim();
     if (dto.sort_order !== undefined) data.sort_order = dto.sort_order;
+    if (dto.tax_group_code !== undefined)
+      data.tax_group_code = await this.taxGroups.normalize(dto.tax_group_code);
 
     if (dto.status !== undefined && dto.status !== category.status) {
       if (dto.status === 'active' && category.parent_category_id) {

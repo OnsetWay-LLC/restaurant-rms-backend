@@ -291,7 +291,10 @@ export class TaxRepository {
     db: Db = this.knex,
   ): Promise<TaxGroup | undefined> {
     return first(
-      db.from(`${S}.tax_groups`).select('id', 'code').where({ code }),
+      db
+        .from(`${S}.tax_groups`)
+        .select('id', 'code', 'tax_treatment', 'is_active')
+        .where({ code }),
     );
   }
 
@@ -373,13 +376,11 @@ export class TaxRepository {
     if (!filter.include_cancelled || filter.as_of)
       query.whereNull('r.cancelled_at');
     if (filter.as_of) {
-      query
-        .where('r.effective_from', '<=', filter.as_of)
-        .andWhere((q) =>
-          q
-            .whereNull('r.effective_to')
-            .orWhere('r.effective_to', '>=', filter.as_of as string),
-        );
+      query.where('r.effective_from', '<=', filter.as_of).andWhere((q) => {
+        void q
+          .whereNull('r.effective_to')
+          .orWhere('r.effective_to', '>=', filter.as_of as string);
+      });
     }
 
     return many(query);
@@ -446,9 +447,9 @@ export class TaxRepository {
         .where({ tax_group_id: groupId, country_code: countryCode })
         .whereNull('cancelled_at')
         .where('effective_from', '<=', date)
-        .andWhere((q) =>
-          q.whereNull('effective_to').orWhere('effective_to', '>=', date),
-        ),
+        .andWhere((q) => {
+          void q.whereNull('effective_to').orWhere('effective_to', '>=', date);
+        }),
     );
 
     return row?.rate_value ?? null;
@@ -510,15 +511,13 @@ export class TaxRepository {
 
     if (filter.branch_id) query.where('r.branch_id', filter.branch_id);
     if (filter.current_only) {
-      query
-        .whereNull('r.cancelled_at')
-        .andWhere((q) =>
-          q
-            .whereNull('r.effective_to')
-            .orWhereRaw(
-              'r.effective_to >= (now() AT TIME ZONE b.timezone_code)::date',
-            ),
-        );
+      query.whereNull('r.cancelled_at').andWhere((q) => {
+        void q
+          .whereNull('r.effective_to')
+          .orWhereRaw(
+            'r.effective_to >= (now() AT TIME ZONE b.timezone_code)::date',
+          );
+      });
     }
 
     return many(query);
@@ -587,9 +586,9 @@ export class TaxRepository {
         .where({ branch_id: branchId, tax_group_id: groupId })
         .whereNull('cancelled_at')
         .where('effective_from', '<=', date)
-        .andWhere((q) =>
-          q.whereNull('effective_to').orWhere('effective_to', '>=', date),
-        ),
+        .andWhere((q) => {
+          void q.whereNull('effective_to').orWhere('effective_to', '>=', date);
+        }),
     );
 
     return row ?? null;
@@ -654,6 +653,60 @@ export class TaxRepository {
       .insert({ channel, ...data })
       .onConflict('channel')
       .merge(data);
+  }
+
+  /* ------------------------------ menu links ---------------------- */
+
+  /*
+   * Tax group codes used by the menu (setup status).
+   */
+  async menuTaxCodes(): Promise<{
+    categories: {
+      id: string;
+      parent_category_id: string | null;
+      tax_group_code: string | null;
+    }[];
+    items: {
+      id: string;
+      category_id: string;
+      default_tax_group_code: string | null;
+    }[];
+    channels: { item_id: string; tax_group_code: string }[];
+    combos: { tax_group_code: string | null }[];
+  }> {
+    const categories = await many<{
+      id: string;
+      parent_category_id: string | null;
+      tax_group_code: string | null;
+    }>(
+      this.knex
+        .from(`${S}.mnu_categories`)
+        .select('id', 'parent_category_id', 'tax_group_code'),
+    );
+    const items = await many<{
+      id: string;
+      category_id: string;
+      default_tax_group_code: string | null;
+    }>(
+      this.knex
+        .from(`${S}.mnu_items`)
+        .select('id', 'category_id', 'default_tax_group_code')
+        .where({ status: 'active' }),
+    );
+    const channels = await many<{ item_id: string; tax_group_code: string }>(
+      this.knex
+        .from(`${S}.mnu_item_tax_groups`)
+        .select('item_id', 'tax_group_code'),
+    );
+
+    const combos = await many<{ tax_group_code: string | null }>(
+      this.knex
+        .from(`${S}.mnu_combos`)
+        .select('default_tax_group_code as tax_group_code')
+        .where({ status: 'active' }),
+    );
+
+    return { categories, items, channels, combos };
   }
 
   /* ------------------------------ audit --------------------------- */
