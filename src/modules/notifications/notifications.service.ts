@@ -171,4 +171,18 @@ export class NotificationsService {
   userOfEmployee(db: Db, employeeId: string): Promise<string | null> {
     return this.repository.userOfEmployee(db, employeeId);
   }
+
+  /*
+   * Name of the employee and his user (null when not linked).
+   */
+  employeeInfo(
+    db: Db,
+    employeeId: string,
+  ): Promise<{ name: string; user_id: string | null } | null> {
+    return this.repository.employeeInfo(db, employeeId);
+  }
+
+  branchCurrency(db: Db, branchId: string): Promise<string | null> {
+    return this.repository.branchCurrency(db, branchId);
+  }
 }

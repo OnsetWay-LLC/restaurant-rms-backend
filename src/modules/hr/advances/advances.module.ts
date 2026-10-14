@@ -4,6 +4,7 @@ import { AuthModule } from '../../../auth/auth.module';
 import { DatabaseModule } from '../../../database/database.module';
 
 import { AccountingModule } from '../../accounting/accounting.module';
+import { NotificationsModule } from '../../notifications/notifications.module';
 import { RestaurantModule } from '../../organization/restaurant/restaurant.module';
 
 import { AdvanceDeductionsService } from './advance-deductions.service';
@@ -12,7 +13,13 @@ import { AdvancesRepository } from './advances.repository';
 import { AdvancesService } from './advances.service';
 
 @Module({
-  imports: [DatabaseModule, AuthModule, RestaurantModule, AccountingModule],
+  imports: [
+    DatabaseModule,
+    AuthModule,
+    RestaurantModule,
+    NotificationsModule,
+    AccountingModule,
+  ],
   controllers: [AdvancesController],
   providers: [AdvancesRepository, AdvancesService, AdvanceDeductionsService],
   exports: [AdvanceDeductionsService],

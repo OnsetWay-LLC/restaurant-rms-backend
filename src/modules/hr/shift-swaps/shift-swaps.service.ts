@@ -12,6 +12,8 @@ import type { DataScope } from '../../../auth/authorization/data-scope';
 import type { AuthorizationAssignment } from '../../../auth/authorization/authorization.types';
 import { hasPermissionForBranch } from '../../../auth/authorization/permission-check';
 
+import { NotificationsService } from '../../notifications/notifications.service';
+
 import { CreateShiftSwapDto } from './dto/create-shift-swap.dto';
 import { ListShiftSwapsQueryDto } from './dto/list-shift-swaps-query.dto';
 
@@ -48,7 +50,10 @@ function isUniqueViolation(error: unknown): boolean {
  */
 @Injectable()
 export class ShiftSwapsService {
-  constructor(private readonly repository: ShiftSwapsRepository) {}
+  constructor(
+    private readonly repository: ShiftSwapsRepository,
+    private readonly notifications: NotificationsService,
+  ) {}
 
   async create(
     dto: CreateShiftSwapDto,
@@ -110,7 +115,7 @@ export class ShiftSwapsService {
 
         await this.validateSwap(trx, mine, target.id, theirs);
 
-        return this.repository.insertRequest(trx, {
+        const newId = await this.repository.insertRequest(trx, {
           branch_id: mine.branch_id,
           requester_employee_id: ownId,
           requester_assignment_id: mine.id,
@@ -120,6 +125,23 @@ export class ShiftSwapsService {
           expires_at: new Date(Date.now() + EXPIRY_HOURS * 3600000),
           created_by: actor.userId,
         });
+
+        await this.notifySwap(
+          trx,
+          {
+            id: newId,
+            branch_id: mine.branch_id,
+            requester_employee_id: ownId,
+            requester_assignment_id: mine.id,
+            target_employee_id: target.id,
+            target_assignment_id: theirs?.id ?? null,
+          },
+          'swap.requested_to_me',
+          { target: true },
+          actor.userId,
+        );
+
+        return newId;
       })
       .catch((error: unknown) => {
         if (isUniqueViolation(error)) {
@@ -266,6 +288,22 @@ export class ShiftSwapsService {
         status: 'pending_manager_approval',
         target_decided_at: new Date(),
       });
+
+      await this.notifications.resolve(trx, { kind: 'shift_swap', id });
+      await this.notifySwap(
+        trx,
+        request,
+        'swap.peer_accepted',
+        { requester: true },
+        actor.userId,
+      );
+      await this.notifySwap(
+        trx,
+        request,
+        'swap.pending_manager',
+        { approvers: true },
+        actor.userId,
+      );
     });
 
     return this.getView(id);
@@ -337,6 +375,15 @@ export class ShiftSwapsService {
         manager_decided_by: actor.userId,
         manager_decided_at: new Date(),
       });
+
+      await this.notifications.resolve(trx, { kind: 'shift_swap', id });
+      await this.notifySwap(
+        trx,
+        request,
+        'swap.approved',
+        { requester: true, target: true },
+        actor.userId,
+      );
     });
 
     return this.getView(id);
@@ -387,6 +434,28 @@ export class ShiftSwapsService {
         rejection_reason: reason.trim(),
         rejected_by: actor.userId,
       });
+
+      await this.notifications.resolve(trx, { kind: 'shift_swap', id });
+
+      if (request.status === 'pending_target_approval') {
+        await this.notifySwap(
+          trx,
+          request,
+          'swap.peer_rejected',
+          { requester: true },
+          actor.userId,
+          reason,
+        );
+      } else {
+        await this.notifySwap(
+          trx,
+          request,
+          'swap.rejected',
+          { requester: true, target: true },
+          actor.userId,
+          reason,
+        );
+      }
     });
 
     return this.getView(id);
@@ -411,12 +480,85 @@ export class ShiftSwapsService {
       ]);
 
       await this.repository.updateRequest(trx, id, { status: 'cancelled' });
+
+      await this.notifications.resolve(trx, { kind: 'shift_swap', id });
+      await this.notifySwap(
+        trx,
+        request,
+        'swap.cancelled',
+        { target: true },
+        actor.userId,
+      );
     });
 
     return this.getView(id);
   }
 
   /* ------------------------------ helpers ------------------------- */
+
+  /*
+   * NTF: requester / colleague / branch approvers (hr.shift_swap.approve).
+   */
+  private async notifySwap(
+    trx: Knex.Transaction,
+    request: Pick<
+      ShiftSwapRequest,
+      | 'id'
+      | 'branch_id'
+      | 'requester_employee_id'
+      | 'requester_assignment_id'
+      | 'target_employee_id'
+      | 'target_assignment_id'
+    >,
+    type: string,
+    to: { requester?: boolean; target?: boolean; approvers?: boolean },
+    actorUserId: string,
+    reason?: string | null,
+  ): Promise<void> {
+    const requester = await this.notifications.employeeInfo(
+      trx,
+      request.requester_employee_id,
+    );
+    const target = await this.notifications.employeeInfo(
+      trx,
+      request.target_employee_id,
+    );
+    const shift = await this.repository.findAssignment(
+      trx,
+      request.requester_assignment_id,
+    );
+
+    await this.notifications.notify(trx, {
+      type,
+      params: {
+        requester_name: requester?.name ?? null,
+        target_name: target?.name ?? null,
+        kind: request.target_assignment_id ? 'exchange' : 'cover',
+        shift_date: shift?.work_date ?? null,
+        reason: reason?.trim() || null,
+      },
+      entity: {
+        kind: 'shift_swap',
+        id: request.id,
+        label: shift?.work_date ?? null,
+      },
+      branchId: request.branch_id,
+      actorUserId,
+      recipients: {
+        userIds: [
+          to.requester ? requester?.user_id : null,
+          to.target ? target?.user_id : null,
+        ],
+        permissions: to.approvers
+          ? [{ code: 'hr.shift_swap.approve', branchId: request.branch_id }]
+          : [],
+      },
+      groupKey: to.approvers
+        ? `swap.pending_manager:${request.branch_id}`
+        : undefined,
+      dedupeKey: `${type}:${request.id}`,
+    });
+  }
 
   /*
    * Future shifts only, no punches, months still open, and no time

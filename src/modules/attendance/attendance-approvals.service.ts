@@ -6,6 +6,8 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 
+import type { Knex } from 'knex';
+
 import { assertBranchInScope } from '../../auth/authorization/data-scope';
 import type { DataScope } from '../../auth/authorization/data-scope';
 import { hasPermissionForBranch } from '../../auth/authorization/permission-check';
@@ -14,10 +16,13 @@ import type { AuthorizationAssignment } from '../../auth/authorization/authoriza
 import { CreateCorrectionDto } from './dto/create-correction.dto';
 import { ListApprovalsQueryDto } from './dto/list-approvals-query.dto';
 
+import { NotificationsService } from '../notifications/notifications.service';
+
 import { AttendanceRepository } from './attendance.repository';
 import { AttendancePunchesService } from './attendance-punches.service';
 import { AttendanceSummaryService } from './attendance-summary.service';
 import type {
+  CorrectionRequest,
   CorrectionRequestView,
   OvertimeRecordView,
   Paged,
@@ -40,6 +45,7 @@ export class AttendanceApprovalsService {
     private readonly repository: AttendanceRepository,
     private readonly punchesService: AttendancePunchesService,
     private readonly summaryService: AttendanceSummaryService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /* ------------------------------ corrections --------------------- */
@@ -137,6 +143,25 @@ export class AttendanceApprovalsService {
       created_by: userId,
     });
 
+    await this.notifications.notifySafe({
+      type: 'correction.pending',
+      params: {
+        employee_name: employee.full_name,
+        work_date: dto.work_date,
+        direction: dto.requested_direction,
+      },
+      entity: { kind: 'correction_request', id, label: dto.work_date },
+      branchId: employee.branch_id,
+      actorUserId: userId,
+      recipients: {
+        permissions: [
+          { code: 'att.correction.approve', branchId: employee.branch_id },
+        ],
+      },
+      groupKey: `correction.pending:${employee.branch_id}`,
+      dedupeKey: `correction.pending:${id}`,
+    });
+
     return this.getCorrectionView(id);
   }
 
@@ -210,6 +235,8 @@ export class AttendanceApprovalsService {
         created_check_in_id: created.id,
       });
 
+      await this.notifyCorrection(trx, request, userId, 'approved', null);
+
       await this.summaryService.computeDay(
         trx,
         request.employee_id,
@@ -244,6 +271,8 @@ export class AttendanceApprovalsService {
         decided_at: new Date(),
         rejection_reason: reason.trim(),
       });
+
+      await this.notifyCorrection(trx, request, userId, 'rejected', reason);
     });
 
     return this.getCorrectionView(id);
@@ -301,6 +330,8 @@ export class AttendanceApprovalsService {
         rejection_reason: reason,
         updated_at: new Date(),
       });
+
+      await this.notifications.resolve(trx, { kind: 'overtime_record', id });
     });
 
     const view = await this.repository.findOvertimeView(id);
@@ -309,6 +340,42 @@ export class AttendanceApprovalsService {
   }
 
   /* ------------------------------ helpers ------------------------- */
+
+  private async notifyCorrection(
+    trx: Knex.Transaction,
+    request: CorrectionRequest,
+    actorUserId: string,
+    outcome: 'approved' | 'rejected',
+    reason: string | null,
+  ): Promise<void> {
+    const entity = {
+      kind: 'correction_request',
+      id: request.id,
+      label: request.work_date,
+    };
+
+    await this.notifications.resolve(trx, entity);
+
+    const employee = await this.notifications.employeeInfo(
+      trx,
+      request.employee_id,
+    );
+
+    await this.notifications.notify(trx, {
+      type:
+        outcome === 'approved' ? 'correction.approved' : 'correction.rejected',
+      params: {
+        work_date: request.work_date,
+        direction: request.requested_direction,
+        reason: reason?.trim() || null,
+      },
+      entity,
+      branchId: request.branch_id,
+      actorUserId,
+      recipients: { userIds: [employee?.user_id] },
+      dedupeKey: `correction.${outcome}:${request.id}`,
+    });
+  }
 
   private async listCorrections(
     query: ListApprovalsQueryDto,

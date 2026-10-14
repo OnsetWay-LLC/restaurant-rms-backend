@@ -10,6 +10,8 @@ import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 import { hasPermissionForBranch } from '../../../auth/authorization/permission-check';
 
+import { NotificationsService } from '../../notifications/notifications.service';
+
 import { AttendanceRepository } from '../attendance.repository';
 import {
   AttendanceSummaryService,
@@ -60,6 +62,7 @@ export class ShortLeavesService {
     private readonly balancesService: LeaveBalancesService,
     private readonly leaveRequestsService: LeaveRequestsService,
     private readonly summaryService: AttendanceSummaryService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async create(
@@ -176,6 +179,27 @@ export class ShortLeavesService {
       created_by: actor.userId,
     });
 
+    await this.notifications.notifySafe({
+      type: 'short_leave.pending',
+      params: {
+        employee_name: employee.full_name,
+        date: dto.request_date,
+        start: dto.start_time,
+        end: dto.end_time,
+        step: 'hr',
+      },
+      entity: { kind: 'short_leave_request', id, label: dto.request_date },
+      branchId: employee.branch_id,
+      actorUserId: actor.userId,
+      recipients: {
+        permissions: [
+          { code: 'att.short_leave.hr_approve', branchId: employee.branch_id },
+        ],
+      },
+      groupKey: `short_leave.pending:hr:${employee.branch_id}`,
+      dedupeKey: `short_leave.pending:hr:${id}`,
+    });
+
     return this.getView(id);
   }
 
@@ -247,6 +271,13 @@ export class ShortLeavesService {
             [at]: new Date(),
             rejection_reason: (dto.reason ?? '').trim(),
           });
+          await this.notifyShort(
+            trx,
+            request,
+            actor.userId,
+            'rejected',
+            dto.reason,
+          );
           return null;
         }
 
@@ -255,6 +286,13 @@ export class ShortLeavesService {
           [by]: actor.userId,
           [at]: new Date(),
         });
+        await this.notifyShort(
+          trx,
+          request,
+          actor.userId,
+          step === 'hr' ? 'pending_manager' : 'approved',
+          null,
+        );
 
         return step === 'manager' ? request : null;
       },
@@ -308,6 +346,10 @@ export class ShortLeavesService {
           status: 'cancelled',
           cancelled_by: actor.userId,
           cancelled_at: new Date(),
+        });
+        await this.notifications.resolve(trx, {
+          kind: 'short_leave_request',
+          id,
         });
 
         return request.status === 'approved' ? request : null;
@@ -531,6 +573,69 @@ export class ShortLeavesService {
     value.setUTCMonth(value.getUTCMonth() - 1);
 
     return value.toISOString().slice(0, 10);
+  }
+
+  /*
+   * NTF: close the open approval for everybody, then tell the next
+   * approver (branch manager) or the employee.
+   */
+  private async notifyShort(
+    trx: Parameters<LeavesRepository['findLeaveRequest']>[1],
+    request: ShortLeaveRequest,
+    actorUserId: string,
+    outcome: 'pending_manager' | 'approved' | 'rejected',
+    reason: string | null | undefined,
+  ): Promise<void> {
+    const db = trx ?? this.attendanceRepository.knex;
+    const entity = {
+      kind: 'short_leave_request',
+      id: request.id,
+      label: request.request_date,
+    };
+
+    await this.notifications.resolve(db, entity);
+
+    const employee = await this.notifications.employeeInfo(
+      db,
+      request.employee_id,
+    );
+    const params = {
+      employee_name: employee?.name ?? null,
+      date: request.request_date,
+      start: request.start_time.slice(0, 5),
+      end: request.end_time.slice(0, 5),
+    };
+
+    if (outcome === 'pending_manager') {
+      await this.notifications.notify(db, {
+        type: 'short_leave.pending',
+        params: { ...params, step: 'manager' },
+        entity,
+        branchId: request.branch_id,
+        actorUserId,
+        recipients: {
+          permissions: [
+            { code: 'att.short_leave.approve', branchId: request.branch_id },
+          ],
+        },
+        groupKey: `short_leave.pending:manager:${request.branch_id}`,
+        dedupeKey: `short_leave.pending:manager:${request.id}`,
+      });
+      return;
+    }
+
+    await this.notifications.notify(db, {
+      type:
+        outcome === 'approved'
+          ? 'short_leave.approved'
+          : 'short_leave.rejected',
+      params: { ...params, reason: reason?.trim() || null },
+      entity,
+      branchId: request.branch_id,
+      actorUserId,
+      recipients: { userIds: [employee?.user_id] },
+      dedupeKey: `short_leave.${outcome}:${request.id}`,
+    });
   }
 
   private async assertPeriodOpen(

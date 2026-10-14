@@ -117,6 +117,29 @@ export class NotificationsRepository {
     return row?.id ?? null;
   }
 
+  async employeeInfo(
+    db: Db,
+    employeeId: string,
+  ): Promise<{ name: string; user_id: string | null } | null> {
+    const row = await first<{ name: string; user_id: string | null }>(
+      db
+        .from(`${S}.hr_employees as e`)
+        .leftJoin(`${S}.sec_users as u`, 'u.employee_id', 'e.id')
+        .select('e.full_name as name', 'u.id as user_id')
+        .where('e.id', employeeId),
+    );
+
+    return row ?? null;
+  }
+
+  async branchCurrency(db: Db, branchId: string): Promise<string | null> {
+    const row = await first<{ currency_code: string }>(
+      db.from(`${S}.branches`).select('currency_code').where({ id: branchId }),
+    );
+
+    return row?.currency_code ?? null;
+  }
+
   /* ------------------------------ preferences --------------------- */
 
   preferencesOf(db: Db, userIds: string[]): Promise<PreferencesRow[]> {

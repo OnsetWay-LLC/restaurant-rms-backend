@@ -15,6 +15,8 @@ import { hasPermissionForBranch } from '../../../auth/authorization/permission-c
 import { PostingService } from '../../accounting/journal-entries/posting.service';
 import { MappingsService } from '../../accounting/mappings/mappings.service';
 
+import { NotificationsService } from '../../notifications/notifications.service';
+
 import { CreateAdvanceDto } from './dto/create-advance.dto';
 import { DisburseAdvanceDto } from './dto/disburse-advance.dto';
 import { HrApproveAdvanceDto } from './dto/hr-approve-advance.dto';
@@ -70,6 +72,7 @@ export class AdvancesService {
     private readonly advancesRepository: AdvancesRepository,
     private readonly postingService: PostingService,
     private readonly mappingsService: MappingsService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /* ------------------------------ request ------------------------- */
@@ -131,8 +134,8 @@ export class AdvancesService {
     }
 
     try {
-      const id = await this.advancesRepository.knex.transaction(async (trx) =>
-        this.advancesRepository.insertRequest(trx, {
+      const id = await this.advancesRepository.knex.transaction(async (trx) => {
+        const newId = await this.advancesRepository.insertRequest(trx, {
           request_number: await this.advancesRepository.nextRequestNumber(trx),
           employee_id: employee.id,
           branch_id: employee.branch_id,
@@ -140,8 +143,19 @@ export class AdvancesService {
           reason: dto.reason.trim(),
           needed_by: dto.needed_by ?? null,
           created_by: actor.userId,
-        }),
-      );
+        });
+        const created = (await this.advancesRepository.findRequest(
+          trx,
+          newId,
+        )) as AdvanceRequest;
+
+        await this.notifyAdvance(trx, created, actor.userId, {
+          type: 'advance.pending_manager',
+          permission: 'hr.advance.manager_approve',
+        });
+
+        return newId;
+      });
 
       return this.getView(id);
     } catch (error) {
@@ -239,6 +253,11 @@ export class AdvancesService {
         manager_decided_at: new Date(),
         manager_note: note?.trim() || null,
       });
+
+      await this.notifyAdvance(trx, request, actor.userId, {
+        type: 'advance.pending_hr',
+        permission: 'hr.advance.hr_approve',
+      });
     });
 
     return this.getDetail(id, scope);
@@ -285,6 +304,16 @@ export class AdvancesService {
         hr_decided_by: actor.userId,
         hr_decided_at: new Date(),
         hr_note: dto.note?.trim() || null,
+      });
+
+      await this.notifyAdvance(trx, request, actor.userId, {
+        type: 'advance.approved',
+        employee: true,
+      });
+      await this.notifyAdvance(trx, request, actor.userId, {
+        type: 'advance.pending_disbursement',
+        permission: 'hr.advance.disburse',
+        resolve: false,
       });
 
       if (count > 0 && firstDue) {
@@ -353,6 +382,12 @@ export class AdvancesService {
         rejection_reason: reason.trim(),
         rejected_by: actor.userId,
       });
+
+      await this.notifyAdvance(trx, request, actor.userId, {
+        type: 'advance.rejected',
+        employee: true,
+        reason,
+      });
     });
 
     return this.getDetail(id, scope);
@@ -397,6 +432,7 @@ export class AdvancesService {
         cancelled_at: new Date(),
       });
       await this.advancesRepository.cancelOpenLines(trx, id);
+      await this.notifications.resolve(trx, { kind: 'advance', id });
     });
 
     return this.getDetail(id, scope);
@@ -467,6 +503,11 @@ export class AdvancesService {
         disbursement_journal_entry_id: entry.id,
         disbursed_by: actor.userId,
         disbursed_at: new Date(),
+      });
+
+      await this.notifyAdvance(trx, request, actor.userId, {
+        type: 'advance.disbursed',
+        employee: true,
       });
     });
 
@@ -614,6 +655,65 @@ export class AdvancesService {
   }
 
   /* ------------------------------ helpers ------------------------- */
+
+  /*
+   * NTF: closes the open step of the advance (unless resolve = false),
+   * then tells the next approvers or the employee.
+   */
+  private async notifyAdvance(
+    trx: Knex.Transaction,
+    request: AdvanceRequest,
+    actorUserId: string,
+    options: {
+      type: string;
+      permission?: string;
+      employee?: boolean;
+      reason?: string;
+      resolve?: boolean;
+    },
+  ): Promise<void> {
+    const entity = {
+      kind: 'advance',
+      id: request.id,
+      label: request.request_number,
+    };
+
+    if (options.resolve !== false) {
+      await this.notifications.resolve(trx, entity);
+    }
+
+    const employee = await this.notifications.employeeInfo(
+      trx,
+      request.employee_id,
+    );
+
+    await this.notifications.notify(trx, {
+      type: options.type,
+      params: {
+        employee_name: employee?.name ?? null,
+        request_number: request.request_number,
+        amount: new Decimal(request.amount).toFixed(2),
+        currency_code: await this.notifications.branchCurrency(
+          trx,
+          request.branch_id,
+        ),
+        reason: options.reason?.trim() || null,
+      },
+      entity,
+      branchId: request.branch_id,
+      actorUserId,
+      recipients: {
+        userIds: options.employee ? [employee?.user_id] : [],
+        permissions: options.permission
+          ? [{ code: options.permission, branchId: request.branch_id }]
+          : [],
+      },
+      groupKey: options.permission
+        ? `${options.type}:${request.branch_id}`
+        : undefined,
+      dedupeKey: `${options.type}:${request.id}`,
+    });
+  }
 
   private async getView(id: string): Promise<AdvanceRequestView> {
     const view = await this.advancesRepository.findView(id);
