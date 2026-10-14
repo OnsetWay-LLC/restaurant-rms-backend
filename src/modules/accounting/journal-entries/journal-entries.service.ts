@@ -8,6 +8,8 @@ import {
 } from '@nestjs/common';
 import type { Knex } from 'knex';
 
+import { NotificationsService } from '../../notifications/notifications.service';
+
 import { FiscalService } from '../fiscal/fiscal.service';
 import { isValidDate } from '../fiscal/fiscal-calendar';
 import type { AccPeriod } from '../fiscal/fiscal.types';
@@ -41,6 +43,7 @@ export class JournalEntriesService {
     private readonly journalEntriesRepository: JournalEntriesRepository,
     private readonly postingService: PostingService,
     private readonly fiscalService: FiscalService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async listEntries(
@@ -247,6 +250,24 @@ export class JournalEntriesService {
         updated_at: trx.fn.now(),
         updated_by: actorUserId,
       });
+
+      /*
+       * NTF — to the approvers; not to the creator unless self
+       * approval is allowed (BR-ACC-09).
+       */
+      const settings = await this.fiscalService.getSettingsRow(trx);
+
+      await this.notifications.notify(trx, {
+        type: 'journal_entry.pending',
+        params: this.entryParams(entry),
+        entity: this.entryEntity(entry),
+        actorUserId,
+        recipients: {
+          permissions: [{ code: 'acc.journal-entry.approve', branchId: null }],
+        },
+        excludeUserIds: settings.allow_self_approval ? [] : [entry.created_by],
+        groupKey: 'journal_entry.pending',
+      });
     });
 
     return this.getEntry(id);
@@ -290,6 +311,16 @@ export class JournalEntriesService {
         updated_at: trx.fn.now(),
         updated_by: actorUserId,
       });
+
+      await this.notifications.resolve(trx, this.entryEntity(entry));
+
+      await this.notifications.notify(trx, {
+        type: 'journal_entry.approved',
+        params: this.entryParams(entry),
+        entity: this.entryEntity(entry),
+        actorUserId,
+        recipients: { userIds: [entry.created_by, entry.submitted_by] },
+      });
     });
 
     return this.getEntry(id);
@@ -319,6 +350,16 @@ export class JournalEntriesService {
         rejection_reason: dto.reason.trim(),
         updated_at: trx.fn.now(),
         updated_by: actorUserId,
+      });
+
+      await this.notifications.resolve(trx, this.entryEntity(entry));
+
+      await this.notifications.notify(trx, {
+        type: 'journal_entry.rejected',
+        params: { ...this.entryParams(entry), reason: dto.reason.trim() },
+        entity: this.entryEntity(entry),
+        actorUserId,
+        recipients: { userIds: [entry.created_by, entry.submitted_by] },
       });
     });
 
@@ -430,6 +471,23 @@ export class JournalEntriesService {
     await this.postingService.validateLines(trx, lines);
 
     return this.fiscalService.assertDatePostable(trx, entry.entry_date);
+  }
+
+  private entryEntity(entry: JournalEntry): {
+    kind: string;
+    id: string;
+    label: string;
+  } {
+    return { kind: 'journal_entry', id: entry.id, label: entry.entry_number };
+  }
+
+  private entryParams(entry: JournalEntry): Record<string, unknown> {
+    return {
+      entry_number: entry.entry_number,
+      entry_date: String(entry.entry_date).slice(0, 10),
+      total: Number(entry.total_debit).toFixed(2),
+      description: entry.description,
+    };
   }
 
   private async lockEntry(

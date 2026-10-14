@@ -8,6 +8,7 @@ import {
 import type { Knex } from 'knex';
 
 import { fetchRestaurantToday } from '../../inventory/batches/batch-status';
+import { NotificationsService } from '../../notifications/notifications.service';
 
 import type { ListPeriodsQueryDto } from './dto/list-periods-query.dto';
 import type { ReopenPeriodDto } from './dto/reopen-period.dto';
@@ -33,7 +34,10 @@ import type {
 
 @Injectable()
 export class FiscalService {
-  constructor(private readonly fiscalRepository: FiscalRepository) {}
+  constructor(
+    private readonly fiscalRepository: FiscalRepository,
+    private readonly notifications: NotificationsService,
+  ) {}
 
   today(trx?: Knex.Transaction): Promise<string> {
     return fetchRestaurantToday(trx ?? this.fiscalRepository.connection());
@@ -182,11 +186,38 @@ export class FiscalService {
         });
       }
 
-      return this.fiscalRepository.updatePeriod(trx, id, {
+      const closed = await this.fiscalRepository.updatePeriod(trx, id, {
         status: 'closed',
         closed_at: trx.fn.now(),
         closed_by: actorUserId,
       });
+
+      /*
+       * NTF — everyone who posts or follows the periods.
+       */
+      await this.notifications.notify(trx, {
+        type: 'accounting.period_closed',
+        params: {
+          fiscal_year: current.fiscal_year,
+          period_number: current.period_number,
+          start_date: String(current.start_date).slice(0, 10),
+          end_date: String(current.end_date).slice(0, 10),
+        },
+        entity: {
+          kind: 'accounting_period',
+          id: current.id,
+          label: `${current.fiscal_year}-${String(current.period_number).padStart(2, '0')}`,
+        },
+        actorUserId,
+        recipients: {
+          permissions: [
+            { code: 'acc.period.view', branchId: null },
+            { code: 'acc.journal-entry.create', branchId: null },
+          ],
+        },
+      });
+
+      return closed;
     });
 
     return this.toPeriodView(period, settings, await this.today());

@@ -40,6 +40,8 @@ import { EmailMfaService } from './services/email-mfa.service';
 
 import { PasswordService } from './services/password.service';
 
+import { SecurityNotifierService } from './services/security-notifier.service';
+
 import { TokenService } from './services/token.service';
 
 type LoginTransactionResult =
@@ -102,6 +104,8 @@ export class AuthService {
     private readonly authorizationContextService: AuthorizationContextService,
 
     private readonly emailMfaService: EmailMfaService,
+
+    private readonly securityNotifier: SecurityNotifierService,
   ) {}
 
   async login(loginDto: LoginDto, clientIp?: string): Promise<LoginResponse> {
@@ -240,6 +244,15 @@ export class AuthService {
             trx,
           );
 
+          if (lockedUntil) {
+            await this.securityNotifier.accountLocked(
+              trx,
+              user,
+              lockedUntil,
+              'password',
+            );
+          }
+
           return {
             status: 'invalid_credentials',
           };
@@ -352,6 +365,14 @@ export class AuthService {
         );
 
         await this.authUsersRepository.markLoginSuccessful(user.id, trx);
+
+        await this.securityNotifier.newLogin(
+          trx,
+          user.id,
+          session.id,
+          loginDto.device_id ?? null,
+          clientIp ?? null,
+        );
 
         return {
           status: 'authenticated',

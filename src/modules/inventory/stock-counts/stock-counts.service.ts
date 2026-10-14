@@ -10,6 +10,8 @@ import type { Knex } from 'knex';
 import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 
+import { WAREHOUSE_FROZEN_RECIPIENTS } from '../../notifications/notification-types';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { StockMovementsService } from '../stock-movements/stock-movements.service';
 
 import type { AddCountLineDto } from './dto/add-count-line.dto';
@@ -72,6 +74,7 @@ export class StockCountsService {
   constructor(
     private readonly stockCountsRepository: StockCountsRepository,
     private readonly stockMovementsService: StockMovementsService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async createCount(
@@ -186,6 +189,29 @@ export class StockCountsService {
               `Stock count ${countNumber}`,
               actorUserId,
             );
+
+            await this.notifications.notify(trx, {
+              type: 'inventory.warehouse_frozen',
+              params: {
+                warehouse_name: warehouse.name,
+                warehouse_code: warehouse.code,
+                source: 'stock_count',
+                reason: countNumber,
+              },
+              entity: {
+                kind: 'warehouse',
+                id: warehouse.id,
+                label: warehouse.name,
+              },
+              branchId: warehouse.branch_id,
+              actorUserId,
+              recipients: {
+                permissions: WAREHOUSE_FROZEN_RECIPIENTS.map((code) => ({
+                  code,
+                  branchId: warehouse.branch_id,
+                })),
+              },
+            });
           }
 
           return count.id;
@@ -338,6 +364,8 @@ export class StockCountsService {
           counted_at: new Date(),
           counted_by: actorUserId,
         });
+
+        await this.notifyIfReady(trx, count, actorUserId);
       });
     } catch (error) {
       if (
@@ -451,6 +479,11 @@ export class StockCountsService {
           count.warehouse_id,
         );
       }
+
+      await this.notifications.resolve(trx, {
+        kind: 'stock_count',
+        id: count.id,
+      });
     });
 
     return this.getDetail(id);
@@ -480,6 +513,11 @@ export class StockCountsService {
           count.warehouse_id,
         );
       }
+
+      await this.notifications.resolve(trx, {
+        kind: 'stock_count',
+        id: count.id,
+      });
     });
 
     return this.getDetail(id);
@@ -524,9 +562,48 @@ export class StockCountsService {
           counted_by: actorUserId,
         });
       }
+
+      await this.notifyIfReady(trx, count, actorUserId);
     });
 
     return this.getDetail(id);
+  }
+
+  /*
+   * NTF — every line counted → the approvers of the branch are told
+   * (once per count; closed on approve / cancel).
+   */
+  private async notifyIfReady(
+    trx: Knex.Transaction,
+    count: StockCount,
+    actorUserId: string,
+  ): Promise<void> {
+    const lines = await this.stockCountsRepository.findLines(trx, count.id);
+
+    if (lines.length === 0 || lines.some((line) => line.counted_qty === null)) {
+      return;
+    }
+
+    await this.notifications.notify(trx, {
+      type: 'inventory.count_pending',
+      params: {
+        count_number: count.count_number,
+        count_type: count.count_type,
+        warehouse_name: await this.notifications.warehouseName(
+          trx,
+          count.warehouse_id,
+        ),
+        lines_count: lines.length,
+      },
+      entity: { kind: 'stock_count', id: count.id, label: count.count_number },
+      branchId: count.branch_id,
+      actorUserId,
+      recipients: {
+        permissions: [{ code: 'inv.count.approve', branchId: count.branch_id }],
+      },
+      groupKey: `inventory.count_pending:${count.branch_id ?? '-'}`,
+      dedupeKey: `inventory.count_pending:${count.id}`,
+    });
   }
 
   private async bookQuantities(

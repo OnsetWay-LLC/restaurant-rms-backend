@@ -19,6 +19,10 @@ import { InstanceLimitsRepository } from '../../organization/entitlements/instan
 
 import { RestaurantService } from '../../organization/restaurant/restaurant.service';
 
+import { WAREHOUSE_FROZEN_RECIPIENTS } from '../../notifications/notification-types';
+
+import { NotificationsService } from '../../notifications/notifications.service';
+
 import { CreateWarehouseDto } from './dto/create-warehouse.dto';
 import { UpdateWarehouseDto } from './dto/update-warehouse.dto';
 
@@ -38,6 +42,8 @@ export class WarehousesService {
     private readonly instanceLimitsRepository: InstanceLimitsRepository,
 
     private readonly warehousesRepository: WarehousesRepository,
+
+    private readonly notifications: NotificationsService,
   ) {}
 
   async createWarehouse(
@@ -273,6 +279,25 @@ export class WarehousesService {
     if (!updatedWarehouse) {
       throw new Error('Warehouse could not be frozen');
     }
+
+    await this.notifications.notifySafe({
+      type: 'inventory.warehouse_frozen',
+      params: {
+        warehouse_name: warehouse.name,
+        warehouse_code: warehouse.code,
+        source: 'manual',
+        reason,
+      },
+      entity: { kind: 'warehouse', id: warehouse.id, label: warehouse.name },
+      branchId: warehouse.branch_id,
+      actorUserId: currentUser.claims.sub,
+      recipients: {
+        permissions: WAREHOUSE_FROZEN_RECIPIENTS.map((code) => ({
+          code,
+          branchId: warehouse.branch_id,
+        })),
+      },
+    });
 
     return updatedWarehouse;
   }

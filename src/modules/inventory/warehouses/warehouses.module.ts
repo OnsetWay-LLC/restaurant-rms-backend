@@ -10,6 +10,8 @@ import { EntitlementsModule } from '../../organization/entitlements/entitlements
 
 import { RestaurantModule } from '../../organization/restaurant/restaurant.module';
 
+import { NotificationsCoreModule } from '../../notifications/notifications-core.module';
+
 import { WarehousesController } from './warehouses.controller';
 
 import { WarehousesRepository } from './warehouses.repository';
@@ -27,6 +29,8 @@ import { WarehousesService } from './warehouses.service';
     BranchesModule,
 
     AuthModule,
+
+    NotificationsCoreModule,
   ],
 
   controllers: [WarehousesController],

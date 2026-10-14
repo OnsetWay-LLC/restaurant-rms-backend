@@ -148,6 +148,52 @@ export class NotificationsRepository {
     return row?.currency_code ?? null;
   }
 
+  async warehouseName(db: Db, warehouseId: string): Promise<string | null> {
+    const row = await first<{ name: string }>(
+      db.from(`${S}.warehouses`).select('name').where({ id: warehouseId }),
+    );
+
+    return row?.name ?? null;
+  }
+
+  async unitCode(db: Db, unitId: string): Promise<string | null> {
+    const row = await first<{ code: string }>(
+      db.from(`${S}.uom_units`).select('code').where({ id: unitId }),
+    );
+
+    return row?.code ?? null;
+  }
+
+  async isNewLoginOrigin(
+    db: Db,
+    userId: string,
+    sessionId: string,
+    deviceId: string | null,
+    ipAddress: string | null,
+  ): Promise<boolean> {
+    if (!deviceId && !ipAddress) return false;
+
+    const previous = db
+      .from(`${S}.sec_sessions`)
+      .where('user_id', userId)
+      .whereNot('id', sessionId);
+
+    const any = await first<{ id: string }>(previous.clone().select('id'));
+
+    if (!any) return false;
+
+    const same = await first<{ id: string }>(
+      deviceId
+        ? previous.clone().select('id').where('device_id', deviceId)
+        : previous
+            .clone()
+            .select('id')
+            .whereRaw('ip_address::text = CAST(? AS text)', [ipAddress]),
+    );
+
+    return !same;
+  }
+
   /* ------------------------------ preferences --------------------- */
 
   preferencesOf(db: Db, userIds: string[]): Promise<PreferencesRow[]> {
@@ -271,8 +317,9 @@ export class NotificationsRepository {
     const query = db.from(`${S}.ntf_notifications`).select('id').where({
       entity_kind: entityKind,
       entity_id: entityId,
-      priority: 'action',
     });
+
+    void query.whereIn('priority', ['action', 'urgent']);
 
     if (types && types.length > 0) void query.whereIn('type', types);
 

@@ -31,6 +31,8 @@ import { LoginAttemptsRepository } from '../login-attempts.repository';
 
 import { EmailMfaService } from './email-mfa.service';
 
+import { SecurityNotifierService } from './security-notifier.service';
+
 import { TokenService } from './token.service';
 
 type MfaVerificationTransactionResult =
@@ -76,6 +78,8 @@ export class MfaService {
     private readonly restaurantService: RestaurantService,
 
     private readonly configService: ConfigService,
+
+    private readonly securityNotifier: SecurityNotifierService,
   ) {}
 
   private async verifyChallenge(
@@ -314,6 +318,13 @@ export class MfaService {
           );
 
           if (shouldLock) {
+            await this.securityNotifier.accountLocked(
+              trx,
+              user,
+              lockedUntil!,
+              'mfa',
+            );
+
             return {
               status: 'account_locked',
               lockedUntil: lockedUntil!,
@@ -352,6 +363,10 @@ export class MfaService {
         );
 
         await this.authUsersRepository.markMfaEnabled(user.id, trx);
+
+        if (!user.mfa_enabled) {
+          await this.securityNotifier.mfaEnabled(trx, user.id);
+        }
 
         const authorizationContext =
           await this.authorizationContextService.getContext(user.id, trx);
@@ -410,6 +425,14 @@ export class MfaService {
         );
 
         await this.authUsersRepository.markLoginSuccessful(user.id, trx);
+
+        await this.securityNotifier.newLogin(
+          trx,
+          user.id,
+          session.id,
+          claims.device_id,
+          clientIp ?? null,
+        );
 
         return {
           status: 'authenticated',

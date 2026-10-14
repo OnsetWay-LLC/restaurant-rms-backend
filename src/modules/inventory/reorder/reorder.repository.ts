@@ -152,8 +152,13 @@ export class ReorderRepository {
   async insertAlert(
     trx: Knex.Transaction,
     data: Record<string, unknown>,
-  ): Promise<void> {
-    await trx(ALERTS).withSchema(APP_SCHEMA).insert(data);
+  ): Promise<string> {
+    const rows: unknown = await trx(ALERTS)
+      .withSchema(APP_SCHEMA)
+      .insert(data)
+      .returning('id');
+
+    return (rows as { id: string }[])[0].id;
   }
 
   async updateAlert(

@@ -12,6 +12,7 @@ import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 import type { AuthorizationAssignment } from '../../../auth/authorization/authorization.types';
 
+import { NotificationsService } from '../../notifications/notifications.service';
 import type { CreateStockMovementDto } from '../stock-movements/dto/create-stock-movement.dto';
 import { StockMovementsService } from '../stock-movements/stock-movements.service';
 import type {
@@ -64,6 +65,7 @@ export class VouchersService {
     private readonly vouchersRepository: VouchersRepository,
     private readonly voucherTypesService: VoucherTypesService,
     private readonly stockMovementsService: StockMovementsService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async createVoucher(
@@ -107,6 +109,34 @@ export class VouchersService {
           line_no: index + 1,
         })),
       );
+
+      /*
+       * NTF — a draft waits for whoever can post it (closed on post /
+       * cancel).
+       */
+      await this.notifications.notify(trx, {
+        type: 'inventory.voucher_pending',
+        params: {
+          voucher_number: number,
+          direction: type.direction,
+          voucher_type_name: type.name,
+          warehouse_name: await this.notifications.warehouseName(
+            trx,
+            warehouse.id,
+          ),
+          lines_count: lines.length,
+        },
+        entity: { kind: 'inventory_voucher', id: voucher.id, label: number },
+        branchId: warehouse.branch_id,
+        actorUserId,
+        recipients: {
+          permissions: [
+            { code: 'inv.voucher.post', branchId: warehouse.branch_id },
+          ],
+        },
+        groupKey: `inventory.voucher_pending:${warehouse.branch_id ?? '-'}`,
+        dedupeKey: `inventory.voucher_pending:${voucher.id}`,
+      });
 
       return voucher.id;
     });
@@ -282,6 +312,11 @@ export class VouchersService {
         posted_at: new Date(),
         posted_by: actorUserId,
       });
+
+      await this.notifications.resolve(trx, {
+        kind: 'inventory_voucher',
+        id: voucher.id,
+      });
     });
 
     return this.getDetail(id);
@@ -303,6 +338,11 @@ export class VouchersService {
         cancelled_at: new Date(),
         cancelled_by: actorUserId,
         cancel_reason: reason.trim(),
+      });
+
+      await this.notifications.resolve(trx, {
+        kind: 'inventory_voucher',
+        id: voucher.id,
       });
     });
 

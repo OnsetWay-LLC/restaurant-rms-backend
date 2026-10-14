@@ -6,6 +6,8 @@ import { DatabaseModule } from '../database/database.module';
 
 import { MailModule } from '../mail/mail.module';
 
+import { NotificationsCoreModule } from '../modules/notifications/notifications-core.module';
+
 import { RestaurantModule } from '../modules/organization/restaurant/restaurant.module';
 
 import { AuthorizationContextService } from './authorization/authorization-context.service';
@@ -48,6 +50,8 @@ import { PasswordResetService } from './services/password-reset.service';
 
 import { PasswordService } from './services/password.service';
 
+import { SecurityNotifierService } from './services/security-notifier.service';
+
 import { TokenService } from './services/token.service';
 
 @Module({
@@ -59,6 +63,8 @@ import { TokenService } from './services/token.service';
     forwardRef(() => RestaurantModule),
 
     MailModule,
+
+    NotificationsCoreModule,
   ],
 
   controllers: [AuthController, MfaController],
@@ -96,6 +102,8 @@ import { TokenService } from './services/token.service';
 
     EmailVerificationRepository,
 
+    SecurityNotifierService,
+
     JwtAuthGuard,
 
     PermissionGuard,
@@ -125,6 +133,11 @@ import { TokenService } from './services/token.service';
      * when a user is created, and for resend.
      */
     EmailVerificationService,
+
+    /*
+     * Security notifications (SecurityAccessModule).
+     */
+    SecurityNotifierService,
   ],
 })
 export class AuthModule {}

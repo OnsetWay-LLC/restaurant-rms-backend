@@ -7,6 +7,8 @@ import {
 
 import type { Knex } from 'knex';
 
+import { NotificationsService } from '../../notifications/notifications.service';
+
 import { MAPPING_KEYS, MAPPING_KEY_LABELS } from '../accounting.constants';
 import type { MappingKey } from '../accounting.constants';
 
@@ -18,7 +20,10 @@ import type { AccountMappingView } from './mappings.types';
 
 @Injectable()
 export class MappingsService {
-  constructor(private readonly mappingsRepository: MappingsRepository) {}
+  constructor(
+    private readonly mappingsRepository: MappingsRepository,
+    private readonly notifications: NotificationsService,
+  ) {}
 
   /*
    * FR-ACC-003 — every system key with its default account and branch
@@ -110,6 +115,11 @@ export class MappingsService {
       actorUserId,
     );
 
+    await this.notifications.resolve(this.notifications.knex, {
+      kind: 'account_mapping',
+      id: key,
+    });
+
     return this.getMapping(key);
   }
 
@@ -154,6 +164,31 @@ export class MappingsService {
     );
 
     if (!accountId) {
+      /*
+       * NTF — the posting is refused; whoever configures the mappings is
+       * told (own transaction, so it survives the rollback; once a day
+       * per key + branch; closed when the key is mapped).
+       */
+      await this.notifications.notifySafe({
+        type: 'accounting.mapping_missing',
+        params: {
+          mapping_key: mappingKey,
+          mapping_label: MAPPING_KEY_LABELS[mappingKey],
+        },
+        entity: {
+          kind: 'account_mapping',
+          id: mappingKey,
+          label: MAPPING_KEY_LABELS[mappingKey],
+        },
+        branchId,
+        recipients: {
+          permissions: [
+            { code: 'acc.account-mapping.configure', branchId: null },
+          ],
+        },
+        dedupeKey: `accounting.mapping_missing:${mappingKey}:${branchId ?? '-'}:${new Date().toISOString().slice(0, 10)}`,
+      });
+
       throw new UnprocessableEntityException({
         code: 'ACCOUNT_MAPPING_MISSING',
         message: `No account is mapped for '${mappingKey}'.`,

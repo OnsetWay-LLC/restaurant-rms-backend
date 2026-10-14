@@ -21,6 +21,9 @@ import { AuthSessionsRepository } from '../../auth/auth-sessions.repository';
 import { AuthUsersRepository } from '../../auth/auth-users.repository';
 import { EmailVerificationService } from '../../auth/services/email-verification.service';
 import { PasswordService } from '../../auth/services/password.service';
+import { SecurityNotifierService } from '../../auth/services/security-notifier.service';
+
+import { NotificationsService } from '../notifications/notifications.service';
 
 import type { AssignUserRoleDto } from './dto/assign-user-role.dto';
 import type { ChangePasswordDto } from './dto/change-password.dto';
@@ -93,6 +96,10 @@ export class SecurityAccessService {
     private readonly passwordService: PasswordService,
 
     private readonly emailVerificationService: EmailVerificationService,
+
+    private readonly securityNotifier: SecurityNotifierService,
+
+    private readonly notifications: NotificationsService,
   ) {}
 
   getPermissions() {
@@ -228,6 +235,20 @@ export class SecurityAccessService {
     } catch {
       verificationEmailSent = false;
     }
+
+    await this.notifications.notifySafe({
+      type: 'security.user_created',
+      params: {
+        username: created.username,
+        full_name: created.full_name,
+        email: created.email,
+      },
+      entity: { kind: 'user', id: created.id, label: created.full_name },
+      actorUserId,
+      recipients: {
+        permissions: [{ code: 'sec.user.create', branchId: null }],
+      },
+    });
 
     return {
       ...created,
@@ -405,10 +426,39 @@ export class SecurityAccessService {
 
     await this.repository.updateUserPassword(userId, passwordHash);
 
+    try {
+      await this.securityNotifier.passwordChanged(
+        this.notifications.knex,
+        userId,
+        'change',
+      );
+    } catch {
+      /* a notification problem never fails the password change */
+    }
+
     return {
       message: 'Password changed successfully.',
       must_change_password: false,
     };
+  }
+
+  /*
+   * NTF — security.role_changed to whoever manages roles.
+   */
+  private notifyRoleChanged(
+    role: { id: string; code: string; name: string },
+    change: 'permissions' | 'parent',
+    actorUserId: string,
+  ): Promise<void> {
+    return this.notifications.notifySafe({
+      type: 'security.role_changed',
+      params: { role_name: role.name, role_code: role.code, change },
+      entity: { kind: 'role', id: role.id, label: role.name },
+      actorUserId,
+      recipients: {
+        permissions: [{ code: 'sec.role.update', branchId: null }],
+      },
+    });
   }
 
   private async assertBranchExists(branchId: string): Promise<void> {
@@ -696,6 +746,8 @@ export class SecurityAccessService {
 
     await this.repository.replaceRolePermissions(role.id, permissionsToSave);
 
+    await this.notifyRoleChanged(role, 'permissions', actorUserId);
+
     return this.getRole(role.id);
   }
 
@@ -765,6 +817,8 @@ export class SecurityAccessService {
       }
 
       await this.repository.updateRoleParent(role.id, null, actorUserId);
+
+      await this.notifyRoleChanged(role, 'parent', actorUserId);
 
       return this.getRole(role.id);
     }
@@ -838,6 +892,8 @@ export class SecurityAccessService {
     }
 
     await this.repository.updateRoleParent(role.id, parentRole.id, actorUserId);
+
+    await this.notifyRoleChanged(role, 'parent', actorUserId);
 
     return this.getRole(role.id);
   }
@@ -991,6 +1047,20 @@ export class SecurityAccessService {
       role.id,
     );
 
+    await this.notifications.notifySafe({
+      type: 'security.role_assigned',
+      params: {
+        role_name: role.name,
+        role_code: role.code,
+        scope_type: dto.scope_type,
+        branch_count: assignments.filter((row) => row.branch_id !== null)
+          .length,
+      },
+      entity: { kind: 'user', id: userId, label: user.full_name },
+      actorUserId,
+      recipients: { userIds: [userId] },
+    });
+
     return {
       user: {
         id: user.id,
@@ -1139,6 +1209,23 @@ export class SecurityAccessService {
         message: 'User role assignment could not be revoked.',
       });
     }
+
+    const revokedRole = await this.repository.findRoleById(
+      revokedAssignment.role_id,
+    );
+
+    await this.notifications.notifySafe({
+      type: 'security.role_revoked',
+      params: {
+        role_name: revokedRole?.name ?? null,
+        role_code: revokedRole?.code ?? null,
+        scope_type: revokedAssignment.scope_type,
+      },
+      entity: { kind: 'user', id: userId },
+      branchId: revokedAssignment.branch_id,
+      actorUserId,
+      recipients: { userIds: [userId] },
+    });
 
     return {
       ...revokedAssignment,

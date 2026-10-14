@@ -20,8 +20,8 @@ type Db = Knex | Knex.Transaction;
  * - dedupeKey: the same event is stored once;
  * - groupKey: same key for the same user within one hour → one row with
  *   a count.
- * resolve(): when the task is done, the "action" rows of that entity are
- * closed for every recipient (and marked read).
+ * resolve(): when the task is done, the "action" / "urgent" rows of that
+ * entity are closed for every recipient (and marked read).
  */
 @Injectable()
 export class NotificationsService {
@@ -60,6 +60,10 @@ export class NotificationsService {
     }
 
     if (input.actorUserId) users.delete(input.actorUserId);
+
+    for (const id of input.excludeUserIds ?? []) {
+      if (id) users.delete(id);
+    }
     if (users.size === 0) return;
 
     const locked = isLockedType(input.type);
@@ -188,5 +192,33 @@ export class NotificationsService {
 
   branchCurrency(db: Db, branchId: string): Promise<string | null> {
     return this.repository.branchCurrency(db, branchId);
+  }
+
+  warehouseName(db: Db, warehouseId: string): Promise<string | null> {
+    return this.repository.warehouseName(db, warehouseId);
+  }
+
+  unitCode(db: Db, unitId: string): Promise<string | null> {
+    return this.repository.unitCode(db, unitId);
+  }
+
+  /*
+   * security.new_login: true when the user signed in before, but never
+   * from this device (or this IP when the device is unknown).
+   */
+  isNewLoginOrigin(
+    db: Db,
+    userId: string,
+    sessionId: string,
+    deviceId: string | null,
+    ipAddress: string | null,
+  ): Promise<boolean> {
+    return this.repository.isNewLoginOrigin(
+      db,
+      userId,
+      sessionId,
+      deviceId,
+      ipAddress,
+    );
   }
 }

@@ -9,6 +9,7 @@ import type { Knex } from 'knex';
 
 import { isBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { UomConversionService } from '../../uom/uom-conversion.service';
 
 import type { ListReorderAlertsQueryDto } from './dto/list-reorder-alerts-query.dto';
@@ -63,6 +64,7 @@ export class ReorderService {
   constructor(
     private readonly reorderRepository: ReorderRepository,
     private readonly uomConversionService: UomConversionService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /*
@@ -303,14 +305,24 @@ export class ReorderService {
           reorder_level: level.toFixed(4),
           updated_at: new Date(),
         });
+
+        /*
+         * A further drop that empties the stock → out of stock (once
+         * per alert).
+         */
+        if (qty.lte(0) && new Decimal(open.current_qty).gt(0)) {
+          await this.notifyAlert(trx, open.id, itemId, branchId, qty, level);
+        }
       } else {
-        await this.reorderRepository.insertAlert(trx, {
+        const alertId = await this.reorderRepository.insertAlert(trx, {
           item_id: itemId,
           branch_id: branchId,
           current_qty: qty.toFixed(4),
           reorder_level: level.toFixed(4),
           status: 'open',
         });
+
+        await this.notifyAlert(trx, alertId, itemId, branchId, qty, level);
       }
 
       return;
@@ -331,6 +343,54 @@ export class ReorderService {
       resolved_at: new Date(),
       resolved_reason: reason,
       updated_at: new Date(),
+    });
+
+    await this.notifications.resolve(trx, {
+      kind: 'reorder_alert',
+      id: alertId,
+    });
+  }
+
+  /*
+   * NTF — inventory.reorder_needed (at or below the level) or
+   * inventory.out_of_stock (nothing left), to the branch's alert
+   * viewers. Closed when the alert is resolved.
+   */
+  private async notifyAlert(
+    trx: Knex.Transaction,
+    alertId: string,
+    itemId: string,
+    branchId: string | null,
+    qty: Decimal,
+    level: Decimal,
+  ): Promise<void> {
+    const item = await this.reorderRepository.findItem(itemId, trx);
+
+    if (!item) {
+      return;
+    }
+
+    const outOfStock = qty.lte(0);
+    const type = outOfStock
+      ? 'inventory.out_of_stock'
+      : 'inventory.reorder_needed';
+
+    await this.notifications.notify(trx, {
+      type,
+      params: {
+        item_name: item.name,
+        sku: item.sku,
+        current_qty: qty.toFixed(2),
+        reorder_level: level.toFixed(2),
+        uom_code: await this.notifications.unitCode(trx, item.base_uom_id),
+      },
+      entity: { kind: 'reorder_alert', id: alertId, label: item.name },
+      branchId,
+      recipients: {
+        permissions: [{ code: 'inv.reorder_alert.view', branchId }],
+      },
+      groupKey: outOfStock ? undefined : `${type}:${branchId ?? '-'}`,
+      dedupeKey: `${type}:${alertId}`,
     });
   }
 

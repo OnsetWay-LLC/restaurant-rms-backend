@@ -16,6 +16,8 @@ import {
 } from '../../auth/authorization/data-scope';
 import type { DataScope } from '../../auth/authorization/data-scope';
 import { fetchRestaurantToday } from '../inventory/batches/batch-status';
+import { NotificationsService } from '../notifications/notifications.service';
+import type { NotifyInput } from '../notifications/notifications.types';
 import { UomConversionService } from '../uom/uom-conversion.service';
 
 import type { CreateTemplateDto } from './dto/create-template.dto';
@@ -84,6 +86,7 @@ export class TransfersService {
   constructor(
     private readonly transfersRepository: TransfersRepository,
     private readonly uomConversionService: UomConversionService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /*
@@ -675,6 +678,163 @@ export class TransfersService {
       notes,
       created_by: actorUserId,
     });
+
+    await this.notifyEvent(trx, transferId, eventType, actorUserId, notes);
+  }
+
+  /*
+   * NTF — every status step of a transfer goes through logEvent, so the
+   * notifications are decided here, inside the step's transaction.
+   */
+  private async notifyEvent(
+    trx: Knex.Transaction,
+    transferId: string,
+    eventType: string,
+    actorUserId: string,
+    notes: string | null,
+  ): Promise<void> {
+    const handled = [
+      'submitted',
+      'approved',
+      'rejected',
+      'cancelled',
+      'goods_issued',
+      'received_with_rejection',
+      'fully_received',
+      'recalled',
+      'reversed',
+    ];
+
+    if (!handled.includes(eventType)) {
+      return;
+    }
+
+    const transfer = await this.transfersRepository.lockById(trx, transferId);
+
+    if (!transfer) {
+      return;
+    }
+
+    const entity = {
+      kind: 'transfer',
+      id: transfer.id,
+      label: transfer.transfer_number,
+    };
+    const source = transfer.source_branch_id;
+    const destination = transfer.destination_branch_id;
+    const params = {
+      transfer_number: transfer.transfer_number,
+      source_warehouse_name: await this.notifications.warehouseName(
+        trx,
+        transfer.source_warehouse_id,
+      ),
+      destination_warehouse_name: await this.notifications.warehouseName(
+        trx,
+        transfer.destination_warehouse_id,
+      ),
+      reason: notes,
+    };
+    const send = (
+      type: string,
+      branchId: string | null,
+      recipients: NotifyInput['recipients'],
+      extra: Partial<NotifyInput> = {},
+    ): Promise<void> =>
+      this.notifications.notify(trx, {
+        type,
+        params,
+        entity,
+        branchId,
+        actorUserId,
+        recipients,
+        ...extra,
+      });
+    const on = (code: string, branchId: string | null) => ({
+      code,
+      branchId,
+    });
+
+    switch (eventType) {
+      case 'submitted':
+        await send(
+          'transfer.pending_approval',
+          source,
+          { permissions: [on('trf.transfer_request.approve', source)] },
+          {
+            excludeUserIds: [transfer.created_by],
+            groupKey: `transfer.pending_approval:${source ?? '-'}`,
+          },
+        );
+        return;
+
+      case 'approved':
+        await this.notifications.resolve(trx, entity, [
+          'transfer.pending_approval',
+        ]);
+        await send('transfer.approved', source, {
+          userIds: [transfer.created_by, transfer.submitted_by],
+        });
+        return;
+
+      case 'rejected':
+        await this.notifications.resolve(trx, entity, [
+          'transfer.pending_approval',
+        ]);
+        await send('transfer.rejected', source, {
+          userIds: [transfer.created_by],
+        });
+        return;
+
+      case 'cancelled':
+        await this.notifications.resolve(trx, entity);
+        return;
+
+      case 'goods_issued':
+        await send(
+          'transfer.shipped_to_me',
+          destination,
+          { permissions: [on('trf.goods_receipt.create', destination)] },
+          { groupKey: `transfer.shipped_to_me:${destination ?? '-'}` },
+        );
+        return;
+
+      case 'received_with_rejection':
+        await send('transfer.variance_to_classify', destination, {
+          permissions: [
+            on('trf.variance.classify', source),
+            on('trf.variance.classify', destination),
+          ],
+        });
+        return;
+
+      case 'fully_received':
+        await this.notifications.resolve(trx, entity, [
+          'transfer.shipped_to_me',
+          'transfer.variance_to_classify',
+        ]);
+        await send('transfer.received', destination, {
+          userIds: [transfer.created_by],
+          permissions: [on('trf.goods_issue.create', source)],
+        });
+        return;
+
+      case 'recalled':
+        await this.notifications.resolve(trx, entity);
+        await send('transfer.recalled', destination, {
+          permissions: [on('trf.goods_receipt.create', destination)],
+        });
+        return;
+
+      case 'reversed':
+        await send('transfer.reversed', source, {
+          userIds: [transfer.created_by],
+          permissions: [
+            on('trf.goods_issue.create', source),
+            on('trf.goods_receipt.create', destination),
+          ],
+        });
+        return;
+    }
   }
 
   transferNotFound(): NotFoundException {

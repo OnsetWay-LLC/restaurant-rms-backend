@@ -10,6 +10,8 @@ import { PasswordService } from '../../auth/services/password.service';
 
 import { DatabaseModule } from '../../database/database.module';
 
+import { NotificationsCoreModule } from '../notifications/notifications-core.module';
+
 import { RestaurantModule } from '../organization/restaurant/restaurant.module';
 
 import { SecurityAccessController } from './security-access.controller';
@@ -19,7 +21,12 @@ import { SecurityAccessRepository } from './security-access.repository';
 import { SecurityAccessService } from './security-access.service';
 
 @Module({
-  imports: [DatabaseModule, AuthModule, RestaurantModule],
+  imports: [
+    DatabaseModule,
+    AuthModule,
+    RestaurantModule,
+    NotificationsCoreModule,
+  ],
 
   controllers: [SecurityAccessController],
 

@@ -111,6 +111,11 @@ export interface NotifyInput {
     permissions?: { code: string; branchId: string | null }[];
   };
   /*
+   * Never delivered to these users (e.g. the requester who cannot
+   * approve his own request).
+   */
+  excludeUserIds?: (string | null | undefined)[];
+  /*
    * Same key for the same user within one hour → one row with a count.
    */
   groupKey?: string;

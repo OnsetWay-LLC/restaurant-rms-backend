@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '../../auth/auth.module';
 import { DatabaseModule } from '../../database/database.module';
 
+import { NotificationsCoreModule } from '../notifications/notifications-core.module';
 import { RestaurantModule } from '../organization/restaurant/restaurant.module';
 
 import { AccountsController } from './accounts/accounts.controller';
@@ -37,7 +38,12 @@ import { ReportsService } from './reports/reports.service';
  * postings and supplier payable accounts (phase 3d).
  */
 @Module({
-  imports: [DatabaseModule, AuthModule, RestaurantModule],
+  imports: [
+    DatabaseModule,
+    AuthModule,
+    RestaurantModule,
+    NotificationsCoreModule,
+  ],
 
   controllers: [
     AccountsController,

@@ -16,6 +16,8 @@ import { PasswordResetRepository } from '../password-reset.repository';
 
 import { PasswordService } from './password.service';
 
+import { SecurityNotifierService } from './security-notifier.service';
+
 @Injectable()
 export class PasswordResetService {
   private readonly logger = new Logger(PasswordResetService.name);
@@ -34,6 +36,8 @@ export class PasswordResetService {
     private readonly passwordService: PasswordService,
 
     private readonly mailService: MailService,
+
+    private readonly securityNotifier: SecurityNotifierService,
   ) {}
 
   private getExpiryMinutes(): number {
@@ -204,6 +208,8 @@ export class PasswordResetService {
         'system:password-reset',
         trx,
       );
+
+      await this.securityNotifier.passwordChanged(trx, user.id, 'reset');
     });
 
     return {

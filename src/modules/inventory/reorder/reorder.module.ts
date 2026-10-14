@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '../../../auth/auth.module';
 import { DatabaseModule } from '../../../database/database.module';
 
+import { NotificationsCoreModule } from '../../notifications/notifications-core.module';
 import { RestaurantModule } from '../../organization/restaurant/restaurant.module';
 import { UomModule } from '../../uom/uom.module';
 
@@ -15,7 +16,13 @@ import { ReorderService } from './reorder.service';
  * StockMovementsModule (check after every movement).
  */
 @Module({
-  imports: [DatabaseModule, AuthModule, RestaurantModule, UomModule],
+  imports: [
+    DatabaseModule,
+    AuthModule,
+    RestaurantModule,
+    UomModule,
+    NotificationsCoreModule,
+  ],
 
   controllers: [ReorderController],
 

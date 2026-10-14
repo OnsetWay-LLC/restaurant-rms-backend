@@ -109,6 +109,10 @@ export const NOTIFICATION_TYPES: Record<string, TypeDef> = {
   'transfer.variance_to_classify': t('transfers', 'action'),
   'transfer.recalled': t('transfers', 'info'),
   'transfer.reversed': t('transfers', 'info'),
+  'transfer.approved': t('transfers', 'info'),
+  'transfer.rejected': t('transfers', 'info'),
+  'journal_entry.approved': t('accounting', 'info'),
+  'journal_entry.rejected': t('accounting', 'info'),
   'accounting.period_closing': t('accounting', 'info'),
   'accounting.period_closed': t('accounting', 'info'),
   'accounting.mapping_missing': t('accounting', 'urgent'),
@@ -118,6 +122,16 @@ export const NOTIFICATION_TYPES: Record<string, TypeDef> = {
   'security.role_changed': t('security', 'info'),
   'announcement.published': t('announcements', 'info'),
 };
+
+/*
+ * inventory.warehouse_frozen goes to the people whose work on the
+ * warehouse is blocked (vouchers and transfers).
+ */
+export const WAREHOUSE_FROZEN_RECIPIENTS = [
+  'inv.voucher.create',
+  'trf.goods_issue.create',
+  'trf.goods_receipt.create',
+];
 
 /*
  * Cannot be switched off: the payslip, every security type and every
