@@ -7,6 +7,9 @@ import { RestaurantModule } from '../organization/restaurant/restaurant.module';
 
 import { TaxConfigService } from './tax-config.service';
 import { TaxController } from './tax.controller';
+import { TaxEngineController } from './tax-engine.controller';
+import { TaxEngineRepository } from './tax-engine.repository';
+import { TaxEngineService } from './tax-engine.service';
 import { TaxGroupLookupService } from './tax-group-lookup.service';
 import { TaxRatesService } from './tax-rates.service';
 import { TaxRepository } from './tax.repository';
@@ -16,13 +19,15 @@ import { TaxRepository } from './tax.repository';
  */
 @Module({
   imports: [DatabaseModule, AuthModule, RestaurantModule],
-  controllers: [TaxController],
+  controllers: [TaxController, TaxEngineController],
   providers: [
     TaxRepository,
     TaxConfigService,
     TaxRatesService,
     TaxGroupLookupService,
+    TaxEngineRepository,
+    TaxEngineService,
   ],
-  exports: [TaxRepository, TaxGroupLookupService],
+  exports: [TaxRepository, TaxGroupLookupService, TaxEngineService],
 })
 export class TaxModule {}
