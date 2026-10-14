@@ -2,6 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { Knex } from 'knex';
 
 import { isLockedType, NOTIFICATION_TYPES } from './notification-types';
+import { NotificationsStreamBus } from './notifications-stream.bus';
+import type { StreamSignal } from './notifications-stream.bus';
 import { NotificationsRepository } from './notifications.repository';
 import type { NotifyInput } from './notifications.types';
 
@@ -27,7 +29,10 @@ type Db = Knex | Knex.Transaction;
 export class NotificationsService {
   private readonly logger = new Logger(NotificationsService.name);
 
-  constructor(private readonly repository: NotificationsRepository) {}
+  constructor(
+    private readonly repository: NotificationsRepository,
+    private readonly bus: NotificationsStreamBus,
+  ) {}
 
   get knex(): Knex {
     return this.repository.knex;
@@ -103,6 +108,7 @@ export class NotificationsService {
     if (!notificationId) return;
 
     const fresh: Record<string, unknown>[] = [];
+    const signals: StreamSignal[] = [];
 
     for (const userId of receivers) {
       const group = input.groupKey
@@ -111,6 +117,7 @@ export class NotificationsService {
 
       if (group) {
         await this.repository.addToGroup(db, group.id, notificationId);
+        signals.push({ userId, kind: 'updated', rowId: group.id });
         continue;
       }
 
@@ -122,7 +129,11 @@ export class NotificationsService {
       });
     }
 
-    await this.repository.insertRecipients(db, fresh);
+    for (const row of await this.repository.insertRecipients(db, fresh)) {
+      signals.push({ userId: row.user_id, kind: 'created', rowId: row.id });
+    }
+
+    this.bus.publishAfterCommit(db, signals);
   }
 
   /*
@@ -151,9 +162,12 @@ export class NotificationsService {
       types,
     );
     const done = new Set(ids);
+    const signals: StreamSignal[] = [];
 
     for (const row of await this.repository.openRowsFor(db, ids)) {
       const remaining = row.notification_ids.filter((id) => !done.has(id));
+
+      signals.push({ userId: row.user_id, kind: 'updated', rowId: row.id });
 
       if (remaining.length === 0) {
         await this.repository.updateRecipient(db, row.id, {
@@ -170,6 +184,8 @@ export class NotificationsService {
           : row.notification_id,
       });
     }
+
+    this.bus.publishAfterCommit(db, signals);
   }
 
   userOfEmployee(db: Db, employeeId: string): Promise<string | null> {

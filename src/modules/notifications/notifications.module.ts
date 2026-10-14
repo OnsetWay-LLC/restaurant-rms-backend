@@ -7,6 +7,8 @@ import { RestaurantModule } from '../organization/restaurant/restaurant.module';
 import { NotificationsController } from './notifications.controller';
 import { NotificationsCoreModule } from './notifications-core.module';
 import { NotificationsInboxService } from './notifications-inbox.service';
+import { NotificationsStreamController } from './notifications-stream.controller';
+import { NotificationsStreamService } from './notifications-stream.service';
 
 /*
  * NTF — in-app notification center (team lead decision 2026-10-14).
@@ -15,8 +17,8 @@ import { NotificationsInboxService } from './notifications-inbox.service';
  */
 @Module({
   imports: [NotificationsCoreModule, AuthModule, RestaurantModule],
-  controllers: [NotificationsController],
-  providers: [NotificationsInboxService],
+  controllers: [NotificationsStreamController, NotificationsController],
+  providers: [NotificationsInboxService, NotificationsStreamService],
   exports: [NotificationsCoreModule],
 })
 export class NotificationsModule {}

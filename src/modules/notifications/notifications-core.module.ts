@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 
 import { DatabaseModule } from '../../database/database.module';
 
+import { NotificationsStreamBus } from './notifications-stream.bus';
 import { NotificationsRepository } from './notifications.repository';
 import { NotificationsService } from './notifications.service';
 
@@ -12,7 +13,15 @@ import { NotificationsService } from './notifications.service';
  */
 @Module({
   imports: [DatabaseModule],
-  providers: [NotificationsRepository, NotificationsService],
-  exports: [NotificationsRepository, NotificationsService],
+  providers: [
+    NotificationsRepository,
+    NotificationsService,
+    NotificationsStreamBus,
+  ],
+  exports: [
+    NotificationsRepository,
+    NotificationsService,
+    NotificationsStreamBus,
+  ],
 })
 export class NotificationsCoreModule {}

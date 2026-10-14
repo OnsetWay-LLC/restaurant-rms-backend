@@ -281,10 +281,15 @@ export class NotificationsRepository {
   async insertRecipients(
     db: Db,
     rows: Record<string, unknown>[],
-  ): Promise<void> {
-    if (rows.length === 0) return;
+  ): Promise<{ id: string; user_id: string }[]> {
+    if (rows.length === 0) return [];
 
-    await db('ntf_recipients').withSchema(S).insert(rows);
+    const inserted: unknown = await db('ntf_recipients')
+      .withSchema(S)
+      .insert(rows)
+      .returning(['id', 'user_id']);
+
+    return inserted as { id: string; user_id: string }[];
   }
 
   /*
@@ -294,14 +299,19 @@ export class NotificationsRepository {
     db: Db,
     notificationIds: string[],
   ): Promise<
-    { id: string; notification_id: string; notification_ids: string[] }[]
+    {
+      id: string;
+      user_id: string;
+      notification_id: string;
+      notification_ids: string[];
+    }[]
   > {
     if (notificationIds.length === 0) return Promise.resolve([]);
 
     return many(
       db
         .from(`${S}.ntf_recipients`)
-        .select('id', 'notification_id', 'notification_ids')
+        .select('id', 'user_id', 'notification_id', 'notification_ids')
         .whereRaw('notification_ids && ?::uuid[]', [notificationIds])
         .whereNull('resolved_at')
         .forUpdate(),

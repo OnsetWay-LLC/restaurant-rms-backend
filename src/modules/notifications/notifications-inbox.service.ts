@@ -17,6 +17,7 @@ import {
   NOTIFICATION_TYPES,
   typesOf,
 } from './notification-types';
+import { NotificationsStreamBus } from './notifications-stream.bus';
 import { NotificationsRepository } from './notifications.repository';
 import type {
   InboxFilter,
@@ -34,7 +35,7 @@ function notFound(): NotFoundException {
   });
 }
 
-function toView(row: InboxRow): NotificationView {
+export function toView(row: InboxRow): NotificationView {
   return {
     id: row.id,
     type: row.type,
@@ -70,7 +71,10 @@ function toView(row: InboxRow): NotificationView {
  */
 @Injectable()
 export class NotificationsInboxService {
-  constructor(private readonly repository: NotificationsRepository) {}
+  constructor(
+    private readonly repository: NotificationsRepository,
+    private readonly bus: NotificationsStreamBus,
+  ) {}
 
   async list(
     userId: string,
@@ -111,6 +115,7 @@ export class NotificationsInboxService {
         ? this.repository.knex.raw('COALESCE(read_at, now())')
         : null,
     });
+    this.bus.publish([{ userId, kind: 'updated', rowId: id }]);
 
     return this.view(userId, id);
   }
@@ -124,6 +129,7 @@ export class NotificationsInboxService {
     await this.repository.updateRecipient(this.repository.knex, id, {
       archived_at: archived ? new Date() : null,
     });
+    this.bus.publish([{ userId, kind: 'updated', rowId: id }]);
 
     return this.view(userId, id);
   }
@@ -137,6 +143,8 @@ export class NotificationsInboxService {
       { ...this.filterOf(query), status: 'unread' },
       { read_at: new Date() },
     );
+
+    if (updated > 0) this.bus.publish([{ userId, kind: 'counts' }]);
 
     return { updated };
   }
@@ -157,6 +165,8 @@ export class NotificationsInboxService {
       { archived_at: at },
     );
 
+    if (archived > 0) this.bus.publish([{ userId, kind: 'counts' }]);
+
     return { archived, archived_at: at.toISOString() };
   }
 
@@ -164,9 +174,11 @@ export class NotificationsInboxService {
     userId: string,
     archivedAt: string,
   ): Promise<{ restored: number }> {
-    return {
-      restored: await this.repository.unarchiveBatch(userId, archivedAt),
-    };
+    const restored = await this.repository.unarchiveBatch(userId, archivedAt);
+
+    if (restored > 0) this.bus.publish([{ userId, kind: 'counts' }]);
+
+    return { restored };
   }
 
   /* ------------------------------ preferences --------------------- */
