@@ -182,6 +182,10 @@ export class NotificationsService {
     return this.repository.employeeInfo(db, employeeId);
   }
 
+  userName(db: Db, userId: string): Promise<string | null> {
+    return this.repository.userName(db, userId);
+  }
+
   branchCurrency(db: Db, branchId: string): Promise<string | null> {
     return this.repository.branchCurrency(db, branchId);
   }

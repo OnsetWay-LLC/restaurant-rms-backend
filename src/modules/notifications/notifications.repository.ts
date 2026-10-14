@@ -132,6 +132,14 @@ export class NotificationsRepository {
     return row ?? null;
   }
 
+  async userName(db: Db, userId: string): Promise<string | null> {
+    const row = await first<{ full_name: string }>(
+      db.from(`${S}.sec_users`).select('full_name').where({ id: userId }),
+    );
+
+    return row?.full_name ?? null;
+  }
+
   async branchCurrency(db: Db, branchId: string): Promise<string | null> {
     const row = await first<{ currency_code: string }>(
       db.from(`${S}.branches`).select('currency_code').where({ id: branchId }),

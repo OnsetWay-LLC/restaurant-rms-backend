@@ -10,6 +10,7 @@ import Decimal from 'decimal.js';
 import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 
+import { NotificationsService } from '../../notifications/notifications.service';
 import { AttendanceRepository } from '../attendance.repository';
 
 import { CreateDisciplinaryDto } from './dto/create-disciplinary.dto';
@@ -36,6 +37,7 @@ export class DisciplinaryService {
   constructor(
     private readonly disciplineRepository: DisciplineRepository,
     private readonly attendanceRepository: AttendanceRepository,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /* ------------------------------ manual -------------------------- */
@@ -124,6 +126,28 @@ export class DisciplinaryService {
         created_by: actorUserId,
       },
     );
+
+    await this.notifications.notifySafe({
+      type: 'discipline.pending',
+      params: {
+        employee_name: employee.full_name,
+        category: dto.category,
+        period: payMonth.slice(0, 7),
+      },
+      entity: { kind: 'disciplinary_action', id, label: dto.category },
+      branchId: employee.branch_id,
+      actorUserId,
+      recipients: {
+        permissions: [
+          {
+            code: 'hr.disciplinary_action.approve',
+            branchId: employee.branch_id,
+          },
+        ],
+      },
+      groupKey: `discipline.pending:${employee.branch_id}`,
+      dedupeKey: `discipline.pending:${id}`,
+    });
 
     return this.getView(id);
   }
@@ -223,6 +247,46 @@ export class DisciplinaryService {
         decided_at: new Date(),
         rejection_reason: decision === 'reject' ? (reason ?? '').trim() : null,
       });
+
+      await this.notifications.resolve(trx, {
+        kind: 'disciplinary_action',
+        id,
+      });
+
+      if (decision === 'approve') {
+        const employee = await this.notifications.employeeInfo(
+          trx,
+          action.employee_id,
+        );
+
+        await this.notifications.notify(trx, {
+          type:
+            action.action_type === 'incentive'
+              ? 'discipline.incentive_added'
+              : 'discipline.penalty_applied',
+          params: {
+            category: action.category,
+            amount: action.amount
+              ? new Decimal(action.amount).toFixed(2)
+              : null,
+            days: action.days ? new Decimal(action.days).toFixed(2) : null,
+            currency_code: await this.notifications.branchCurrency(
+              trx,
+              action.branch_id,
+            ),
+            period: payMonth.slice(0, 7),
+          },
+          entity: {
+            kind: 'disciplinary_action',
+            id,
+            label: action.category,
+          },
+          branchId: action.branch_id,
+          actorUserId,
+          recipients: { userIds: [employee?.user_id] },
+          dedupeKey: `discipline.approved:${id}`,
+        });
+      }
     });
 
     return this.getView(id);
@@ -255,6 +319,10 @@ export class DisciplinaryService {
         status: 'cancelled',
         decided_by: actorUserId,
         decided_at: new Date(),
+      });
+      await this.notifications.resolve(trx, {
+        kind: 'disciplinary_action',
+        id,
       });
     });
 
@@ -366,6 +434,10 @@ export class DisciplinaryService {
             decided_at: new Date(),
             rejection_reason: 'Lateness count changed',
           });
+          await this.notifications.resolve(trx, {
+            kind: 'disciplinary_action',
+            id: action.id,
+          });
           cancelled += 1;
         }
       }
@@ -383,7 +455,7 @@ export class DisciplinaryService {
 
           if (has) continue;
 
-          await this.disciplineRepository.insertAction(trx, {
+          const actionId = await this.disciplineRepository.insertAction(trx, {
             employee_id: employeeId,
             branch_id: dto.branch_id,
             action_type: 'penalty',
@@ -399,6 +471,36 @@ export class DisciplinaryService {
             lateness_tier_level: tier.tier_level,
             lateness_count: late,
             created_by: actorUserId,
+          });
+          const employee = await this.notifications.employeeInfo(
+            trx,
+            employeeId,
+          );
+
+          await this.notifications.notify(trx, {
+            type: 'discipline.pending',
+            params: {
+              employee_name: employee?.name ?? null,
+              category: TIER_CATEGORY[tier.penalty_type],
+              period: dto.period,
+            },
+            entity: {
+              kind: 'disciplinary_action',
+              id: actionId,
+              label: TIER_CATEGORY[tier.penalty_type],
+            },
+            branchId: dto.branch_id,
+            actorUserId,
+            recipients: {
+              permissions: [
+                {
+                  code: 'hr.disciplinary_action.approve',
+                  branchId: dto.branch_id,
+                },
+              ],
+            },
+            groupKey: `discipline.pending:${dto.branch_id}`,
+            dedupeKey: `discipline.pending:${actionId}`,
           });
           created += 1;
         }

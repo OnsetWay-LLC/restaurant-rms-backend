@@ -16,6 +16,8 @@ import { ListShiftAssignmentsQueryDto } from './dto/list-shift-assignments-query
 import { ListShiftTemplatesQueryDto } from './dto/list-shift-templates-query.dto';
 import { UpdateShiftTemplateDto } from './dto/update-shift-template.dto';
 
+import { NotificationsService } from '../notifications/notifications.service';
+
 import { AttendanceRepository } from './attendance.repository';
 import { AttendanceSummaryService } from './attendance-summary.service';
 import type {
@@ -45,6 +47,7 @@ export class AttendanceShiftsService {
   constructor(
     private readonly repository: AttendanceRepository,
     private readonly summaryService: AttendanceSummaryService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /* ------------------------------ templates ----------------------- */
@@ -405,6 +408,24 @@ export class AttendanceShiftsService {
       planned_start_at: window.start,
       planned_end_at: window.end,
       created_by: actorUserId,
+    });
+
+    const employee = await this.notifications.employeeInfo(trx, employeeId);
+
+    await this.notifications.notify(trx, {
+      type: 'attendance.shift_assigned',
+      params: {
+        date: workDate,
+        start: template.start_time.slice(0, 5),
+        end: template.end_time.slice(0, 5),
+        shift_name: template.name,
+      },
+      entity: { kind: 'shift_assignment', id, label: workDate },
+      branchId: template.branch_id,
+      actorUserId,
+      recipients: { userIds: [employee?.user_id] },
+      groupKey: `attendance.shift_assigned:${employeeId}`,
+      dedupeKey: `attendance.shift_assigned:${id}`,
     });
 
     return { id };

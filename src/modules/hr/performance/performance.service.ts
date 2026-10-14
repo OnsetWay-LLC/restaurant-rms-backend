@@ -19,6 +19,8 @@ import {
   UpdateReviewDto,
 } from './dto/review.dto';
 
+import { NotificationsService } from '../../notifications/notifications.service';
+
 import { PerformanceRepository } from './performance.repository';
 import type {
   PerformanceReview,
@@ -36,7 +38,10 @@ import type {
  */
 @Injectable()
 export class PerformanceService {
-  constructor(private readonly repository: PerformanceRepository) {}
+  constructor(
+    private readonly repository: PerformanceRepository,
+    private readonly notifications: NotificationsService,
+  ) {}
 
   /* ------------------------------ criteria ------------------------ */
 
@@ -174,7 +179,7 @@ export class PerformanceService {
     scope: DataScope,
   ): Promise<PerformanceReviewDetail> {
     await this.repository.knex.transaction(async (trx) => {
-      await this.lockDraft(trx, id, actorUserId, scope);
+      const review = await this.lockDraft(trx, id, actorUserId, scope);
 
       const scores = await this.repository.listScores(trx, id);
       const scored = new Set(scores.map((score) => score.criterion_id));
@@ -196,6 +201,29 @@ export class PerformanceService {
       await this.repository.updateReview(trx, id, {
         status: 'submitted',
         submitted_at: new Date(),
+      });
+
+      const employee = await this.notifications.employeeInfo(
+        trx,
+        review.employee_id,
+      );
+
+      await this.notifications.notify(trx, {
+        type: 'performance.review_received',
+        params: {
+          period_from: review.period_from,
+          period_to: review.period_to,
+          reviewer_name: await this.notifications.userName(trx, actorUserId),
+        },
+        entity: {
+          kind: 'performance_review',
+          id,
+          label: `${review.period_from} - ${review.period_to}`,
+        },
+        branchId: review.branch_id,
+        actorUserId,
+        recipients: { userIds: [employee?.user_id] },
+        dedupeKey: `performance.review_received:${id}`,
       });
     });
 
@@ -297,6 +325,30 @@ export class PerformanceService {
         status: 'acknowledged',
         acknowledged_at: new Date(),
         employee_comment: comment?.trim() || null,
+      });
+
+      const entity = {
+        kind: 'performance_review',
+        id,
+        label: `${review.period_from} - ${review.period_to}`,
+      };
+      const employee = await this.notifications.employeeInfo(
+        trx,
+        review.employee_id,
+      );
+
+      await this.notifications.resolve(trx, entity);
+      await this.notifications.notify(trx, {
+        type: 'performance.acknowledged',
+        params: {
+          employee_name: employee?.name ?? null,
+          has_comment: Boolean(comment?.trim()),
+        },
+        entity,
+        branchId: review.branch_id,
+        actorUserId: userId,
+        recipients: { userIds: [review.reviewer_user_id] },
+        dedupeKey: `performance.acknowledged:${id}`,
       });
     });
 

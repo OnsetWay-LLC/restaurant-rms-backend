@@ -8,6 +8,7 @@ import Decimal from 'decimal.js';
 import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 
+import { NotificationsService } from '../../notifications/notifications.service';
 import { AttendanceRepository } from '../attendance.repository';
 import { AttendanceSummaryService } from '../attendance-summary.service';
 import { addDays, assertRange } from '../attendance.utils';
@@ -43,6 +44,7 @@ export class AbsencesService {
     private readonly leavesRepository: LeavesRepository,
     private readonly balancesService: LeaveBalancesService,
     private readonly summaryService: AttendanceSummaryService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async run(
@@ -168,6 +170,20 @@ export class AbsencesService {
             shift_assignment_id: day.shift_assignment_id,
             leave_type_id: target?.id ?? null,
             created_by: actorUserId,
+          });
+          const absent = await this.notifications.employeeInfo(
+            trx,
+            day.employee_id,
+          );
+
+          await this.notifications.notify(trx, {
+            type: 'attendance.absence_recorded',
+            params: { date: day.work_date },
+            entity: { kind: 'absence', id, label: day.work_date },
+            branchId: dto.branch_id,
+            actorUserId,
+            recipients: { userIds: [absent?.user_id] },
+            dedupeKey: `attendance.absence_recorded:${id}`,
           });
 
           let fromLeave = new Decimal(0);

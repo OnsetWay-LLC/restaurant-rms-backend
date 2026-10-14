@@ -7,6 +7,8 @@ import type { DataScope } from '../../auth/authorization/data-scope';
 import { ListSummariesQueryDto } from './dto/list-summaries-query.dto';
 import { RecomputeSummariesDto } from './dto/recompute-summaries.dto';
 
+import { NotificationsService } from '../notifications/notifications.service';
+
 import { AttendanceRepository } from './attendance.repository';
 import type {
   BranchSettings,
@@ -51,7 +53,10 @@ const OPEN_BREAK_LIMIT_MINUTES = 60;
  */
 @Injectable()
 export class AttendanceSummaryService {
-  constructor(private readonly repository: AttendanceRepository) {}
+  constructor(
+    private readonly repository: AttendanceRepository,
+    private readonly notifications: NotificationsService,
+  ) {}
 
   async computeDay(
     db: Knex | Knex.Transaction,
@@ -427,7 +432,13 @@ export class AttendanceSummaryService {
     );
 
     if (input.minutes <= 0) {
-      if (existing) await this.repository.deleteOvertime(db, existing.id);
+      if (existing) {
+        await this.repository.deleteOvertime(db, existing.id);
+        await this.notifications.resolve(db, {
+          kind: 'overtime_record',
+          id: existing.id,
+        });
+      }
       return;
     }
 
@@ -440,6 +451,41 @@ export class AttendanceSummaryService {
         day_type: input.dayType,
         multiplier: input.multiplier,
       });
+
+      const created = await this.repository.findDayOvertime(
+        db,
+        input.employeeId,
+        input.workDate,
+      );
+
+      if (created) {
+        const employee = await this.notifications.employeeInfo(
+          db,
+          input.employeeId,
+        );
+
+        await this.notifications.notify(db, {
+          type: 'overtime.pending',
+          params: {
+            employee_name: employee?.name ?? null,
+            date: input.workDate,
+            minutes: input.minutes,
+          },
+          entity: {
+            kind: 'overtime_record',
+            id: created.id,
+            label: input.workDate,
+          },
+          branchId: input.branchId,
+          recipients: {
+            permissions: [
+              { code: 'att.overtime.approve', branchId: input.branchId },
+            ],
+          },
+          groupKey: `overtime.pending:${input.branchId}`,
+          dedupeKey: `overtime.pending:${created.id}`,
+        });
+      }
       return;
     }
 

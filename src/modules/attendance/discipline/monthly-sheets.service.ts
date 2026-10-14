@@ -6,9 +6,12 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 
+import type { Knex } from 'knex';
+
 import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 
+import { NotificationsService } from '../../notifications/notifications.service';
 import { AttendanceRepository } from '../attendance.repository';
 import { AttendanceSummaryService } from '../attendance-summary.service';
 import type { DailySummaryView } from '../attendance.types';
@@ -19,6 +22,7 @@ import { BranchPeriodDto } from './dto/period.dto';
 
 import { DisciplineRepository } from './discipline.repository';
 import type {
+  MonthlySheet,
   MonthlySheetView,
   PendingItems,
   SheetStatus,
@@ -44,6 +48,7 @@ export class MonthlySheetsService {
     private readonly disciplineRepository: DisciplineRepository,
     private readonly attendanceRepository: AttendanceRepository,
     private readonly summaryService: AttendanceSummaryService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /*
@@ -115,6 +120,31 @@ export class MonthlySheetsService {
         generated_at: new Date(),
       });
       generated += 1;
+    }
+
+    if (generated > 0) {
+      await this.notifications.notifySafe({
+        type: 'monthly_sheet.pending',
+        params: {
+          period: dto.period,
+          branch_name: branch?.name ?? null,
+          count: generated,
+          step: 'manager',
+        },
+        entity: {
+          kind: 'monthly_sheet_batch',
+          id: `${dto.branch_id}:${dto.period}:manager`,
+          label: dto.period,
+        },
+        branchId: dto.branch_id,
+        actorUserId,
+        recipients: {
+          permissions: [
+            { code: 'att.monthly_sheet.approve', branchId: dto.branch_id },
+          ],
+        },
+        dedupeKey: `monthly_sheet.pending:manager:${dto.branch_id}:${dto.period}:${Date.now()}`,
+      });
     }
 
     return { period: dto.period, generated, kept_approved: keptApproved };
@@ -308,9 +338,89 @@ export class MonthlySheetsService {
             }
           : { hr_approved_by: actorUserId, hr_approved_at: new Date() }),
       });
+
+      await this.notifySheetStep(trx, sheet, to, actorUserId);
     });
 
     return this.getView(id);
+  }
+
+  /*
+   * NTF: when the last draft sheet of the branch month is approved by
+   * the manager, the managers' task closes and HR gets one; when the
+   * last one is approved by HR, HR's task closes. The employee hears
+   * that his sheet is ready.
+   */
+  private async notifySheetStep(
+    trx: Knex.Transaction,
+    sheet: MonthlySheet,
+    to: SheetStatus,
+    actorUserId: string,
+  ): Promise<void> {
+    const period = sheet.period_month.slice(0, 7);
+    const from = to === 'manager_approved' ? 'draft' : 'manager_approved';
+    const left = await trx
+      .from('app.att_monthly_sheets')
+      .where({
+        branch_id: sheet.branch_id,
+        period_month: sheet.period_month,
+        status: from,
+      })
+      .count<{ n: string }[]>('* as n');
+    const step = to === 'manager_approved' ? 'manager' : 'hr';
+
+    if (Number(left[0]?.n ?? 0) === 0) {
+      await this.notifications.resolve(trx, {
+        kind: 'monthly_sheet_batch',
+        id: `${sheet.branch_id}:${period}:${step}`,
+      });
+    }
+
+    if (to === 'manager_approved') {
+      const branch = await this.attendanceRepository.findBranch(
+        sheet.branch_id,
+      );
+
+      await this.notifications.notify(trx, {
+        type: 'monthly_sheet.pending',
+        params: {
+          period,
+          branch_name: branch?.name ?? null,
+          count: 1,
+          step: 'hr',
+        },
+        entity: {
+          kind: 'monthly_sheet_batch',
+          id: `${sheet.branch_id}:${period}:hr`,
+          label: period,
+        },
+        branchId: sheet.branch_id,
+        actorUserId,
+        recipients: {
+          permissions: [
+            { code: 'att.monthly_sheet.hr_approve', branchId: sheet.branch_id },
+          ],
+        },
+        groupKey: `monthly_sheet.pending:hr:${sheet.branch_id}:${period}`,
+        dedupeKey: `monthly_sheet.pending:hr:${sheet.id}`,
+      });
+      return;
+    }
+
+    const employee = await this.notifications.employeeInfo(
+      trx,
+      sheet.employee_id,
+    );
+
+    await this.notifications.notify(trx, {
+      type: 'attendance.monthly_sheet_ready',
+      params: { period },
+      entity: { kind: 'monthly_sheet', id: sheet.id, label: period },
+      branchId: sheet.branch_id,
+      actorUserId,
+      recipients: { userIds: [employee?.user_id] },
+      dedupeKey: `attendance.monthly_sheet_ready:${sheet.id}`,
+    });
   }
 
   private async getView(id: string): Promise<MonthlySheetView> {

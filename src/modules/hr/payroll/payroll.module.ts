@@ -4,6 +4,7 @@ import { AuthModule } from '../../../auth/auth.module';
 import { DatabaseModule } from '../../../database/database.module';
 
 import { AccountingModule } from '../../accounting/accounting.module';
+import { NotificationsModule } from '../../notifications/notifications.module';
 import { RestaurantModule } from '../../organization/restaurant/restaurant.module';
 import { HrAdvancesModule } from '../advances/advances.module';
 
@@ -20,6 +21,7 @@ import { PayrollService } from './payroll.service';
     RestaurantModule,
     AccountingModule,
     HrAdvancesModule,
+    NotificationsModule,
   ],
   controllers: [PayrollController],
   providers: [

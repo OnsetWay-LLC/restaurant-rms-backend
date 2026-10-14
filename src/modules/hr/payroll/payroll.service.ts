@@ -18,6 +18,8 @@ import type { DueInstallment } from '../advances/advances.types';
 import { CreatePayrollRunDto } from './dto/create-payroll-run.dto';
 import { LinesQueryDto } from './dto/lines-query.dto';
 
+import { NotificationsService } from '../../notifications/notifications.service';
+
 import { PayrollRepository } from './payroll.repository';
 import type {
   PayrollComponent,
@@ -88,6 +90,7 @@ export class PayrollService {
     private readonly postingService: PostingService,
     private readonly mappingsService: MappingsService,
     private readonly advanceDeductions: AdvanceDeductionsService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async create(
@@ -395,6 +398,24 @@ export class PayrollService {
         submitted_at: new Date(),
         submitted_by: actorUserId,
       });
+
+      await this.notifications.notify(trx, {
+        type: 'payroll.pending_approval',
+        params: this.runParams(run),
+        entity: {
+          kind: 'payroll_run',
+          id,
+          label: run.period_month.slice(0, 7),
+        },
+        branchId: run.branch_id,
+        actorUserId,
+        recipients: {
+          permissions: [
+            { code: 'hr.payroll.approve', branchId: run.branch_id },
+          ],
+        },
+        dedupeKey: `payroll.pending_approval:${id}:${Date.now()}`,
+      });
     });
 
     return this.getRun(id);
@@ -460,6 +481,45 @@ export class PayrollService {
         approved_by: actorUserId,
         journal_entry_id: entryId,
       });
+
+      const entity = {
+        kind: 'payroll_run',
+        id,
+        label: run.period_month.slice(0, 7),
+      };
+
+      await this.notifications.resolve(trx, entity);
+      await this.notifications.notify(trx, {
+        type: 'payroll.approved',
+        params: this.runParams(run),
+        entity,
+        branchId: run.branch_id,
+        actorUserId,
+        recipients: {
+          permissions: [{ code: 'hr.payroll.view', branchId: run.branch_id }],
+        },
+        dedupeKey: `payroll.approved:${id}`,
+      });
+
+      for (const line of lines) {
+        await this.notifications.notify(trx, {
+          type: 'payroll.payslip_ready',
+          params: {
+            period: run.period_month.slice(0, 7),
+            net: new Decimal(line.net_pay).toFixed(2),
+            currency_code: run.currency_code,
+          },
+          entity,
+          branchId: run.branch_id,
+          actorUserId,
+          recipients: {
+            userIds: [
+              await this.notifications.userOfEmployee(trx, line.employee_id),
+            ],
+          },
+          dedupeKey: `payroll.payslip_ready:${id}:${line.employee_id}`,
+        });
+      }
     });
 
     return this.getRun(id);
@@ -480,6 +540,22 @@ export class PayrollService {
         submitted_by: null,
         approved_by: null,
       });
+
+      const entity = {
+        kind: 'payroll_run',
+        id,
+        label: run.period_month.slice(0, 7),
+      };
+
+      await this.notifications.resolve(trx, entity);
+      await this.notifications.notify(trx, {
+        type: 'payroll.returned',
+        params: { ...this.runParams(run), reason: reason.trim() },
+        entity,
+        branchId: run.branch_id,
+        recipients: { userIds: [run.submitted_by] },
+        dedupeKey: `payroll.returned:${id}:${Date.now()}`,
+      });
     });
 
     return this.getRun(id);
@@ -498,6 +574,7 @@ export class PayrollService {
         cancelled_at: new Date(),
         cancelled_by: actorUserId,
       });
+      await this.notifications.resolve(trx, { kind: 'payroll_run', id });
     });
 
     return this.getRun(id);
@@ -930,6 +1007,15 @@ export class PayrollService {
     );
 
     return entry.id;
+  }
+
+  private runParams(run: PayrollRun): Record<string, unknown> {
+    return {
+      period: run.period_month.slice(0, 7),
+      employee_count: run.employee_count,
+      total_net: new Decimal(run.total_net).toFixed(2),
+      currency_code: run.currency_code,
+    };
   }
 
   private async lockRun(
