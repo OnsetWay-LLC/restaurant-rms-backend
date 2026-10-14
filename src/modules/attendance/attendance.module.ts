@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '../../auth/auth.module';
 import { DatabaseModule } from '../../database/database.module';
 
+import { NotificationsModule } from '../notifications/notifications.module';
 import { RestaurantModule } from '../organization/restaurant/restaurant.module';
 
 import { AttendanceApprovalsService } from './attendance-approvals.service';
@@ -24,7 +25,7 @@ import { DisciplineRepository } from './discipline/discipline.repository';
 import { MonthlySheetsService } from './discipline/monthly-sheets.service';
 
 @Module({
-  imports: [DatabaseModule, AuthModule, RestaurantModule],
+  imports: [DatabaseModule, AuthModule, RestaurantModule, NotificationsModule],
 
   controllers: [AttendanceController, LeavesController, DisciplineController],
 

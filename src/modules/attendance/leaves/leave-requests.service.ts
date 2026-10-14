@@ -12,6 +12,8 @@ import type { DataScope } from '../../../auth/authorization/data-scope';
 import { hasPermissionForBranch } from '../../../auth/authorization/permission-check';
 import type { AuthorizationAssignment } from '../../../auth/authorization/authorization.types';
 
+import { NotificationsService } from '../../notifications/notifications.service';
+
 import { AttendanceRepository } from '../attendance.repository';
 import {
   AttendanceSummaryService,
@@ -60,6 +62,7 @@ export class LeaveRequestsService {
     private readonly attendanceRepository: AttendanceRepository,
     private readonly balancesService: LeaveBalancesService,
     private readonly summaryService: AttendanceSummaryService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async create(
@@ -101,6 +104,33 @@ export class LeaveRequestsService {
       days_count: days.length,
       reason: dto.reason?.trim() || null,
       created_by: actor.userId,
+    });
+
+    /*
+     * NTF: the HR of the branch (or restaurant-wide) has a new request.
+     */
+    await this.notifications.notifySafe({
+      type: 'leave.pending_hr',
+      params: {
+        employee_name: employee.full_name,
+        leave_type_name: type.name,
+        from: dto.start_date,
+        to: dto.end_date,
+        days: days.length.toFixed(2),
+      },
+      entity: { kind: 'leave_request', id, label: type.name },
+      branchId: employee.branch_id,
+      actorUserId: actor.userId,
+      recipients: {
+        permissions: [
+          {
+            code: 'att.leave_request.hr_approve',
+            branchId: employee.branch_id,
+          },
+        ],
+      },
+      groupKey: `leave.pending_hr:${employee.branch_id}`,
+      dedupeKey: `leave.pending_hr:${id}`,
     });
 
     return this.getWithPreview(id);
@@ -185,6 +215,14 @@ export class LeaveRequestsService {
               rejection_reason: (dto.reason ?? '').trim(),
             },
       );
+
+      await this.notifyDecision(
+        trx,
+        request,
+        actor.userId,
+        dto.decision === 'approve' ? 'pending_manager' : 'rejected',
+        dto.reason,
+      );
     });
 
     return this.getWithPreview(id);
@@ -220,6 +258,13 @@ export class LeaveRequestsService {
             manager_decided_at: new Date(),
             rejection_reason: (dto.reason ?? '').trim(),
           });
+          await this.notifyDecision(
+            trx,
+            request,
+            actor.userId,
+            'rejected',
+            dto.reason,
+          );
           return null;
         }
 
@@ -353,6 +398,18 @@ export class LeaveRequestsService {
           excess_days: type.is_paid ? excess.toFixed(2) : '0',
         });
 
+        await this.notifyDecision(
+          trx,
+          request,
+          actor.userId,
+          'approved',
+          null,
+          {
+            days: days.length,
+            excess: type.is_paid ? excess.toFixed(2) : '0',
+          },
+        );
+
         return request;
       },
     );
@@ -395,6 +452,10 @@ export class LeaveRequestsService {
             status: 'cancelled',
             cancelled_by: actor.userId,
             cancelled_at: new Date(),
+          });
+          await this.notifications.resolve(trx, {
+            kind: 'leave_request',
+            id,
           });
           return null;
         }
@@ -475,6 +536,86 @@ export class LeaveRequestsService {
   }
 
   /* ------------------------------ helpers ------------------------- */
+
+  /*
+   * NTF: close the pending task for every approver, then tell the next
+   * approver or the employee.
+   */
+  private async notifyDecision(
+    trx: Parameters<LeavesRepository['findLeaveRequest']>[1],
+    request: LeaveRequest,
+    actorUserId: string,
+    outcome: 'pending_manager' | 'approved' | 'rejected',
+    reason: string | null | undefined,
+    approved?: { days: number; excess: string },
+  ): Promise<void> {
+    const db = trx ?? this.attendanceRepository.knex;
+    const entity = { kind: 'leave_request', id: request.id };
+
+    await this.notifications.resolve(db, entity);
+
+    const employee = await this.attendanceRepository.findEmployee(
+      request.employee_id,
+      db,
+    );
+    const type = await this.leavesRepository.findType(
+      request.leave_type_id,
+      db,
+    );
+    const params = {
+      employee_name: employee?.full_name ?? null,
+      leave_type_name: type?.name ?? null,
+      from: request.start_date,
+      to: request.end_date,
+      days: Number(approved?.days ?? request.days_count).toFixed(2),
+    };
+    const label = type?.name ?? null;
+
+    if (outcome === 'pending_manager') {
+      await this.notifications.notify(db, {
+        type: 'leave.pending_manager',
+        params: { ...params, is_excess: false },
+        entity: { ...entity, label },
+        branchId: request.branch_id,
+        actorUserId,
+        recipients: {
+          permissions: [
+            { code: 'att.leave_request.approve', branchId: request.branch_id },
+          ],
+        },
+        groupKey: `leave.pending_manager:${request.branch_id}`,
+        dedupeKey: `leave.pending_manager:${request.id}`,
+      });
+      return;
+    }
+
+    const owner = await this.notifications.userOfEmployee(
+      db,
+      request.employee_id,
+    );
+
+    await this.notifications.notify(db, {
+      type: outcome === 'approved' ? 'leave.approved' : 'leave.rejected',
+      params: { ...params, reason: reason?.trim() || null },
+      entity: { ...entity, label },
+      branchId: request.branch_id,
+      actorUserId,
+      recipients: { userIds: [owner] },
+      dedupeKey: `leave.${outcome}:${request.id}`,
+    });
+
+    if (approved && Number(approved.excess) > 0) {
+      await this.notifications.notify(db, {
+        type: 'leave.converted_to_deduction',
+        params: { ...params, excess_days: approved.excess },
+        entity: { ...entity, label },
+        branchId: request.branch_id,
+        actorUserId,
+        recipients: { userIds: [owner] },
+        dedupeKey: `leave.converted_to_deduction:${request.id}`,
+      });
+    }
+  }
 
   async resolveEmployee(
     employeeId: string | undefined,

@@ -33,6 +33,7 @@ import { HrPerformanceModule } from './modules/hr/performance/performance.module
 import { MenuModule } from './modules/menu/menu.module';
 import { RecipesModule } from './modules/recipes/recipes.module';
 import { TaxModule } from './modules/tax/tax.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -69,6 +70,7 @@ import { TaxModule } from './modules/tax/tax.module';
     MenuModule,
     RecipesModule,
     TaxModule,
+    NotificationsModule,
   ],
   controllers: [AppController],
   providers: [AppService],
