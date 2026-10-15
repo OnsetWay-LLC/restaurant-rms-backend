@@ -258,6 +258,17 @@ export class UpdateBranchTaxConfigDto {
   @IsString()
   @Matches(/^[A-Z0-9_]{1,30}$/)
   einvoice_system?: string | null;
+
+  /*
+   * T-3: an invoice exemption up to this tax amount (branch currency)
+   * is approved at once; above it, or when null, it needs
+   * tax.exemption.approve.
+   */
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsNumber({ maxDecimalPlaces: 4, allowNaN: false, allowInfinity: false })
+  @Min(0)
+  exemption_approval_threshold?: number | null;
 }
 
 export class UpdateChannelGroupDto {

@@ -24,6 +24,10 @@ export interface ComputedLine {
   service_charge_amount: string;
   service_charge_exempt: boolean;
   sales_tax_amount: string;
+  /*
+   * T-3: the sales tax not charged because of the invoice exemption.
+   */
+  exempted_tax_amount: string;
   line_total: string;
 }
 
@@ -34,6 +38,10 @@ export interface BreakdownEntry {
   rate: string;
   base: string;
   amount: string;
+  /*
+   * T-3: the tax not charged because of the invoice exemption.
+   */
+  exempted_amount?: string;
 }
 
 export interface ComputeTotals {
@@ -60,6 +68,16 @@ export interface ComputeResult {
   raw_amount: string;
   rounded_amount: string;
   rounding_adjustment: string;
+  exemption: {
+    id: string;
+    reason_code: string;
+    reason_name: string;
+    entity_name: string;
+    certificate_no: string | null;
+    approved_tax_amount: string;
+    exempted_amount: string;
+    used: boolean;
+  } | null;
 }
 
 export interface CalculationLogRow {

@@ -94,6 +94,15 @@ export class ComputeTaxDto {
   @Min(0)
   tip_amount?: number;
 
+  /*
+   * T-3: an approved invoice exemption (POST /tax/exemptions). The
+   * sales tax of every line becomes 0; a real invoice (not a preview,
+   * with source_document_id) uses it up.
+   */
+  @IsOptional()
+  @IsUUID()
+  exemption_id?: string;
+
   @IsOptional()
   @IsString()
   @Matches(/^[a-z0-9_]{1,40}$/)

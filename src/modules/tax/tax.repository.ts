@@ -137,6 +137,7 @@ export class TaxRepository {
           'c.tax_registration_number',
           'c.commercial_registration_number',
           'c.einvoice_system',
+          'c.exemption_approval_threshold',
           this.knex.raw(
             `(SELECT count(*)::int FROM ${S}.tax_branch_rates r
               WHERE r.branch_id = b.id AND r.cancelled_at IS NULL

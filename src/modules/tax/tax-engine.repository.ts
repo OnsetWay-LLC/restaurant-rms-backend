@@ -35,6 +35,8 @@ const LOG_COLUMNS = [
   'l.raw_amount',
   'l.rounded_amount',
   'l.rounding_adjustment',
+  'l.exemption_id',
+  'l.exempted_amount',
   'l.estimated',
   'l.client_occurred_at',
   'l.server_received_at',
@@ -158,12 +160,12 @@ export class TaxEngineRepository {
     return new Set(rows.map((row) => row.item_id));
   }
 
-  async insertLog(data: Record<string, unknown>): Promise<string> {
+  async insertLog(
+    db: Knex | Knex.Transaction,
+    data: Record<string, unknown>,
+  ): Promise<string> {
     const rows = await many<{ id: string }>(
-      this.knex('tax_calculation_log')
-        .withSchema(S)
-        .insert(data)
-        .returning('id'),
+      db('tax_calculation_log').withSchema(S).insert(data).returning('id'),
     );
 
     return rows[0].id;

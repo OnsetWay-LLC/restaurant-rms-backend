@@ -85,6 +85,7 @@ export const NOTIFICATION_TYPES: Record<string, TypeDef> = {
   'inventory.count_pending': t('approvals', 'action'),
   'inventory.voucher_pending': t('approvals', 'action'),
   'transfer.pending_approval': t('approvals', 'action'),
+  'tax.exemption_pending': t('approvals', 'action'),
   'approvals.overdue_digest': t('approvals', 'action'),
   /* management and HR */
   'performance.acknowledged': t('performance', 'info'),
@@ -113,6 +114,8 @@ export const NOTIFICATION_TYPES: Record<string, TypeDef> = {
   'transfer.rejected': t('transfers', 'info'),
   'journal_entry.approved': t('accounting', 'info'),
   'journal_entry.rejected': t('accounting', 'info'),
+  'tax.exemption_approved': t('my_requests', 'info'),
+  'tax.exemption_rejected': t('my_requests', 'info'),
   'accounting.period_closing': t('accounting', 'info'),
   'accounting.period_closed': t('accounting', 'info'),
   'accounting.mapping_missing': t('accounting', 'urgent'),

@@ -105,6 +105,7 @@ export interface BranchTaxConfig {
   tax_registration_number: string | null;
   commercial_registration_number: string | null;
   einvoice_system: string | null;
+  exemption_approval_threshold: string | null;
   updated_by: string | null;
   updated_at: Date | null;
 }
@@ -113,6 +114,7 @@ export interface BranchTaxView extends BranchRow {
   tax_registration_number: string | null;
   commercial_registration_number: string | null;
   einvoice_system: string | null;
+  exemption_approval_threshold: string | null;
   active_overrides: number;
 }
 

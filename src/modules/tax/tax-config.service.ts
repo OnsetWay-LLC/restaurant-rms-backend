@@ -43,6 +43,7 @@ const BRANCH_FIELDS = [
   'tax_registration_number',
   'commercial_registration_number',
   'einvoice_system',
+  'exemption_approval_threshold',
 ] as const;
 
 function same(a: unknown, b: unknown): boolean {

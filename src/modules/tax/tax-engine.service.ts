@@ -12,6 +12,7 @@ import type {
   ComputeTaxDto,
 } from './dto/compute.dto';
 import { TaxEngineRepository } from './tax-engine.repository';
+import { TaxExemptionsService } from './tax-exemptions.service';
 import type {
   BreakdownEntry,
   CalculationLogDetail,
@@ -75,6 +76,7 @@ export class TaxEngineService {
   constructor(
     private readonly taxRepository: TaxRepository,
     private readonly repository: TaxEngineRepository,
+    private readonly exemptions: TaxExemptionsService,
   ) {}
 
   async compute(
@@ -106,6 +108,12 @@ export class TaxEngineService {
     if (inclusive === null) missing.push('price_includes_tax');
     if (!basis || inclusive === null) throw configMissing(missing);
 
+    /*
+     * T-3: invoice exemption — checked before anything is calculated.
+     */
+    const exemption = dto.exemption_id
+      ? await this.exemptions.forEngine(dto.exemption_id, branch.id)
+      : null;
     const at = dto.transaction_at ? new Date(dto.transaction_at) : new Date();
     const taxDate = await this.repository.localDate(at, branch.timezone_code);
     const lines = dto.lines.map((line, index) => ({
@@ -142,9 +150,10 @@ export class TaxEngineService {
     const computed: ComputedLine[] = [];
     const salesByKey = new Map<
       string,
-      BreakdownEntry & { baseD: Decimal; amountD: Decimal }
+      BreakdownEntry & { baseD: Decimal; amountD: Decimal; exemptedD: Decimal }
     >();
     let subtotal = ZERO;
+    let exemptedTotal = ZERO;
     let scBase = ZERO;
     let scTotal = ZERO;
     let salesTotal = ZERO;
@@ -187,11 +196,18 @@ export class TaxEngineService {
       const exemptFromSc = line.item_id ? scExempt.has(line.item_id) : false;
       const sc = scApplies && !exemptFromSc ? d4(net.times(scRate)) : ZERO;
       const scTax = scTaxable && taxable ? d4(sc.times(r)) : ZERO;
-      const salesTax = itemTax.plus(scTax);
+      /*
+       * T-3: with an invoice exemption no sales tax is charged; with
+       * tax-inclusive prices the customer pays the net price.
+       */
+      const exempted = exemption ? itemTax.plus(scTax) : ZERO;
+      const salesTax = exemption ? ZERO : itemTax.plus(scTax);
       const salesBase = taxable ? net.plus(scTaxable ? sc : ZERO) : ZERO;
-      const lineTotal = (inclusive ? gross : net.plus(itemTax))
-        .plus(sc)
-        .plus(scTax);
+      const lineTotal = exemption
+        ? net.plus(sc)
+        : (inclusive ? gross : net.plus(itemTax)).plus(sc).plus(scTax);
+
+      exemptedTotal = exemptedTotal.plus(exempted);
 
       subtotal = subtotal.plus(net);
       if (scApplies && !exemptFromSc) scBase = scBase.plus(net);
@@ -209,10 +225,12 @@ export class TaxEngineService {
         amount: '0',
         baseD: ZERO,
         amountD: ZERO,
+        exemptedD: ZERO,
       };
 
       entry.baseD = entry.baseD.plus(salesBase);
       entry.amountD = entry.amountD.plus(salesTax);
+      entry.exemptedD = entry.exemptedD.plus(exempted);
       salesByKey.set(key, entry);
 
       computed.push({
@@ -232,6 +250,7 @@ export class TaxEngineService {
         service_charge_amount: s4(sc),
         service_charge_exempt: scApplies && exemptFromSc,
         sales_tax_amount: s4(salesTax),
+        exempted_tax_amount: s4(exempted),
         line_total: s4(lineTotal),
       });
     }
@@ -254,9 +273,14 @@ export class TaxEngineService {
     }
 
     for (const entry of salesByKey.values()) {
-      const { baseD, amountD, ...rest } = entry;
+      const { baseD, amountD, exemptedD, ...rest } = entry;
 
-      breakdown.push({ ...rest, base: s4(baseD), amount: s4(amountD) });
+      breakdown.push({
+        ...rest,
+        base: s4(baseD),
+        amount: s4(amountD),
+        exempted_amount: s4(exemptedD),
+      });
     }
 
     const tip = new Decimal(dto.tip_amount ?? 0);
@@ -286,6 +310,28 @@ export class TaxEngineService {
       tip: shownTip.toFixed(2),
       grand_total: grand.toFixed(2),
     };
+    /*
+     * The invoice cannot exempt more tax than was approved.
+     */
+    if (
+      exemption &&
+      exemptedTotal
+        .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+        .greaterThan(exemption.tax_amount)
+    ) {
+      throw new UnprocessableEntityException({
+        code: 'EXEMPTION_AMOUNT_EXCEEDED',
+        message: 'The invoice tax is more than the approved exemption.',
+        approved_tax_amount: new Decimal(exemption.tax_amount).toFixed(2),
+        exempted_amount: s2(exemptedTotal),
+      });
+    }
+
+    const consume = Boolean(
+      exemption &&
+      dto.source_document_id &&
+      (dto.source_document_type ?? 'preview') !== 'preview',
+    );
     const result: Omit<ComputeResult, 'calculation_log_id'> = {
       branch_id: branch.id,
       channel: dto.channel,
@@ -303,23 +349,51 @@ export class TaxEngineService {
       raw_amount: s4(taxRaw),
       rounded_amount: s2(taxRaw),
       rounding_adjustment: s4(grand.minus(grandRaw)),
+      exemption: exemption
+        ? {
+            id: exemption.id,
+            reason_code: exemption.reason_code,
+            reason_name: exemption.reason_name,
+            entity_name: exemption.entity_name,
+            certificate_no: exemption.certificate_no,
+            approved_tax_amount: new Decimal(exemption.tax_amount).toFixed(2),
+            exempted_amount: s4(exemptedTotal),
+            used: consume,
+          }
+        : null,
     };
 
-    const logId = await this.repository.insertLog({
-      branch_id: branch.id,
-      channel: dto.channel,
-      source_document_type: dto.source_document_type ?? 'preview',
-      source_document_id: dto.source_document_id ?? null,
-      tax_date: taxDate,
-      currency_code: branch.currency_code,
-      request_payload: JSON.stringify(dto),
-      response_payload: JSON.stringify(result),
-      breakdown: JSON.stringify(breakdown),
-      raw_amount: s4(taxRaw),
-      rounded_amount: s2(taxRaw),
-      rounding_adjustment: result.rounding_adjustment,
-      client_occurred_at: dto.transaction_at ? at : null,
-      created_by: actor,
+    const logId = await this.repository.knex.transaction(async (trx) => {
+      const id = await this.repository.insertLog(trx, {
+        branch_id: branch.id,
+        channel: dto.channel,
+        source_document_type: dto.source_document_type ?? 'preview',
+        source_document_id: dto.source_document_id ?? null,
+        tax_date: taxDate,
+        currency_code: branch.currency_code,
+        request_payload: JSON.stringify(dto),
+        response_payload: JSON.stringify(result),
+        breakdown: JSON.stringify(breakdown),
+        raw_amount: s4(taxRaw),
+        rounded_amount: s2(taxRaw),
+        rounding_adjustment: result.rounding_adjustment,
+        client_occurred_at: dto.transaction_at ? at : null,
+        created_by: actor,
+        exemption_id: exemption?.id ?? null,
+        exempted_amount: s4(exemptedTotal),
+      });
+
+      if (consume && exemption) {
+        await this.exemptions.consume(
+          trx,
+          exemption.id,
+          dto.source_document_type as string,
+          dto.source_document_id as string,
+          id,
+        );
+      }
+
+      return id;
     });
 
     return { calculation_log_id: logId, ...result };
