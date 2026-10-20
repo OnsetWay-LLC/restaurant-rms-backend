@@ -165,13 +165,13 @@ export class PermissionGuard implements CanActivate {
     const hasDeny = grants.some((grant) => grant.effect === 'deny');
 
     if (hasDeny) {
-      throw this.forbidden(requirement.code);
+      throw this.forbidden(requirement.code, requirement.scope);
     }
 
     const hasAllow = grants.some((grant) => grant.effect === 'allow');
 
     if (!hasAllow) {
-      throw this.forbidden(requirement.code);
+      throw this.forbidden(requirement.code, requirement.scope);
     }
 
     return true;
@@ -227,7 +227,7 @@ export class PermissionGuard implements CanActivate {
     }
 
     if (tenantDeny) {
-      throw this.forbidden(permissionCode);
+      throw this.forbidden(permissionCode, 'any');
     }
 
     if (tenantAllow) {
@@ -243,7 +243,7 @@ export class PermissionGuard implements CanActivate {
     );
 
     if (branchIds.length === 0) {
-      throw this.forbidden(permissionCode);
+      throw this.forbidden(permissionCode, 'any');
     }
 
     return {
@@ -273,13 +273,21 @@ export class PermissionGuard implements CanActivate {
     return typeof value === 'string' && value.length > 0 ? value : null;
   }
 
-  private forbidden(permissionCode: string): ForbiddenException {
+  /*
+   * required_permission / scope tell the frontend what is missing
+   * (scope 'tenant' = needed at restaurant level; 'any' = on any branch).
+   */
+  private forbidden(permissionCode: string, scope: string): ForbiddenException {
     return new ForbiddenException({
       statusCode: HttpStatus.FORBIDDEN,
 
       code: 'PERMISSION_DENIED',
 
       message: `Permission '${permissionCode}' is required.`,
+
+      required_permission: permissionCode,
+
+      scope,
     });
   }
 }

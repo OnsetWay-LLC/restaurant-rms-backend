@@ -106,8 +106,9 @@ export class TransfersController {
   list(
     @Query() query: ListTransfersQueryDto,
     @CurrentDataScope() scope: DataScope,
+    @CurrentUser() user: AuthenticatedUserContext,
   ): Promise<TransferListResult> {
-    return this.transfersService.listTransfers(query, scope);
+    return this.transfersService.listTransfers(query, scope, user.claims.sub);
   }
 
   @Get('requests/:id')

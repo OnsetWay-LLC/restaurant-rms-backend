@@ -28,6 +28,8 @@ export interface Branch {
 
   country_code: string;
 
+  sales_channels: string[];
+
   status: BranchStatus;
 
   archived_at: Date | null;
@@ -62,6 +64,8 @@ export interface CreateBranchRecord {
 
   country_code: string;
 
+  sales_channels?: string[];
+
   status: BranchStatus;
 }
 
@@ -77,6 +81,8 @@ export interface UpdateBranchRecord {
   timezone_code?: string;
 
   country_code?: string;
+
+  sales_channels?: string[];
 
   status?: BranchStatus;
 
@@ -103,6 +109,8 @@ export interface AccessibleBranch {
   timezone_code: string;
 
   country_code: string;
+
+  sales_channels: string[];
 
   status: BranchStatus;
 }

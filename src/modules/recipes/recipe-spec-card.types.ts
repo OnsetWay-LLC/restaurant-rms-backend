@@ -4,6 +4,7 @@ export interface SpecCardRow {
   photo_path: string | null;
   plating_instructions_ar: string | null;
   plating_instructions_en: string | null;
+  plating_instructions: Record<string, string>;
   serving_vessel: string | null;
   prep_time_minutes: number | null;
   cook_time_minutes: number | null;
@@ -20,6 +21,8 @@ export interface SpecCard {
   /* false → nothing saved yet for this version (fields are null) */
   has_card: boolean;
   photo_url: string | null;
+  /* 3.6 — by language; _ar / _en kept for older screens */
+  plating_instructions: Record<string, string>;
   plating_instructions_ar: string | null;
   plating_instructions_en: string | null;
   serving_vessel: string | null;

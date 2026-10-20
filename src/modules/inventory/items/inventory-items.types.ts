@@ -1,3 +1,5 @@
+import type { DataScope } from '../../../auth/authorization/data-scope';
+
 export type InventoryCostingMethod = 'fifo' | 'weighted_average';
 
 export type InventoryItemStatus = 'active' | 'archived';
@@ -75,6 +77,10 @@ export interface InventoryItemListFilters {
   search?: string;
   status?: InventoryItemStatus;
   branch_id?: string;
+  /*
+   * Branch users see restaurant-wide items + items of their branches.
+   */
+  scope?: DataScope;
   limit: number;
   offset: number;
 }

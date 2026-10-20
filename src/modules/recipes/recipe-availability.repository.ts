@@ -149,8 +149,8 @@ export class RecipeAvailabilityRepository {
           's.branch_id',
           's.reason',
           db.raw(
-            `EXISTS (SELECT 1 FROM ${S}.rcp_availability_check_log l
-                      WHERE l.suspension_id = s.id AND l.action_taken = 'disabled') as auto`,
+            `(s.source = 'auto' OR EXISTS (SELECT 1 FROM ${S}.rcp_availability_check_log l
+                      WHERE l.suspension_id = s.id AND l.action_taken = 'disabled')) as auto`,
           ),
         )
         .whereNull('s.ended_at'),

@@ -3,7 +3,12 @@ import type { Knex } from 'knex';
 
 import { DatabaseService } from '../../database/database.service';
 
-import type { Combo, ComboSlot, ComboSlotItem } from './menu-combos.types';
+import type {
+  Combo,
+  ComboBarcode,
+  ComboSlot,
+  ComboSlotItem,
+} from './menu-combos.types';
 import type { ItemModifierLink, ItemStatus, MenuItem } from './menu.types';
 import { imageUrlColumn } from './menu.repository';
 
@@ -38,22 +43,102 @@ export class MenuCombosRepository {
     status?: ItemStatus;
     branch_id?: string;
   }): Promise<Combo[]> {
-    const query = this.knex
-      .from(`${S}.mnu_combos`)
-      .select('*')
-      .orderBy([{ column: 'sort_order' }, { column: 'created_at' }]);
+    const query = this.comboViewQuery().orderBy([
+      { column: 'c.sort_order' },
+      { column: 'c.created_at' },
+    ]);
 
-    if (filters.status) void query.where({ status: filters.status });
-    else void query.whereNot({ status: 'archived' });
+    if (filters.status) void query.where('c.status', filters.status);
+    else void query.whereNot('c.status', 'archived');
 
     if (filters.branch_id) {
       const branchId = filters.branch_id;
       void query.where((builder) => {
-        void builder.whereNull('branch_id').orWhere('branch_id', branchId);
+        void builder.whereNull('c.branch_id').orWhere('c.branch_id', branchId);
       });
     }
 
     return many(query);
+  }
+
+  findComboView(id: string): Promise<Combo | undefined> {
+    return first(this.comboViewQuery().where('c.id', id));
+  }
+
+  private comboViewQuery(): Knex.QueryBuilder {
+    return this.knex
+      .from(`${S}.mnu_combos as c`)
+      .select(
+        'c.*',
+        this.knex.raw('(c.image_path IS NOT NULL) AS has_image'),
+        imageUrlColumn(this.knex, 'c'),
+      );
+  }
+
+  /* ------------------------------ barcodes ------------------------ */
+
+  listBarcodes(comboIds: string[]): Promise<ComboBarcode[]> {
+    if (comboIds.length === 0) return Promise.resolve([]);
+
+    return many(
+      this.knex
+        .from(`${S}.mnu_combo_barcodes`)
+        .select(
+          'id',
+          'combo_id',
+          'barcode',
+          'barcode_type',
+          'is_primary',
+          'created_at',
+        )
+        .whereIn('combo_id', comboIds)
+        .orderBy([
+          { column: 'is_primary', order: 'desc' },
+          { column: 'created_at' },
+        ]),
+    );
+  }
+
+  async insertBarcode(db: Db, data: Record<string, unknown>): Promise<void> {
+    await db('mnu_combo_barcodes').withSchema(S).insert(data);
+  }
+
+  async clearPrimaryBarcode(db: Db, comboId: string): Promise<void> {
+    await db('mnu_combo_barcodes')
+      .withSchema(S)
+      .where({ combo_id: comboId, is_primary: true })
+      .update({ is_primary: false });
+  }
+
+  deleteBarcode(comboId: string, barcodeId: string): Promise<number> {
+    return this.knex('mnu_combo_barcodes')
+      .withSchema(S)
+      .where({ id: barcodeId, combo_id: comboId })
+      .delete();
+  }
+
+  async findComboIdByBarcode(barcode: string): Promise<string | null> {
+    const row = await first<{ combo_id: string }>(
+      this.knex
+        .from(`${S}.mnu_combo_barcodes`)
+        .select('combo_id')
+        .where({ barcode }),
+    );
+
+    return row?.combo_id ?? null;
+  }
+
+  /*
+   * A barcode is unique across items and combos.
+   */
+  async barcodeInUse(barcode: string): Promise<boolean> {
+    const result: unknown = await this.knex.raw(
+      `SELECT EXISTS (SELECT 1 FROM ${S}.mnu_item_barcodes WHERE barcode = ?)
+           OR EXISTS (SELECT 1 FROM ${S}.mnu_combo_barcodes WHERE barcode = ?) AS used`,
+      [barcode, barcode],
+    );
+
+    return (result as { rows: { used: boolean }[] }).rows[0]?.used === true;
   }
 
   findCombo(db: Db, id: string): Promise<Combo | undefined> {
@@ -142,6 +227,7 @@ export class MenuCombosRepository {
           'si.combo_slot_id',
           'si.item_id',
           'i.name as item_name',
+          'i.names as item_names',
           'i.status as item_status',
           'si.price_delta',
           'si.sort_order',

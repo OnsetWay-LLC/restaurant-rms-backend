@@ -162,7 +162,61 @@ export class RecipeProductionRepository {
       'p.notes',
       'p.produced_by',
       'p.produced_at',
+      'p.reversed_at',
+      'p.reversed_by',
+      'p.reverse_reason',
     );
+  }
+
+  /*
+   * 3.5 — the stock movements of a batch, output (in) first.
+   */
+  productionMovements(
+    db: Db,
+    productionId: string,
+  ): Promise<{ id: string; qty_signed: string; item_id: string }[]> {
+    return many(
+      db
+        .from(`${S}.inv_stock_movements`)
+        .select('id', 'qty_signed', 'item_id')
+        .where({ source_type: 'rcp_production', source_ref_id: productionId })
+        .whereNull('reversed_movement_id')
+        .orderByRaw('qty_signed DESC'),
+    );
+  }
+
+  async lockBatch(
+    db: Db,
+    id: string,
+  ): Promise<{ id: string; reversed_at: Date | null } | undefined> {
+    return first(
+      db
+        .from(`${S}.rcp_production_batches`)
+        .select('id', 'reversed_at')
+        .where({ id })
+        .forUpdate(),
+    );
+  }
+
+  async markReversed(
+    db: Db,
+    id: string,
+    actorUserId: string,
+    reason: string,
+  ): Promise<void> {
+    await db('rcp_production_batches').withSchema(S).where({ id }).update({
+      reversed_at: db.fn.now(),
+      reversed_by: actorUserId,
+      reverse_reason: reason,
+    });
+  }
+
+  async baseCurrency(db: Db): Promise<string> {
+    const row = await first<{ currency_code: string }>(
+      db.from(`${S}.restaurant_profile`).select('currency_code'),
+    );
+
+    return (row?.currency_code ?? 'JOD').toUpperCase();
   }
 
   findBatch(db: Db, id: string): Promise<ProductionBatchRow | undefined> {

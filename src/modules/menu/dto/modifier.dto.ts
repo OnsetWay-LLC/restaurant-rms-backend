@@ -8,6 +8,7 @@ import {
   IsInt,
   IsNotEmpty,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -18,10 +19,25 @@ import {
 } from 'class-validator';
 
 export class ModifierOptionDto {
+  /*
+   * 0.1 — `name` (= the first menu language) or `names`.
+   */
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
   @MaxLength(120)
-  name!: string;
+  name?: string;
+
+  @IsOptional()
+  @IsObject()
+  names?: Record<string, string | null>;
+
+  /*
+   * 2.11 — pre-selected on the POS (at most max_select per group).
+   */
+  @IsOptional()
+  @IsBoolean()
+  is_default?: boolean;
 
   /*
    * Positive, negative or zero (FR-MNU-003).
@@ -39,10 +55,15 @@ export class ModifierOptionDto {
 }
 
 export class CreateModifierGroupDto {
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
   @MaxLength(120)
-  name!: string;
+  name?: string;
+
+  @IsOptional()
+  @IsObject()
+  names?: Record<string, string | null>;
 
   @IsInt()
   @Min(0)
@@ -74,6 +95,10 @@ export class UpdateModifierGroupDto {
   name?: string;
 
   @IsOptional()
+  @IsObject()
+  names?: Record<string, string | null>;
+
+  @IsOptional()
   @IsInt()
   @Min(0)
   @Max(50)
@@ -100,6 +125,14 @@ export class UpdateModifierOptionDto {
   @IsNotEmpty()
   @MaxLength(120)
   name?: string;
+
+  @IsOptional()
+  @IsObject()
+  names?: Record<string, string | null>;
+
+  @IsOptional()
+  @IsBoolean()
+  is_default?: boolean;
 
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 4 })
@@ -139,6 +172,16 @@ export class LinkModifierGroupDto {
   @IsInt()
   @Min(0)
   display_order?: number;
+}
+
+export class ListModifierOverridesQueryDto {
+  @IsOptional()
+  @IsUUID()
+  branch_id?: string;
+
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  include_expired?: 'true' | 'false';
 }
 
 export class ListModifierGroupsQueryDto {

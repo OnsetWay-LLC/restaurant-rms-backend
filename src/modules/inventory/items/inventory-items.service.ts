@@ -17,6 +17,8 @@ import type { ListInventoryItemsQueryDto } from './dto/list-inventory-items-quer
 import type { UpdateCostingMethodDto } from './dto/update-costing-method.dto';
 import type { UpdateInventoryItemDto } from './dto/update-inventory-item.dto';
 
+import { assertBranchInScope } from '../../../auth/authorization/data-scope';
+import type { DataScope } from '../../../auth/authorization/data-scope';
 import { InventoryItemsRepository } from './inventory-items.repository';
 import type { DeleteOutcome } from '../../../common/database/hard-delete';
 
@@ -44,6 +46,7 @@ export class InventoryItemsService {
 
   async getItems(
     query: ListInventoryItemsQueryDto,
+    scope?: DataScope,
   ): Promise<InventoryItemListResult> {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
@@ -55,6 +58,7 @@ export class InventoryItemsService {
        */
       status: query.status ?? 'active',
       branch_id: query.branch_id,
+      scope,
       limit,
       offset: (page - 1) * limit,
     };
@@ -65,6 +69,17 @@ export class InventoryItemsService {
     ]);
 
     return { items, total, page, limit };
+  }
+
+  /*
+   * Read from any scope (1.1): a branch-specific item needs that branch.
+   */
+  async getVisibleItem(id: string, scope: DataScope): Promise<InventoryItem> {
+    const item = await this.getItemById(id);
+
+    assertBranchInScope(scope, item.branch_id);
+
+    return item;
   }
 
   async getItemById(id: string): Promise<InventoryItem> {

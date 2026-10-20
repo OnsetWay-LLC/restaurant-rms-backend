@@ -6,6 +6,7 @@ import {
 import Decimal from 'decimal.js';
 
 import type { AuthorizationAssignment } from '../../auth/authorization/authorization.types';
+import { hasPermissionForBranch } from '../../auth/authorization/permission-check';
 
 import { UpdateRecipeSettingsDto } from './dto/update-recipe-settings.dto';
 import { RecipesRepository } from './recipes.repository';
@@ -23,26 +24,15 @@ const COST_FIELDS = [
 ] as const;
 
 /*
- * True when any branch / tenant assignment allows the permission and
- * none denies it (settings are restaurant-wide).
+ * The settings are restaurant-wide (decision 2026-10-20): only a
+ * restaurant-level (tenant) grant counts; a branch role cannot change
+ * them.
  */
 function hasPermission(
   assignments: AuthorizationAssignment[],
   code: string,
 ): boolean {
-  let allow = false;
-
-  for (const assignment of assignments) {
-    if (assignment.scope_type === 'station') continue;
-
-    for (const grant of assignment.permissions) {
-      if (grant.code !== code) continue;
-      if (grant.effect === 'deny') return false;
-      allow = true;
-    }
-  }
-
-  return allow;
+  return hasPermissionForBranch(assignments, code, null);
 }
 
 /*

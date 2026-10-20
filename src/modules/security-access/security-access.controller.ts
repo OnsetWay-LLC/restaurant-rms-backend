@@ -270,6 +270,27 @@ export class SecurityAccessController {
   }
 
   /*
+   * Frontend issue 4.6 — unlock an account locked by failed logins.
+   */
+  @Post('users/:id/unlock')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('sec.user.update', {
+    scope: 'tenant',
+  })
+  unlockUser(
+    @Param('id', ParseUUIDPipe)
+    userId: string,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+  ) {
+    return this.securityAccessService.unlockUser(
+      userId,
+      currentUser.claims.sub,
+    );
+  }
+
+  /*
    * Resend the email verification link.
    */
   @Post('users/:id/send-verification-email')

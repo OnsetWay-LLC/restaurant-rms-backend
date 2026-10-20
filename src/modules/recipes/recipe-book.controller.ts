@@ -130,6 +130,23 @@ export class RecipeBookController {
     );
   }
 
+  /*
+   * 3.2 — archive the branch copy; returns the head-office recipe.
+   */
+  @Post(':id/revert-to-head-office')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('rcp.recipe.update', { scope: 'any' })
+  revertToHeadOffice(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<RecipeDetail> {
+    return this.service.revertToHeadOffice(
+      id,
+      user.authorization.assignments,
+      user.claims.sub,
+    );
+  }
+
   @Post(':id/branch-copies')
   @RequirePermission('rcp.recipe.update', { scope: 'any' })
   branchCopy(

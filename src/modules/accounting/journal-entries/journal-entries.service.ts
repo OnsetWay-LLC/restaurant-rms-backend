@@ -64,12 +64,18 @@ export class JournalEntriesService {
       offset: (page - 1) * limit,
     };
 
-    const [items, total] = await Promise.all([
+    const [items, total, currency] = await Promise.all([
       this.journalEntriesRepository.findMany(filters),
       this.journalEntriesRepository.count(filters),
+      this.journalEntriesRepository.baseCurrency(),
     ]);
 
-    return { items, total, page, limit };
+    return {
+      items: items.map((item) => ({ ...item, currency_code: currency })),
+      total,
+      page,
+      limit,
+    };
   }
 
   async getEntry(id: string): Promise<JournalEntryDetail> {
@@ -96,6 +102,7 @@ export class JournalEntriesService {
 
     return {
       ...entry,
+      currency_code: await this.journalEntriesRepository.baseCurrency(),
       reverses_entry_number: numberOf(entry.reverses_entry_id),
       reversed_by_entry_number: numberOf(entry.reversed_by_entry_id),
       lines,

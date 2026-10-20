@@ -11,6 +11,7 @@ import {
   Put,
   Query,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
 
 import type { AuthenticatedUserContext } from '../../auth/authenticated-user.types';
@@ -29,14 +30,24 @@ import {
   BranchQueryDto,
   EffectivePriceQueryDto,
   ListSuspensionsQueryDto,
+  CurrencyPriceDto,
   PriceDto,
+  ScheduleQueryDto,
   SuspendItemDto,
   TaxGroupDto,
 } from './dto/menu-config.dto';
 
 import { MenuAvailabilityService } from './menu-availability.service';
+import { MenuChangedInterceptor } from './menu-changed.interceptor';
+import type { ScheduleView } from './menu-availability.service';
+import { MenuChangesService } from './menu-changes.service';
+import { MenuConfigRepository } from './menu-config.repository';
+import { MenuItemsService } from './menu-items.service';
+import { MenuLocaleService } from './menu-locale.service';
+import type { MenuSettings } from './menu-locale.service';
+import type { MenuItemDetail } from './menu.types';
 import type {
-  AvailabilityWindow,
+  BranchPriceList,
   EffectivePrice,
   ItemAvailability,
   ItemPrices,
@@ -51,11 +62,121 @@ import { MenuPricingService } from './menu-pricing.service';
  */
 @Controller('menu')
 @UseGuards(JwtAuthGuard, PermissionGuard)
+@UseInterceptors(MenuChangedInterceptor)
 export class MenuConfigController {
   constructor(
     private readonly pricingService: MenuPricingService,
     private readonly availabilityService: MenuAvailabilityService,
+    private readonly itemsService: MenuItemsService,
+    private readonly locale: MenuLocaleService,
+    private readonly changes: MenuChangesService,
+    private readonly configRepository: MenuConfigRepository,
   ) {}
+
+  /* ------------------------------ settings ------------------------ */
+
+  /*
+   * 0.1 / 0.2 — the menu languages, the restaurant currency and the
+   * currencies of the branches; names missing in the first language.
+   */
+  @Get('settings')
+  @RequirePermission('mnu.item.view', { scope: 'any' })
+  async settings(): Promise<
+    MenuSettings & { missing_primary_names: Record<string, number> }
+  > {
+    const settings = await this.locale.settings();
+
+    return {
+      ...settings,
+      missing_primary_names: await this.locale.missingPrimaryNames(
+        settings.primary_language,
+      ),
+    };
+  }
+
+  /*
+   * 2.17 — screens compare it with what they have and reload the menu
+   * when it changed (also pushed as `menu.changed` on the stream).
+   */
+  @Get('version')
+  @RequirePermission('mnu.item.view', { scope: 'any' })
+  version(): Promise<{ version: number; changed_at: Date }> {
+    return this.changes.version();
+  }
+
+  /*
+   * 0.2 — active fixed-price items / combos with no price in a currency
+   * used by the branches (they are not sold in those branches).
+   */
+  @Get('missing-prices')
+  @RequirePermission('mnu.item.view', { scope: 'any' })
+  async missingPrices(): Promise<{
+    base_currency: string;
+    currencies: string[];
+    items: {
+      id: string;
+      name: string;
+      names: object;
+      missing_currencies: string[];
+    }[];
+    combos: {
+      id: string;
+      name: string;
+      names: object;
+      missing_currencies: string[];
+    }[];
+  }> {
+    const settings = await this.locale.settings();
+    const group = (
+      rows: {
+        id: string;
+        name: string;
+        names: object;
+        currency_code: string;
+      }[],
+    ) => {
+      const result = new Map<
+        string,
+        {
+          id: string;
+          name: string;
+          names: object;
+          missing_currencies: string[];
+        }
+      >();
+
+      for (const row of rows) {
+        const entry = result.get(row.id) ?? {
+          id: row.id,
+          name: row.name,
+          names: row.names,
+          missing_currencies: [],
+        };
+
+        entry.missing_currencies.push(row.currency_code);
+        result.set(row.id, entry);
+      }
+
+      return [...result.values()];
+    };
+
+    return {
+      base_currency: settings.base_currency,
+      currencies: settings.currencies,
+      items: group(
+        await this.configRepository.listMissingCurrencyPrices(
+          'item',
+          settings.extra_currencies,
+        ),
+      ),
+      combos: group(
+        await this.configRepository.listMissingCurrencyPrices(
+          'combo',
+          settings.extra_currencies,
+        ),
+      ),
+    };
+  }
 
   /* ------------------------------ prices -------------------------- */
 
@@ -133,6 +254,52 @@ export class MenuConfigController {
     return this.pricingService.removeBranchPrice(id, branchId, channel, scope);
   }
 
+  /*
+   * 2.13 — every item of a branch with its prices, in one request.
+   */
+  @Get('branch-prices')
+  @RequirePermission('mnu.item.view', { scope: 'any' })
+  branchPrices(
+    @Query() query: BranchQueryDto,
+    @CurrentDataScope() scope: DataScope,
+  ): Promise<BranchPriceList> {
+    return this.pricingService.branchPrices(query.branch_id, scope);
+  }
+
+  /*
+   * 0.2 — the price in another branch currency.
+   */
+  @Put('items/:id/currency-prices/:currency')
+  @RequirePermission('mnu.price.configure', { scope: 'tenant' })
+  setCurrencyPrice(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('currency') currency: string,
+    @Body() dto: CurrencyPriceDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<MenuItemDetail> {
+    return this.itemsService.setCurrencyPrice(
+      id,
+      currency,
+      dto.price,
+      user.claims.sub,
+    );
+  }
+
+  @Delete('items/:id/currency-prices/:currency')
+  @RequirePermission('mnu.price.configure', { scope: 'tenant' })
+  removeCurrencyPrice(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('currency') currency: string,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<MenuItemDetail> {
+    return this.itemsService.setCurrencyPrice(
+      id,
+      currency,
+      null,
+      user.claims.sub,
+    );
+  }
+
   /* ------------------------------ tax groups ---------------------- */
 
   @Get('items/:id/tax-groups')
@@ -172,17 +339,72 @@ export class MenuConfigController {
   @RequirePermission('mnu.item.view', { scope: 'any' })
   schedule(
     @Param('id', ParseUUIDPipe) id: string,
-  ): Promise<{ item_id: string; windows: AvailabilityWindow[] }> {
-    return this.availabilityService.schedule(id);
+    @Query() query: ScheduleQueryDto,
+    @CurrentDataScope() scope: DataScope,
+  ): Promise<ScheduleView> {
+    return this.availabilityService.schedule(
+      id,
+      query.branch_id,
+      'item',
+      scope,
+    );
   }
 
+  /*
+   * No branch_id = the general schedule (restaurant-wide scope);
+   * ?branch_id= = that branch's own schedule.
+   */
   @Put('items/:id/availability-schedule')
-  @RequirePermission('mnu.item.configure_availability', { scope: 'tenant' })
+  @RequirePermission('mnu.item.configure_availability', { scope: 'any' })
   setSchedule(
     @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: ScheduleQueryDto,
     @Body() dto: AvailabilityScheduleDto,
-  ): Promise<{ item_id: string; windows: AvailabilityWindow[] }> {
-    return this.availabilityService.setSchedule(id, dto);
+    @CurrentDataScope() scope: DataScope,
+  ): Promise<ScheduleView> {
+    return this.availabilityService.setSchedule(
+      id,
+      dto,
+      query.branch_id,
+      'item',
+      scope,
+    );
+  }
+
+  /*
+   * 2.7 — a category schedule; its items (and combos) without a schedule
+   * of their own follow it (sub-categories follow the nearest parent).
+   */
+  @Get('categories/:id/availability-schedule')
+  @RequirePermission('mnu.item.view', { scope: 'any' })
+  categorySchedule(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: ScheduleQueryDto,
+    @CurrentDataScope() scope: DataScope,
+  ): Promise<ScheduleView> {
+    return this.availabilityService.schedule(
+      id,
+      query.branch_id,
+      'category',
+      scope,
+    );
+  }
+
+  @Put('categories/:id/availability-schedule')
+  @RequirePermission('mnu.item.configure_availability', { scope: 'any' })
+  setCategorySchedule(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: ScheduleQueryDto,
+    @Body() dto: AvailabilityScheduleDto,
+    @CurrentDataScope() scope: DataScope,
+  ): Promise<ScheduleView> {
+    return this.availabilityService.setSchedule(
+      id,
+      dto,
+      query.branch_id,
+      'category',
+      scope,
+    );
   }
 
   @Get('items/:id/availability')

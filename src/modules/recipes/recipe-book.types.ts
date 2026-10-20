@@ -32,6 +32,15 @@ export interface RecipeListRow extends Recipe {
   current_version_no: number | null;
   open_version_no: number | null;
   open_version_status: VersionStatus | null;
+  /*
+   * 3.2 — branch copy: the head-office version it was copied from, the
+   * head office's current one, and true when the head office has a
+   * newer approved version (null for head-office recipes / unknown).
+   */
+  source_version_id: string | null;
+  source_version_no: number | null;
+  source_current_version_no: number | null;
+  source_outdated: boolean | null;
 }
 
 export interface RecipeVersion {

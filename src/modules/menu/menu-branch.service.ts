@@ -4,25 +4,35 @@ import { assertBranchInScope } from '../../auth/authorization/data-scope';
 import type { DataScope } from '../../auth/authorization/data-scope';
 
 import { MenuAvailabilityService } from './menu-availability.service';
+import { MenuChangesService } from './menu-changes.service';
 import { MenuCombosRepository } from './menu-combos.repository';
 import type {
   BranchMenu,
   BranchMenuCategory,
   BranchMenuCombo,
   BranchMenuItem,
+  BranchMenuModifierGroup,
 } from './menu-combos.types';
 import { MenuConfigRepository } from './menu-config.repository';
 import type { SalesChannel } from './menu-config.types';
+import { MenuLocaleService } from './menu-locale.service';
 import { MenuModifiersService } from './menu-modifiers.service';
-import { MenuPricingService } from './menu-pricing.service';
+import {
+  assertChannelEnabled,
+  MenuPricingService,
+} from './menu-pricing.service';
 import { categoryTaxGroup } from './menu-tax.helpers';
 import { MenuRepository } from './menu.repository';
 
+type MenuEntry = BranchMenuItem & { category_id: string };
+
 /*
  * The menu ready to sell for one branch and channel (what the POS,
- * kiosk and QR order will read): effective price, tax group, available
- * now (schedule, 86'd), modifier groups without the options switched
- * off in the branch, and combos.
+ * kiosk and QR order read): names in the menu languages, the price in
+ * the branch currency, tax group, available now (schedule, 86'd, price
+ * missing), modifier groups without the options switched off in the
+ * branch, and combos (priced and scheduled like items; their slot
+ * items keep their own modifiers — decision 2026-10-20).
  */
 @Injectable()
 export class MenuBranchService {
@@ -33,6 +43,8 @@ export class MenuBranchService {
     private readonly pricingService: MenuPricingService,
     private readonly availabilityService: MenuAvailabilityService,
     private readonly modifiersService: MenuModifiersService,
+    private readonly locale: MenuLocaleService,
+    private readonly changes: MenuChangesService,
   ) {}
 
   async build(
@@ -52,6 +64,10 @@ export class MenuBranchService {
       });
     }
 
+    assertChannelEnabled(branch, channel);
+
+    const settings = await this.locale.settings();
+    const { version } = await this.changes.version();
     const now = await this.configRepository.localNow(
       branch.timezone_code ?? 'UTC',
     );
@@ -59,7 +75,7 @@ export class MenuBranchService {
     const ids = items.map((item) => item.id);
     const prices = await this.pricingService.resolvePrices(
       items,
-      branchId,
+      branch,
       channel,
     );
     const availability = await this.availabilityService.resolve(
@@ -74,15 +90,12 @@ export class MenuBranchService {
     ]);
     const disabled = await this.combosRepository.disabledOptionIds(branchId);
 
-    const menuItems = new Map<
-      string,
-      BranchMenuItem & { category_id: string }
-    >();
+    const menuItems = new Map<string, MenuEntry>();
 
     for (const item of items) {
       const price = prices.find((row) => row.item_id === item.id);
       const state = availability.find((row) => row.item_id === item.id);
-      const modifierGroups = links
+      const modifierGroups: BranchMenuModifierGroup[] = links
         .filter((link) => link.item_id === item.id)
         .flatMap((link) => {
           const group = groups.find((row) => row.id === link.modifier_group_id);
@@ -93,6 +106,7 @@ export class MenuBranchService {
             {
               id: group.id,
               name: group.name,
+              names: group.names,
               min_select: group.min_select,
               max_select: group.max_select,
               is_required: group.is_required,
@@ -102,7 +116,9 @@ export class MenuBranchService {
                 .map((option) => ({
                   id: option.id,
                   name: option.name,
+                  names: option.names,
                   price_delta: option.price_delta,
+                  is_default: option.is_default,
                   sort_order: option.sort_order,
                 })),
             },
@@ -110,6 +126,11 @@ export class MenuBranchService {
         });
 
       let reason: string | null = state?.reason ?? null;
+
+      /*
+       * 0.2 — no price in the branch currency: not sold here.
+       */
+      if (!reason && price?.source === 'missing') reason = 'price_missing';
 
       /*
        * A required group with fewer choices left than its minimum
@@ -129,8 +150,12 @@ export class MenuBranchService {
         id: item.id,
         category_id: item.category_id,
         name: item.name,
+        names: item.names,
         description: item.description,
+        descriptions: item.descriptions,
         sku: item.sku,
+        calories: item.calories,
+        allergens: item.allergens ?? [],
         sort_order: item.sort_order,
         is_featured: item.is_featured,
         badge_label: item.badge_label,
@@ -153,7 +178,12 @@ export class MenuBranchService {
       });
     }
 
-    const combos = await this.combos(branchId, menuItems, includeUnavailable);
+    const combos = await this.combos(
+      branch,
+      channel,
+      menuItems,
+      includeUnavailable,
+    );
     const comboCategories = new Set(
       combos.flatMap((combo) => (combo.category_id ? [combo.category_id] : [])),
     );
@@ -167,6 +197,11 @@ export class MenuBranchService {
     return {
       branch_id: branchId,
       channel,
+      currency_code: (
+        branch.currency_code ?? settings.base_currency
+      ).toUpperCase(),
+      menu_languages: settings.menu_languages,
+      menu_version: version,
       local_time: now.time.slice(0, 5),
       local_day_of_week: now.dow,
       categories,
@@ -176,7 +211,7 @@ export class MenuBranchService {
 
   private async categories(
     branchId: string,
-    items: Map<string, BranchMenuItem & { category_id: string }>,
+    items: Map<string, MenuEntry>,
     includeUnavailable: boolean,
     comboCategories: Set<string>,
   ): Promise<BranchMenuCategory[]> {
@@ -192,6 +227,9 @@ export class MenuBranchService {
         {
           id: row.id,
           name: row.name,
+          names: row.names,
+          has_image: row.has_image ?? false,
+          image_url: row.image_url ?? null,
           level: row.level,
           sort_order: row.sort_order,
           parent: row.parent_category_id,
@@ -208,7 +246,7 @@ export class MenuBranchService {
       nodes.get(categoryId)?.items.push(rest);
     }
 
-    const roots: BranchMenuCategory[] = [];
+    const roots: (BranchMenuCategory & { parent: string | null })[] = [];
 
     for (const node of nodes.values()) {
       const parent = node.parent ? nodes.get(node.parent) : undefined;
@@ -222,18 +260,17 @@ export class MenuBranchService {
      */
     const prune = (list: BranchMenuCategory[]): BranchMenuCategory[] =>
       list
-        .map((node) => {
-          const { id, name, level, sort_order: sortOrder, items: own } = node;
-
-          return {
-            id,
-            name,
-            level,
-            sort_order: sortOrder,
-            items: own,
-            children: prune(node.children),
-          };
-        })
+        .map((node) => ({
+          id: node.id,
+          name: node.name,
+          names: node.names,
+          has_image: node.has_image,
+          image_url: node.image_url,
+          level: node.level,
+          sort_order: node.sort_order,
+          items: node.items,
+          children: prune(node.children),
+        }))
         .filter(
           (node) =>
             node.items.length > 0 ||
@@ -245,18 +282,32 @@ export class MenuBranchService {
   }
 
   private async combos(
-    branchId: string,
-    items: Map<string, BranchMenuItem>,
+    branch: { id: string; currency_code: string },
+    channel: SalesChannel,
+    items: Map<string, MenuEntry>,
     includeUnavailable: boolean,
   ): Promise<BranchMenuCombo[]> {
     const combos = await this.combosRepository.listCombos({
       status: 'active',
-      branch_id: branchId,
+      branch_id: branch.id,
     });
+    const ids = combos.map((combo) => combo.id);
+    const prices = await this.pricingService.resolvePrices(
+      combos,
+      branch,
+      channel,
+      'combo',
+    );
+    const schedule = await this.availabilityService.resolve(
+      combos,
+      branch.id,
+      'combo',
+    );
+    const taxRows = await this.configRepository.listTaxGroups(ids, 'combo');
     const taxCategories = await this.menuRepository.listCategories(true);
     const slots = await this.combosRepository.listSlots(
       this.combosRepository.knex,
-      combos.map((combo) => combo.id),
+      ids,
     );
     const slotItems = await this.combosRepository.listSlotItems(
       this.combosRepository.knex,
@@ -269,41 +320,80 @@ export class MenuBranchService {
         .map((slot) => ({
           id: slot.id,
           name: slot.name,
+          names: slot.names,
           min_select: slot.min_select,
           max_select: slot.max_select,
           items: slotItems
             .filter((row) => row.combo_slot_id === slot.id)
-            .map((row) => ({
-              item_id: row.item_id,
-              name: row.item_name,
-              price_delta: row.price_delta,
-              available: items.get(row.item_id)?.available ?? false,
-            })),
+            .map((row) => {
+              const item = items.get(row.item_id);
+
+              return {
+                item_id: row.item_id,
+                name: row.item_name,
+                names: row.item_names,
+                price_delta: row.price_delta,
+                /*
+                 * A slot item is chosen inside the combo: its own price
+                 * does not matter, its availability does.
+                 */
+                available:
+                  item !== undefined &&
+                  (item.available ||
+                    item.unavailable_reason === 'price_missing'),
+                modifier_groups: item?.modifier_groups ?? [],
+              };
+            }),
         }));
+
+      const price = prices.find((row) => row.item_id === combo.id);
+      let reason: string | null =
+        schedule.find((row) => row.item_id === combo.id)?.reason ?? null;
+
+      if (!reason && price?.source === 'missing') reason = 'price_missing';
 
       /*
        * FR-MNU-009: hidden when a required slot has fewer available
        * items than its minimum.
        */
-      const available = comboSlots.every(
-        (slot) =>
-          slot.min_select === 0 ||
-          slot.items.filter((item) => item.available).length >= slot.min_select,
-      );
+      if (
+        !reason &&
+        !comboSlots.every(
+          (slot) =>
+            slot.min_select === 0 ||
+            slot.items.filter((item) => item.available).length >=
+              slot.min_select,
+        )
+      ) {
+        reason = 'slot_unavailable';
+      }
 
       return {
         id: combo.id,
         name: combo.name,
+        names: combo.names,
         description: combo.description,
+        descriptions: combo.descriptions,
         category_id: combo.category_id,
+        sku: combo.sku,
+        calories: combo.calories,
+        allergens: combo.allergens ?? [],
+        has_image: combo.has_image ?? false,
+        image_url: combo.image_url ?? null,
         base_price: combo.base_price,
+        price: price?.price ?? null,
+        price_source: price?.source ?? 'base',
         tax_group_code:
+          taxRows.find(
+            (row) => row.item_id === combo.id && row.channel === channel,
+          )?.tax_group_code ??
           combo.default_tax_group_code ??
           categoryTaxGroup(taxCategories, combo.category_id),
         sort_order: combo.sort_order,
         is_featured: combo.is_featured,
         badge_label: combo.badge_label,
-        available,
+        available: reason === null,
+        unavailable_reason: reason,
         slots: comboSlots,
       };
     });

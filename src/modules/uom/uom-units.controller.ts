@@ -29,7 +29,7 @@ export class UomUnitsController {
 
   @Get()
   @RequirePermission('uom.unit.view', {
-    scope: 'tenant',
+    scope: 'any',
   })
   getUnits(@Query() query: ListUomUnitsQueryDto): Promise<UomUnitListResult> {
     return this.uomUnitsService.getUnits(query);

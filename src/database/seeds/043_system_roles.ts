@@ -140,6 +140,7 @@ const SYSTEM_ROLES: SystemRole[] = [
       'inv.count.create',
       'inv.count.update',
       'inv.item.configure',
+      'inv.item.view',
       'inv.movement.create',
       'inv.movement.override_fefo',
       'inv.movement.view',
@@ -278,6 +279,7 @@ const SYSTEM_ROLES: SystemRole[] = [
       'inv.count.approve',
       'inv.count.create',
       'inv.count.update',
+      'inv.item.view',
       'inv.movement.create',
       'inv.movement.override_fefo',
       'inv.movement.view',
@@ -302,6 +304,7 @@ const SYSTEM_ROLES: SystemRole[] = [
       'rcp.production.create',
       'rcp.production.view',
       'rcp.recipe.view',
+      'rcp.settings.view',
       'sec.user.view',
       'tax.branch_rate.configure',
       'tax.compute.preview',
@@ -352,6 +355,7 @@ const SYSTEM_ROLES: SystemRole[] = [
       'hr.employee.view',
       'inv.balance.view',
       'inv.batch.view',
+      'inv.item.view',
       'inv.movement.create',
       'inv.movement.view',
       'inv.reorder_alert.view',
@@ -543,6 +547,7 @@ const SYSTEM_ROLES: SystemRole[] = [
       'hr.payroll.approve',
       'hr.payroll.view',
       'inv.balance.view',
+      'inv.item.view',
       'inv.movement.view',
       'inv.valuation.view',
       'inv.voucher.view',
@@ -582,6 +587,7 @@ const SYSTEM_ROLES: SystemRole[] = [
       'hr.advance.view',
       'hr.payroll.view',
       'inv.balance.view',
+      'inv.item.view',
       'inv.movement.view',
       'inv.valuation.view',
       'inv.voucher.view',
@@ -621,6 +627,7 @@ const SYSTEM_ROLES: SystemRole[] = [
       'hr.position.view',
       'inv.balance.view',
       'inv.batch.view',
+      'inv.item.view',
       'inv.movement.view',
       'inv.reorder_alert.view',
       'inv.valuation.view',
@@ -671,6 +678,7 @@ const SYSTEM_ROLES: SystemRole[] = [
       'inv.count.create',
       'inv.count.update',
       'inv.item.configure',
+      'inv.item.view',
       'inv.movement.create',
       'inv.movement.override_fefo',
       'inv.movement.view',
@@ -736,6 +744,7 @@ const SYSTEM_ROLES: SystemRole[] = [
       'app.restaurant.access',
       'inv.balance.view',
       'inv.batch.view',
+      'inv.item.view',
       'inv.movement.create',
       'inv.movement.view',
       'inv.reorder_alert.view',
@@ -766,6 +775,7 @@ const SYSTEM_ROLES: SystemRole[] = [
       'inv.batch.view',
       'inv.count.create',
       'inv.count.update',
+      'inv.item.view',
       'inv.movement.create',
       'inv.movement.view',
       'inv.reorder_alert.view',
@@ -806,6 +816,7 @@ const SYSTEM_ROLES: SystemRole[] = [
       'inv.batch.view',
       'inv.count.create',
       'inv.count.update',
+      'inv.item.view',
       'inv.movement.create',
       'inv.movement.view',
       'inv.reorder_alert.view',
@@ -843,6 +854,7 @@ const SYSTEM_ROLES: SystemRole[] = [
       'app.restaurant.access',
       'inv.balance.view',
       'inv.batch.view',
+      'inv.item.view',
       'inv.movement.create',
       'inv.movement.view',
       'mnu.item.suspend',
@@ -851,6 +863,8 @@ const SYSTEM_ROLES: SystemRole[] = [
       'rcp.production.view',
       'rcp.recipe.view',
       'uom.convert.view',
+      'uom.item-unit.view',
+      'uom.unit.view',
     ],
   },
   {
@@ -906,12 +920,121 @@ interface IdCodeRow {
   code: string;
 }
 
+/*
+ * Permissions added with the system roles (frontend issue 4.4 / 1.x).
+ */
+const NEW_PERMISSIONS = [
+  {
+    code: 'inv.item.view',
+    name: 'View Inventory Items',
+    description:
+      'Read the inventory items list (pickers in recipes, vouchers and transfers).',
+    owner_module: 'INV',
+  },
+];
+
+/*
+ * Frontend issue 4.4 — permissions that only make sense restaurant-wide
+ * (settings, catalogs, security). Shown on GET /security/permissions as
+ * tenant_only; the role / scope screens grant them at restaurant level.
+ */
+const TENANT_ONLY = [
+  'acc.account-mapping.configure',
+  'acc.chart-of-accounts.configure',
+  'acc.chart-of-accounts.view',
+  'acc.general-ledger.view',
+  'acc.journal-entry.approve',
+  'acc.journal-entry.create',
+  'acc.journal-entry.view',
+  'acc.journal-entry.void',
+  'acc.period.approve',
+  'acc.period.update',
+  'acc.period.view',
+  'acc.settings.configure',
+  'acc.trial-balance.view',
+  'att.lateness_policy.configure',
+  'att.leave_type.configure',
+  'hr.payroll_settings.configure',
+  'hr.performance.configure',
+  'hr.position.create',
+  'hr.position.update',
+  'hr.statutory_config.configure',
+  'inv.reorder_policy.configure',
+  'inv.settings.configure',
+  'inv.voucher_type.manage',
+  'mnu.category.create',
+  'mnu.category.update',
+  'mnu.combo.create',
+  'mnu.combo.update',
+  'mnu.item.configure_tax',
+  'mnu.item.create',
+  'mnu.item.update',
+  'mnu.item_modifier.configure',
+  'mnu.modifier.create',
+  'mnu.modifier.update',
+  'ntf.settings.configure',
+  'org.branch.create',
+  'org.department.manage',
+  'org.restaurant.update',
+  'pur.supplier.create',
+  'pur.supplier.update',
+  'rcp.recipe.create',
+  'rcp.settings.configure',
+  'rcp.settings.configure_cost',
+  'sec.audit.view',
+  'sec.field_permission.configure',
+  'sec.permission.view',
+  'sec.record_rule.configure',
+  'sec.role.create',
+  'sec.role.update',
+  'sec.scope.manage',
+  'sec.scope.view',
+  'sec.session.revoke',
+  'sec.session.view',
+  'sec.sod_rule.configure',
+  'sec.temporary_grant.approve',
+  'sec.user.create',
+  'sec.user.update',
+  'sec.user.view',
+  'tax.calculation_log.view',
+  'tax.config.configure',
+  'trf.transfer.reverse',
+  'trf.transfer_template.delete_soft',
+  'uom.category.configure',
+  'uom.category.create',
+  'uom.item-unit.configure',
+  'uom.unit.configure',
+  'uom.unit.create',
+];
+
 export async function seed(knex: Knex): Promise<void> {
   await knex.transaction(async (trx) => {
-    const permissionRows: IdCodeRow[] = await trx('sec_permissions')
+    for (const permission of NEW_PERMISSIONS) {
+      await trx('sec_permissions')
+        .withSchema(APP_SCHEMA)
+        .insert({ ...permission, is_active: true })
+        .onConflict('code')
+        .merge({
+          name: permission.name,
+          description: permission.description,
+          owner_module: permission.owner_module,
+          is_active: true,
+        });
+    }
+
+    await trx('sec_permissions')
+      .withSchema(APP_SCHEMA)
+      .update({ tenant_only: false });
+    await trx('sec_permissions')
+      .withSchema(APP_SCHEMA)
+      .whereIn('code', TENANT_ONLY)
+      .update({ tenant_only: true });
+
+    const activePermissions: unknown = await trx('sec_permissions')
       .withSchema(APP_SCHEMA)
       .select('id', 'code')
       .where({ is_active: true });
+    const permissionRows = activePermissions as IdCodeRow[];
     const permissionByCode = new Map(
       permissionRows.map((row) => [row.code, row.id]),
     );

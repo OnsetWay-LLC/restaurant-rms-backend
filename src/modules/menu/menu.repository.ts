@@ -1,11 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import type { Knex } from 'knex';
 
+import { applyBranchScope } from '../../auth/authorization/data-scope';
+import type { DataScope } from '../../auth/authorization/data-scope';
 import { publicUploadsBaseUrl } from '../../common/uploads/public-uploads';
 import { DatabaseService } from '../../database/database.service';
 
 import type {
   ItemBarcode,
+  ItemImage,
   ItemModifierLink,
   ItemStatus,
   MenuCategory,
@@ -35,9 +38,9 @@ async function many<T>(query: Knex.QueryBuilder): Promise<T[]> {
 /*
  * Full public link of the item image (null without one).
  */
-export function imageUrlColumn(knex: Knex): Knex.Raw {
+export function imageUrlColumn(knex: Knex, alias = 'i'): Knex.Raw {
   return knex.raw(
-    'CASE WHEN i.image_path IS NULL THEN NULL ELSE ?::text || i.image_path END AS image_url',
+    `CASE WHEN ${alias}.image_path IS NULL THEN NULL ELSE ?::text || ${alias}.image_path END AS image_url`,
     [publicUploadsBaseUrl()],
   );
 }
@@ -47,9 +50,14 @@ const ITEM_VIEW_COLUMNS = [
   'i.branch_id',
   'i.category_id',
   'c.name as category_name',
+  'c.names as category_names',
   'i.name',
+  'i.names',
   'i.description',
+  'i.descriptions',
   'i.sku',
+  'i.calories',
+  'i.allergens',
   'i.base_price',
   'i.is_open_price',
   'i.min_amount',
@@ -94,6 +102,8 @@ export class MenuRepository {
         this.knex.raw(
           `(SELECT count(*)::int FROM ${S}.mnu_items i WHERE i.category_id = c.id AND i.status <> 'archived') AS item_count`,
         ),
+        this.knex.raw('(c.image_path IS NOT NULL) AS has_image'),
+        imageUrlColumn(this.knex, 'c'),
       )
       .orderBy([{ column: 'c.sort_order' }, { column: 'c.created_at' }]);
 
@@ -103,7 +113,16 @@ export class MenuRepository {
   }
 
   findCategory(db: Db, id: string): Promise<MenuCategory | undefined> {
-    return first(db.from(`${S}.mnu_categories`).select('*').where({ id }));
+    return first(
+      db
+        .from(`${S}.mnu_categories as c`)
+        .select(
+          'c.*',
+          db.raw('(c.image_path IS NOT NULL) AS has_image'),
+          imageUrlColumn(this.knex, 'c'),
+        )
+        .where('c.id', id),
+    );
   }
 
   async insertCategory(data: Record<string, unknown>): Promise<string> {
@@ -163,6 +182,73 @@ export class MenuRepository {
     return first(db.from(`${S}.mnu_items`).select('*').where({ id }));
   }
 
+  /* ------------------------------ 2.2 gallery --------------------- */
+
+  listImages(itemId: string, db?: Db): Promise<ItemImage[]> {
+    const conn = db ?? this.knex;
+
+    return many(
+      conn
+        .from(`${S}.mnu_item_images as g`)
+        .select(
+          'g.id',
+          'g.item_id',
+          'g.image_path',
+          'g.image_mime',
+          imageUrlColumn(this.knex, 'g'),
+          'g.sort_order',
+          'g.is_primary',
+          'g.created_at',
+        )
+        .where('g.item_id', itemId)
+        .orderBy([
+          { column: 'g.is_primary', order: 'desc' },
+          { column: 'g.sort_order' },
+          { column: 'g.created_at' },
+        ]),
+    );
+  }
+
+  async insertImage(db: Db, data: Record<string, unknown>): Promise<void> {
+    await db('mnu_item_images').withSchema(S).insert(data);
+  }
+
+  async updateImage(
+    db: Db,
+    id: string,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    await db('mnu_item_images').withSchema(S).where({ id }).update(data);
+  }
+
+  async deleteImage(db: Db, id: string): Promise<void> {
+    await db('mnu_item_images').withSchema(S).where({ id }).delete();
+  }
+
+  async clearPrimaryImage(db: Db, itemId: string): Promise<void> {
+    await db('mnu_item_images')
+      .withSchema(S)
+      .where({ item_id: itemId, is_primary: true })
+      .update({ is_primary: false });
+  }
+
+  /*
+   * 2.13 — items sold in a branch (restaurant-wide or its own), not
+   * archived.
+   */
+  listItemsForBranch(branchId: string): Promise<MenuItem[]> {
+    return many(
+      this.knex
+        .from(`${S}.mnu_items`)
+        .select('*')
+        .whereNot('status', 'archived')
+        .where((builder) => {
+          void builder.whereNull('branch_id').orWhere('branch_id', branchId);
+        })
+        .orderBy([{ column: 'sort_order' }, { column: 'name' }]),
+    );
+  }
+
   findItemView(id: string): Promise<MenuItemView | undefined> {
     return first(this.itemViewQuery().where('i.id', id));
   }
@@ -193,6 +279,7 @@ export class MenuRepository {
         void query.where((builder) => {
           void builder
             .whereILike('i.name', term)
+            .orWhereRaw('i.names::text ILIKE ?', [term])
             .orWhereILike('i.sku', term)
             .orWhereExists(
               this.knex
@@ -323,14 +410,110 @@ export class MenuRepository {
     ids?: string[],
   ): Promise<ModifierGroup[]> {
     const query = this.knex
-      .from(`${S}.mnu_modifier_groups`)
-      .select('*')
-      .orderBy('name');
+      .from(`${S}.mnu_modifier_groups as g`)
+      .select(
+        'g.*',
+        this.knex.raw(
+          `(SELECT count(*)::int FROM ${S}.mnu_item_modifier_groups l WHERE l.modifier_group_id = g.id) AS item_count`,
+        ),
+      )
+      .orderBy('g.name');
 
-    if (!includeInactive) void query.where({ status: 'active' });
-    if (ids) void query.whereIn('id', ids);
+    if (!includeInactive) void query.where('g.status', 'active');
+    if (ids) void query.whereIn('g.id', ids);
 
     return many(query);
+  }
+
+  /*
+   * 2.12 — where a modifier group is used.
+   */
+  listGroupItems(
+    groupId: string,
+  ): Promise<
+    { item_id: string; item_name: string; names: object; status: string }[]
+  > {
+    return many(
+      this.knex
+        .from(`${S}.mnu_item_modifier_groups as l`)
+        .join(`${S}.mnu_items as i`, 'i.id', 'l.item_id')
+        .select('i.id as item_id', 'i.name as item_name', 'i.names', 'i.status')
+        .where('l.modifier_group_id', groupId)
+        .orderBy('i.name'),
+    );
+  }
+
+  /*
+   * 2.10 — options switched off per branch, in one list.
+   */
+  listAllOverrides(filters: {
+    branch_id?: string;
+    include_expired: boolean;
+    scope: DataScope;
+  }): Promise<unknown[]> {
+    const query = this.knex
+      .from(`${S}.mnu_modifier_option_branch_overrides as o`)
+      .join(`${S}.mnu_modifier_options as op`, 'op.id', 'o.modifier_option_id')
+      .join(`${S}.mnu_modifier_groups as g`, 'g.id', 'op.modifier_group_id')
+      .join(`${S}.branches as b`, 'b.id', 'o.branch_id')
+      .leftJoin(`${S}.sec_users as u`, 'u.id', 'o.created_by')
+      .select(
+        'o.modifier_option_id as option_id',
+        'op.name as option_name',
+        'op.names as option_names',
+        'g.id as group_id',
+        'g.name as group_name',
+        'g.names as group_names',
+        'o.branch_id',
+        'b.name as branch_name',
+        'o.reason',
+        'o.expires_at',
+        'o.created_by',
+        'u.full_name as created_by_name',
+        'o.created_at',
+      )
+      .orderBy([
+        { column: 'b.name' },
+        { column: 'g.name' },
+        { column: 'op.name' },
+      ]);
+
+    if (filters.branch_id) void query.where('o.branch_id', filters.branch_id);
+    applyBranchScope(query, 'o.branch_id', filters.scope);
+
+    if (!filters.include_expired) {
+      void query.where((builder) => {
+        void builder
+          .whereNull('o.expires_at')
+          .orWhere('o.expires_at', '>', this.knex.fn.now());
+      });
+    }
+
+    return many(query);
+  }
+
+  /*
+   * 2.11 — default options of a group (max_select limit).
+   */
+  async countDefaultOptions(
+    db: Db,
+    groupId: string,
+    excludeOptionId?: string,
+  ): Promise<number> {
+    const query = db
+      .from(`${S}.mnu_modifier_options`)
+      .select(db.raw('count(*)::int AS n'))
+      .where({
+        modifier_group_id: groupId,
+        status: 'active',
+        is_default: true,
+      });
+
+    if (excludeOptionId) void query.whereNot('id', excludeOptionId);
+
+    const row = await first<{ n: number }>(query);
+
+    return row?.n ?? 0;
   }
 
   findGroup(db: Db, id: string): Promise<ModifierGroup | undefined> {

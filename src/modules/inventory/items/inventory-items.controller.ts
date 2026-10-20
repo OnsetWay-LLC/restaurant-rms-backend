@@ -11,6 +11,8 @@ import {
   UseGuards,
 } from '@nestjs/common';
 
+import type { DataScope } from '../../../auth/authorization/data-scope';
+import { CurrentDataScope } from '../../../auth/decorators/data-scope.decorator';
 import { RequirePermission } from '../../../auth/decorators/require-permission.decorator';
 import { PermissionGuard } from '../../../auth/guards/permission.guard';
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
@@ -34,23 +36,25 @@ export class InventoryItemsController {
   constructor(private readonly inventoryItemsService: InventoryItemsService) {}
 
   @Get()
-  @RequirePermission('inv.item.configure', {
-    scope: 'tenant',
+  @RequirePermission('inv.item.view', {
+    scope: 'any',
   })
   getItems(
     @Query() query: ListInventoryItemsQueryDto,
+    @CurrentDataScope() scope: DataScope,
   ): Promise<InventoryItemListResult> {
-    return this.inventoryItemsService.getItems(query);
+    return this.inventoryItemsService.getItems(query, scope);
   }
 
   @Get(':id')
-  @RequirePermission('inv.item.configure', {
-    scope: 'tenant',
+  @RequirePermission('inv.item.view', {
+    scope: 'any',
   })
   getItemById(
     @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentDataScope() scope: DataScope,
   ): Promise<InventoryItem> {
-    return this.inventoryItemsService.getItemById(id);
+    return this.inventoryItemsService.getVisibleItem(id, scope);
   }
 
   @Post()

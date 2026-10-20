@@ -383,6 +383,7 @@ export class ReorderService {
         current_qty: qty.toFixed(2),
         reorder_level: level.toFixed(2),
         uom_code: await this.notifications.unitCode(trx, item.base_uom_id),
+        uom_name: await this.notifications.unitName(trx, item.base_uom_id),
       },
       entity: { kind: 'reorder_alert', id: alertId, label: item.name },
       branchId,

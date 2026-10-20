@@ -11,7 +11,11 @@ import type { Observable } from 'rxjs';
  */
 export type StreamSignal =
   | { userId: string; kind: 'created' | 'updated'; rowId: string }
-  | { userId: string; kind: 'counts' };
+  | { userId: string; kind: 'counts' }
+  /*
+   * Menu issue 2.17 — sent to every open stream.
+   */
+  | { kind: 'menu_changed'; branchId: string | null; version: number };
 
 @Injectable()
 export class NotificationsStreamBus {

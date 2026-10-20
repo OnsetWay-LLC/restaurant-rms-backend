@@ -1,5 +1,6 @@
 import {
   IsInt,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -20,6 +21,14 @@ export class SpecCardQueryDto {
  * clears it.
  */
 export class UpdateSpecCardDto {
+  /*
+   * 3.6 — { "ar": "...", "en": "..." } in the menu languages (null or
+   * "" removes a language). The _ar / _en fields below still work.
+   */
+  @IsOptional()
+  @IsObject()
+  plating_instructions?: Record<string, string | null>;
+
   @IsOptional()
   @IsString()
   @MaxLength(4000)

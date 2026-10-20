@@ -5,21 +5,28 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import Decimal from 'decimal.js';
+import type { Knex } from 'knex';
 
 import {
   AddBarcodeDto,
   CreateItemDto,
   ListItemsQueryDto,
   UpdateItemDto,
+  UpdateItemImageDto,
 } from './dto/item.dto';
 import { ReorderDto } from './dto/category.dto';
 
 import { TaxGroupLookupService } from '../tax/tax-group-lookup.service';
 
+import { MenuCombosRepository } from './menu-combos.repository';
+import { MenuConfigRepository } from './menu-config.repository';
 import { removeMenuImage, saveMenuImage } from './menu-image-storage';
+import { MenuLocaleService } from './menu-locale.service';
+import type { MenuSettings } from './menu-locale.service';
 import { MenuModifiersService } from './menu-modifiers.service';
 import { MenuRepository } from './menu.repository';
 import type {
+  ItemImage,
   MenuItem,
   MenuItemDetail,
   MenuItemView,
@@ -34,6 +41,8 @@ function isUniqueViolation(error: unknown, constraint?: string): boolean {
   return pg.code === '23505' && (!constraint || pg.constraint === constraint);
 }
 
+const MAX_GALLERY_IMAGES = 10;
+
 function amount(value: number | string | null | undefined): string | null {
   return value === null || value === undefined
     ? null
@@ -41,8 +50,10 @@ function amount(value: number | string | null | undefined): string | null {
 }
 
 /*
- * FR-MNU-001 / 010 / 011 / 012 — menu items.
- * Project decision: one `name` (CLAUDE.md), edits are live.
+ * FR-MNU-001 / 010 / 011 / 012 — menu items. Edits are live.
+ * 0.1 (2026-10-20): names / descriptions in the menu languages; `name`
+ * = the first language. 0.2: currency_prices for the other branch
+ * currencies, required for an active fixed-price item.
  */
 @Injectable()
 export class MenuItemsService {
@@ -50,6 +61,9 @@ export class MenuItemsService {
     private readonly repository: MenuRepository,
     private readonly modifiersService: MenuModifiersService,
     private readonly taxGroups: TaxGroupLookupService,
+    private readonly configRepository: MenuConfigRepository,
+    private readonly locale: MenuLocaleService,
+    private readonly combosRepository: MenuCombosRepository,
   ) {}
 
   async list(query: ListItemsQueryDto): Promise<{
@@ -82,8 +96,13 @@ export class MenuItemsService {
       });
     }
 
+    const settings = await this.locale.settings();
+
     return {
       ...view,
+      base_currency: settings.base_currency,
+      currency_prices: await this.configRepository.currencyPriceMap(id),
+      images: await this.repository.listImages(id),
       barcodes: await this.repository.listBarcodes(id),
       modifier_groups: await this.modifiersService.groupsOfItem(id),
       warnings,
@@ -141,28 +160,80 @@ export class MenuItemsService {
 
     const taxGroupCode =
       (await this.taxGroups.normalize(dto.default_tax_group_code)) ?? null;
+    const settings = await this.locale.settings();
+    const names = this.locale.mergeTranslations(
+      settings,
+      {},
+      dto.name,
+      dto.names,
+      { field: 'names', required: true, maxLength: 150 },
+    );
+
+    if (!names?.primary) {
+      throw new UnprocessableEntityException({
+        code: 'PRIMARY_NAME_REQUIRED',
+        message: `names is required in the first menu language (${settings.primary_language}).`,
+        field: 'names',
+        language: settings.primary_language,
+      });
+    }
+
+    const descriptions = this.locale.mergeTranslations(
+      settings,
+      {},
+      dto.description,
+      dto.descriptions,
+      { field: 'descriptions', required: false, maxLength: 500 },
+    );
+    const currencyPrices = this.locale.mergeCurrencyPrices(
+      settings,
+      {},
+      dto.currency_prices,
+    );
+
+    this.assertPricesComplete(
+      settings,
+      status,
+      values.is_open_price as boolean,
+      currencyPrices,
+    );
 
     const id = await this.insertOrConflict(() =>
-      this.repository.insertItem(this.repository.knex, {
-        name: dto.name.trim(),
-        description: dto.description?.trim() || null,
-        category_id: category.id,
-        branch_id: branchId,
-        sku: dto.sku?.trim() || null,
-        ...values,
-        default_tax_group_code: taxGroupCode,
-        status,
-        sort_order: dto.sort_order ?? 0,
-        is_featured: dto.is_featured ?? false,
-        badge_label: dto.badge_label?.trim() || null,
-        archived_at: status === 'archived' ? new Date() : null,
-        created_by: actorUserId,
+      this.repository.knex.transaction(async (trx) => {
+        const newId = await this.repository.insertItem(trx, {
+          name: names.primary,
+          names: names.map,
+          description: descriptions?.primary ?? null,
+          descriptions: descriptions?.map ?? {},
+          calories: dto.calories ?? null,
+          allergens: dto.allergens ?? [],
+          category_id: category.id,
+          branch_id: branchId,
+          sku: dto.sku?.trim() || null,
+          ...values,
+          default_tax_group_code: taxGroupCode,
+          status,
+          sort_order: dto.sort_order ?? 0,
+          is_featured: dto.is_featured ?? false,
+          badge_label: dto.badge_label?.trim() || null,
+          archived_at: status === 'archived' ? new Date() : null,
+          created_by: actorUserId,
+        });
+
+        await this.configRepository.saveCurrencyPrices(
+          trx,
+          newId,
+          currencyPrices,
+          actorUserId,
+        );
+
+        return newId;
       }),
     );
 
     return this.detail(
       id,
-      await this.similarWarning(dto.name, category.id, id),
+      await this.similarWarning(names.primary, category.id, id),
     );
   }
 
@@ -173,10 +244,34 @@ export class MenuItemsService {
   ): Promise<MenuItemDetail> {
     const item = await this.loadItem(id);
     const data: Record<string, unknown> = {};
+    const settings = await this.locale.settings();
+    const names = this.locale.mergeTranslations(
+      settings,
+      item.names,
+      dto.name,
+      dto.names,
+      { field: 'names', required: true, maxLength: 150 },
+    );
+    const descriptions = this.locale.mergeTranslations(
+      settings,
+      item.descriptions,
+      dto.description,
+      dto.descriptions,
+      { field: 'descriptions', required: false, maxLength: 500 },
+    );
 
-    if (dto.name !== undefined) data.name = dto.name.trim();
-    if (dto.description !== undefined)
-      data.description = dto.description?.trim() || null;
+    if (names) {
+      data.name = names.primary;
+      data.names = names.map;
+    }
+
+    if (descriptions) {
+      data.description = descriptions.primary;
+      data.descriptions = descriptions.map;
+    }
+
+    if (dto.calories !== undefined) data.calories = dto.calories;
+    if (dto.allergens !== undefined) data.allergens = dto.allergens;
     if (dto.sku !== undefined) data.sku = dto.sku?.trim() || null;
     if (dto.default_tax_group_code !== undefined)
       data.default_tax_group_code = await this.taxGroups.normalize(
@@ -232,21 +327,53 @@ export class MenuItemsService {
       });
     }
 
-    if (Object.keys(data).length === 0) {
+    const storedPrices = await this.configRepository.currencyPriceMap(id);
+    const currencyPrices = this.locale.mergeCurrencyPrices(
+      settings,
+      storedPrices,
+      dto.currency_prices,
+    );
+    const isOpenPrice =
+      (data.is_open_price as boolean | undefined) ?? item.is_open_price;
+
+    /*
+     * Checked when the item becomes active, its prices change or it
+     * stops being open-price (renaming an active item is never blocked).
+     */
+    if (
+      (dto.status !== undefined && dto.status !== item.status) ||
+      dto.currency_prices !== undefined ||
+      (item.is_open_price && !isOpenPrice)
+    ) {
+      this.assertPricesComplete(settings, status, isOpenPrice, currencyPrices);
+    }
+
+    if (Object.keys(data).length === 0 && dto.currency_prices === undefined) {
       throw new UnprocessableEntityException({
         code: 'NOTHING_TO_UPDATE',
         message: 'At least one field is required.',
       });
     }
 
-    await this.insertOrConflict(async () => {
-      await this.repository.updateItem(this.repository.knex, id, {
-        ...data,
-        updated_by: actorUserId,
-      });
+    await this.insertOrConflict(() =>
+      this.repository.knex.transaction(async (trx) => {
+        await this.repository.updateItem(trx, id, {
+          ...data,
+          updated_by: actorUserId,
+        });
 
-      return id;
-    });
+        if (dto.currency_prices !== undefined) {
+          await this.configRepository.saveCurrencyPrices(
+            trx,
+            id,
+            currencyPrices,
+            actorUserId,
+          );
+        }
+
+        return id;
+      }),
+    );
 
     const name = (data.name as string | undefined) ?? item.name;
 
@@ -299,19 +426,43 @@ export class MenuItemsService {
     }
 
     const saved = await saveMenuImage(file);
+    const old = (await this.repository.listImages(id)).find(
+      (image) => image.is_primary,
+    );
 
-    await this.repository.updateItem(this.repository.knex, id, {
-      image_path: saved.path,
-      image_mime: saved.mime,
-      updated_by: actorUserId,
+    /*
+     * Replaces the primary image (2.2: the other gallery images stay).
+     */
+    await this.repository.knex.transaction(async (trx) => {
+      if (old) {
+        await this.repository.updateImage(trx, old.id, {
+          image_path: saved.path,
+          image_mime: saved.mime,
+        });
+      } else {
+        await this.repository.insertImage(trx, {
+          item_id: id,
+          image_path: saved.path,
+          image_mime: saved.mime,
+          is_primary: true,
+          created_by: actorUserId,
+        });
+      }
+
+      await this.syncPrimaryImage(trx, id, actorUserId);
     });
-    await removeMenuImage(item.image_path);
+    await removeMenuImage(old?.image_path ?? item.image_path);
 
     return this.detail(id);
   }
 
   async removeImage(id: string, actorUserId: string): Promise<MenuItemDetail> {
     const item = await this.loadItem(id);
+    const primary = (await this.repository.listImages(id)).find(
+      (image) => image.is_primary,
+    );
+
+    if (primary) return this.deleteImage(id, primary.id, actorUserId);
 
     await this.repository.updateItem(this.repository.knex, id, {
       image_path: null,
@@ -323,6 +474,152 @@ export class MenuItemsService {
     return this.detail(id);
   }
 
+  /* ------------------------------ 2.2 gallery --------------------- */
+
+  async images(id: string): Promise<ItemImage[]> {
+    await this.loadItem(id);
+
+    return this.repository.listImages(id);
+  }
+
+  async addImage(
+    id: string,
+    file: UploadedImage | undefined,
+    actorUserId: string,
+  ): Promise<ItemImage[]> {
+    await this.loadItem(id);
+
+    if (!file) {
+      throw new UnprocessableEntityException({
+        code: 'IMAGE_REQUIRED',
+        message: 'Send the image in the "file" field.',
+      });
+    }
+
+    const current = await this.repository.listImages(id);
+
+    if (current.length >= MAX_GALLERY_IMAGES) {
+      throw new UnprocessableEntityException({
+        code: 'IMAGE_LIMIT_REACHED',
+        message: `An item has ${MAX_GALLERY_IMAGES} images at most.`,
+        max_images: MAX_GALLERY_IMAGES,
+      });
+    }
+
+    const saved = await saveMenuImage(file);
+
+    await this.repository.knex.transaction(async (trx) => {
+      await this.repository.insertImage(trx, {
+        item_id: id,
+        image_path: saved.path,
+        image_mime: saved.mime,
+        sort_order: current.length,
+        is_primary: current.length === 0,
+        created_by: actorUserId,
+      });
+      await this.syncPrimaryImage(trx, id, actorUserId);
+    });
+
+    return this.repository.listImages(id);
+  }
+
+  async updateImage(
+    id: string,
+    imageId: string,
+    dto: UpdateItemImageDto,
+    actorUserId: string,
+  ): Promise<ItemImage[]> {
+    const image = await this.loadImage(id, imageId);
+
+    if (dto.is_primary === false && image.is_primary) {
+      throw new UnprocessableEntityException({
+        code: 'PRIMARY_IMAGE_REQUIRED',
+        message: 'Make another image primary instead.',
+      });
+    }
+
+    await this.repository.knex.transaction(async (trx) => {
+      if (dto.is_primary && !image.is_primary) {
+        await this.repository.clearPrimaryImage(trx, id);
+        await this.repository.updateImage(trx, imageId, { is_primary: true });
+      }
+
+      if (dto.sort_order !== undefined) {
+        await this.repository.updateImage(trx, imageId, {
+          sort_order: dto.sort_order,
+        });
+      }
+
+      await this.syncPrimaryImage(trx, id, actorUserId);
+    });
+
+    return this.repository.listImages(id);
+  }
+
+  /*
+   * Deleting the primary image makes the next one primary.
+   */
+  async deleteImage(
+    id: string,
+    imageId: string,
+    actorUserId: string,
+  ): Promise<MenuItemDetail> {
+    const image = await this.loadImage(id, imageId);
+
+    await this.repository.knex.transaction(async (trx) => {
+      await this.repository.deleteImage(trx, imageId);
+
+      if (image.is_primary) {
+        const [next] = await this.repository.listImages(id, trx);
+
+        if (next) {
+          await this.repository.updateImage(trx, next.id, { is_primary: true });
+        }
+      }
+
+      await this.syncPrimaryImage(trx, id, actorUserId);
+    });
+    await removeMenuImage(image.image_path);
+
+    return this.detail(id);
+  }
+
+  private async loadImage(id: string, imageId: string): Promise<ItemImage> {
+    await this.loadItem(id);
+
+    const image = (await this.repository.listImages(id)).find(
+      (row) => row.id === imageId,
+    );
+
+    if (!image) {
+      throw new NotFoundException({
+        code: 'IMAGE_NOT_FOUND',
+        message: 'Image was not found on this item.',
+      });
+    }
+
+    return image;
+  }
+
+  /*
+   * The item image (image_url everywhere) = the primary gallery image.
+   */
+  private async syncPrimaryImage(
+    db: Knex.Transaction,
+    id: string,
+    actorUserId: string,
+  ): Promise<void> {
+    const primary = (await this.repository.listImages(id, db)).find(
+      (image) => image.is_primary,
+    );
+
+    await this.repository.updateItem(db, id, {
+      image_path: primary?.image_path ?? null,
+      image_mime: primary?.image_mime ?? null,
+      updated_by: actorUserId,
+    });
+  }
+
   /* ------------------------------ barcodes ------------------------ */
 
   async addBarcode(
@@ -331,6 +628,14 @@ export class MenuItemsService {
     actorUserId: string,
   ): Promise<MenuItemDetail> {
     await this.loadItem(id);
+
+    /* 2.15 — unique across items and combos */
+    if (await this.combosRepository.barcodeInUse(dto.barcode.trim())) {
+      throw new ConflictException({
+        code: 'DUPLICATE_BARCODE',
+        message: 'This barcode is already used by an item or a combo.',
+      });
+    }
 
     try {
       await this.repository.knex.transaction(async (trx) => {
@@ -370,7 +675,64 @@ export class MenuItemsService {
     return this.detail(id);
   }
 
+  /*
+   * 0.2 — PUT / DELETE /menu/items/:id/currency-prices/:currency.
+   */
+  async setCurrencyPrice(
+    id: string,
+    currency: string,
+    price: number | null,
+    actorUserId: string,
+  ): Promise<MenuItemDetail> {
+    const item = await this.loadItem(id);
+
+    if (item.is_open_price && price !== null) {
+      throw new UnprocessableEntityException({
+        code: 'OPEN_PRICE_ITEM',
+        message: 'An open price item has no currency prices.',
+      });
+    }
+
+    const settings = await this.locale.settings();
+    const prices = this.locale.mergeCurrencyPrices(
+      settings,
+      await this.configRepository.currencyPriceMap(id),
+      { [currency]: price },
+    );
+
+    if (price === null) {
+      this.assertPricesComplete(
+        settings,
+        item.status,
+        item.is_open_price,
+        prices,
+      );
+    }
+
+    await this.repository.knex.transaction(async (trx) => {
+      await this.configRepository.saveCurrencyPrices(
+        trx,
+        id,
+        prices,
+        actorUserId,
+      );
+    });
+
+    return this.detail(id);
+  }
+
   /* ------------------------------ helpers ------------------------- */
+
+  private assertPricesComplete(
+    settings: MenuSettings,
+    status: string,
+    isOpenPrice: boolean,
+    prices: Record<string, string>,
+  ): void {
+    if (status === 'active' && !isOpenPrice) {
+      this.locale.assertCurrencyPricesComplete(settings, prices);
+    }
+  }
 
   /*
    * BR-MNU-09 / FR-MNU-010: a fixed price > 0; an open price item has

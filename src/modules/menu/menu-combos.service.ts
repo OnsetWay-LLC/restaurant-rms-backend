@@ -7,6 +7,9 @@ import {
 import Decimal from 'decimal.js';
 import type { Knex } from 'knex';
 
+import { assertBranchInScope } from '../../auth/authorization/data-scope';
+import type { DataScope } from '../../auth/authorization/data-scope';
+
 import {
   ComboSlotDto,
   ComboSlotItemDto,
@@ -15,24 +18,51 @@ import {
   UpdateComboDto,
   UpdateComboSlotDto,
 } from './dto/combo.dto';
+import { ReorderDto } from './dto/category.dto';
+import { AddBarcodeDto } from './dto/item.dto';
 
 import { MenuCombosRepository } from './menu-combos.repository';
 import type { Combo, ComboDetail } from './menu-combos.types';
 import { TaxGroupLookupService } from '../tax/tax-group-lookup.service';
+import { MenuConfigRepository } from './menu-config.repository';
+import { SALES_CHANNELS } from './menu-config.types';
+import type { ItemPrices, ItemTaxGroups } from './menu-config.types';
+import { removeMenuImage, saveMenuImage } from './menu-image-storage';
+import { MenuLocaleService } from './menu-locale.service';
+import type { MenuSettings } from './menu-locale.service';
+import { assertChannel } from './menu-pricing.service';
+import { categoryTaxGroup } from './menu-tax.helpers';
 import { MenuRepository } from './menu.repository';
+import type { UploadedImage } from './menu.types';
 
-function isUniqueViolation(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    (error as { code?: unknown }).code === '23505'
-  );
+const COMBO_IMAGE_FOLDER = 'menu/combos';
+
+function isUniqueViolation(error: unknown, constraint?: string): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+
+  const pg = error as { code?: unknown; constraint?: unknown };
+
+  return pg.code === '23505' && (!constraint || pg.constraint === constraint);
+}
+
+function rethrowSku(error: unknown): never {
+  if (isUniqueViolation(error, 'uq_mnu_combos_sku')) {
+    throw new ConflictException({
+      code: 'DUPLICATE_SKU',
+      message: 'This SKU is already used by another combo.',
+    });
+  }
+
+  throw error;
 }
 
 /*
  * FR-MNU-005 — combos / meals.
  * An active combo needs at least one slot; every slot needs at least
  * max(min_select, 1) active items (422 EMPTY_COMBO_SLOT).
+ * 2.15 (2026-10-20): a combo has what an item has — names in the menu
+ * languages, sku, barcodes, image, calories / allergens, channel,
+ * branch and currency prices, tax group per channel and a schedule.
  */
 @Injectable()
 export class MenuCombosService {
@@ -40,6 +70,8 @@ export class MenuCombosService {
     private readonly repository: MenuCombosRepository,
     private readonly menuRepository: MenuRepository,
     private readonly taxGroups: TaxGroupLookupService,
+    private readonly configRepository: MenuConfigRepository,
+    private readonly locale: MenuLocaleService,
   ) {}
 
   async list(query: ListCombosQueryDto): Promise<ComboDetail[]> {
@@ -52,7 +84,7 @@ export class MenuCombosService {
   }
 
   async get(id: string): Promise<ComboDetail> {
-    const combo = await this.repository.findCombo(this.repository.knex, id);
+    const combo = await this.repository.findComboView(id);
 
     if (!combo) {
       throw new NotFoundException({
@@ -74,25 +106,57 @@ export class MenuCombosService {
     const status = dto.status ?? 'draft';
     const taxGroupCode =
       (await this.taxGroups.normalize(dto.default_tax_group_code)) ?? null;
+    const settings = await this.locale.settings();
+    const names = this.requiredNames(settings, {}, dto.name, dto.names, 150);
+    const descriptions = this.locale.mergeTranslations(
+      settings,
+      {},
+      dto.description,
+      dto.descriptions,
+      { field: 'descriptions', required: false, maxLength: 500 },
+    );
+    const currencyPrices = this.locale.mergeCurrencyPrices(
+      settings,
+      {},
+      dto.currency_prices,
+    );
+
+    if (status === 'active')
+      this.locale.assertCurrencyPricesComplete(settings, currencyPrices);
 
     const id = await this.repository.knex.transaction(async (trx) => {
-      const comboId = await this.repository.insertCombo(trx, {
-        name: dto.name.trim(),
-        description: dto.description?.trim() || null,
-        base_price: new Decimal(dto.base_price).toFixed(4),
-        category_id: dto.category_id ?? null,
-        branch_id: branchId,
-        default_tax_group_code: taxGroupCode,
-        status,
-        sort_order: dto.sort_order ?? 0,
-        is_featured: dto.is_featured ?? false,
-        badge_label: dto.badge_label?.trim() || null,
-        archived_at: status === 'archived' ? new Date() : null,
-        created_by: actorUserId,
-      });
+      const comboId = await this.repository
+        .insertCombo(trx, {
+          name: names.primary,
+          names: names.map,
+          description: descriptions?.primary ?? null,
+          descriptions: descriptions?.map ?? {},
+          sku: dto.sku?.trim() || null,
+          calories: dto.calories ?? null,
+          allergens: dto.allergens ?? [],
+          base_price: new Decimal(dto.base_price).toFixed(4),
+          category_id: dto.category_id ?? null,
+          branch_id: branchId,
+          default_tax_group_code: taxGroupCode,
+          status,
+          sort_order: dto.sort_order ?? 0,
+          is_featured: dto.is_featured ?? false,
+          badge_label: dto.badge_label?.trim() || null,
+          archived_at: status === 'archived' ? new Date() : null,
+          created_by: actorUserId,
+        })
+        .catch(rethrowSku);
+
+      await this.configRepository.saveCurrencyPrices(
+        trx,
+        comboId,
+        currencyPrices,
+        actorUserId,
+        'combo',
+      );
 
       for (const [index, slot] of (dto.slots ?? []).entries()) {
-        await this.addSlotRows(trx, comboId, branchId, slot, index);
+        await this.addSlotRows(trx, comboId, branchId, slot, index, settings);
       }
 
       if (status === 'active') await this.assertSellable(trx, comboId);
@@ -111,14 +175,39 @@ export class MenuCombosService {
     const taxGroupCode = await this.taxGroups.normalize(
       dto.default_tax_group_code,
     );
+    const settings = await this.locale.settings();
 
     await this.repository.knex.transaction(async (trx) => {
       const combo = await this.lock(trx, id);
       const data: Record<string, unknown> = {};
+      const names = this.locale.mergeTranslations(
+        settings,
+        combo.names,
+        dto.name,
+        dto.names,
+        { field: 'names', required: true, maxLength: 150 },
+      );
+      const descriptions = this.locale.mergeTranslations(
+        settings,
+        combo.descriptions,
+        dto.description,
+        dto.descriptions,
+        { field: 'descriptions', required: false, maxLength: 500 },
+      );
 
-      if (dto.name !== undefined) data.name = dto.name.trim();
-      if (dto.description !== undefined)
-        data.description = dto.description?.trim() || null;
+      if (names) {
+        data.name = names.primary;
+        data.names = names.map;
+      }
+
+      if (descriptions) {
+        data.description = descriptions.primary;
+        data.descriptions = descriptions.map;
+      }
+
+      if (dto.sku !== undefined) data.sku = dto.sku?.trim() || null;
+      if (dto.calories !== undefined) data.calories = dto.calories;
+      if (dto.allergens !== undefined) data.allergens = dto.allergens;
       if (dto.base_price !== undefined)
         data.base_price = new Decimal(dto.base_price).toFixed(4);
       if (taxGroupCode !== undefined)
@@ -138,20 +227,46 @@ export class MenuCombosService {
         data.archived_at = dto.status === 'archived' ? new Date() : null;
       }
 
-      if (Object.keys(data).length === 0) {
+      if (Object.keys(data).length === 0 && dto.currency_prices === undefined) {
         throw new UnprocessableEntityException({
           code: 'NOTHING_TO_UPDATE',
           message: 'At least one field is required.',
         });
       }
 
-      await this.repository.updateCombo(trx, id, {
-        ...data,
-        updated_by: actorUserId,
-      });
+      const currencyPrices = this.locale.mergeCurrencyPrices(
+        settings,
+        await this.configRepository.currencyPriceMap(id, 'combo', trx),
+        dto.currency_prices,
+      );
+      const status = dto.status ?? combo.status;
 
-      if ((dto.status ?? combo.status) === 'active')
-        await this.assertSellable(trx, id);
+      if (
+        status === 'active' &&
+        ((dto.status !== undefined && dto.status !== combo.status) ||
+          dto.currency_prices !== undefined)
+      ) {
+        this.locale.assertCurrencyPricesComplete(settings, currencyPrices);
+      }
+
+      await this.repository
+        .updateCombo(trx, id, {
+          ...data,
+          updated_by: actorUserId,
+        })
+        .catch(rethrowSku);
+
+      if (dto.currency_prices !== undefined) {
+        await this.configRepository.saveCurrencyPrices(
+          trx,
+          id,
+          currencyPrices,
+          actorUserId,
+          'combo',
+        );
+      }
+
+      if (status === 'active') await this.assertSellable(trx, id);
     });
 
     return this.get(id);
@@ -166,7 +281,14 @@ export class MenuCombosService {
       const combo = await this.lock(trx, id);
       const slots = await this.repository.listSlots(trx, [id]);
 
-      await this.addSlotRows(trx, id, combo.branch_id, dto, slots.length);
+      await this.addSlotRows(
+        trx,
+        id,
+        combo.branch_id,
+        dto,
+        slots.length,
+        await this.locale.settings(),
+      );
       await this.touch(trx, combo, actorUserId);
     });
 
@@ -188,8 +310,19 @@ export class MenuCombosService {
       this.assertRange(min, max);
 
       const data: Record<string, unknown> = {};
+      const names = this.locale.mergeTranslations(
+        await this.locale.settings(trx),
+        slot.names,
+        dto.name,
+        dto.names,
+        { field: 'names', required: true, maxLength: 120 },
+      );
 
-      if (dto.name !== undefined) data.name = dto.name.trim();
+      if (names) {
+        data.name = names.primary;
+        data.names = names.map;
+      }
+
       if (dto.min_select !== undefined) data.min_select = dto.min_select;
       if (dto.max_select !== undefined) data.max_select = dto.max_select;
       if (dto.sort_order !== undefined) data.sort_order = dto.sort_order;
@@ -265,7 +398,375 @@ export class MenuCombosService {
     return this.get(id);
   }
 
+  /* ------------------------------ 2.15 ---------------------------- */
+
+  async reorder(
+    dto: ReorderDto,
+    actorUserId: string,
+  ): Promise<{ updated: number }> {
+    await this.repository.knex.transaction(async (trx) => {
+      for (const entry of dto.items) {
+        await this.lock(trx, entry.id);
+        await this.repository.updateCombo(trx, entry.id, {
+          sort_order: entry.sort_order,
+          updated_by: actorUserId,
+        });
+      }
+    });
+
+    return { updated: dto.items.length };
+  }
+
+  async setImage(
+    id: string,
+    file: UploadedImage | undefined,
+    actorUserId: string,
+  ): Promise<ComboDetail> {
+    const combo = await this.get(id);
+
+    if (!file) {
+      throw new UnprocessableEntityException({
+        code: 'IMAGE_REQUIRED',
+        message: 'Send the image in the "file" field.',
+      });
+    }
+
+    const saved = await saveMenuImage(file, COMBO_IMAGE_FOLDER);
+
+    await this.repository.updateCombo(this.repository.knex, id, {
+      image_path: saved.path,
+      image_mime: saved.mime,
+      updated_by: actorUserId,
+    });
+    await removeMenuImage(combo.image_path ?? null);
+
+    return this.get(id);
+  }
+
+  async removeImage(id: string, actorUserId: string): Promise<ComboDetail> {
+    const combo = await this.get(id);
+
+    await this.repository.updateCombo(this.repository.knex, id, {
+      image_path: null,
+      image_mime: null,
+      updated_by: actorUserId,
+    });
+    await removeMenuImage(combo.image_path ?? null);
+
+    return this.get(id);
+  }
+
+  async addBarcode(
+    id: string,
+    dto: AddBarcodeDto,
+    actorUserId: string,
+  ): Promise<ComboDetail> {
+    await this.get(id);
+
+    const barcode = dto.barcode.trim();
+
+    if (await this.repository.barcodeInUse(barcode)) {
+      throw new ConflictException({
+        code: 'DUPLICATE_BARCODE',
+        message: 'This barcode is already used by an item or a combo.',
+      });
+    }
+
+    try {
+      await this.repository.knex.transaction(async (trx) => {
+        if (dto.is_primary) await this.repository.clearPrimaryBarcode(trx, id);
+
+        await this.repository.insertBarcode(trx, {
+          combo_id: id,
+          barcode,
+          barcode_type: dto.barcode_type ?? 'ean13',
+          is_primary: dto.is_primary ?? false,
+          created_by: actorUserId,
+        });
+      });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new ConflictException({
+          code: 'DUPLICATE_BARCODE',
+          message: 'This barcode is already used by an item or a combo.',
+        });
+      }
+      throw error;
+    }
+
+    return this.get(id);
+  }
+
+  async removeBarcode(id: string, barcodeId: string): Promise<ComboDetail> {
+    await this.get(id);
+
+    if ((await this.repository.deleteBarcode(id, barcodeId)) === 0) {
+      throw new NotFoundException({
+        code: 'BARCODE_NOT_FOUND',
+        message: 'Barcode was not found on this combo.',
+      });
+    }
+
+    return this.get(id);
+  }
+
+  /*
+   * Same shape as the item prices (item_id = the combo id).
+   */
+  async prices(id: string): Promise<ItemPrices> {
+    const combo = await this.get(id);
+    const channels = await this.configRepository.listChannelPrices(
+      [id],
+      'combo',
+    );
+
+    return {
+      item_id: combo.id,
+      is_open_price: false,
+      base_price: combo.base_price,
+      base_currency: combo.base_currency,
+      currency_prices: combo.currency_prices,
+      missing_currencies: (
+        await this.locale.settings()
+      ).extra_currencies.filter((code) => !combo.currency_prices[code]),
+      channels: SALES_CHANNELS.map((channel) => {
+        const own =
+          channels.find((row) => row.channel === channel)?.price ?? null;
+
+        return {
+          channel,
+          price: own,
+          effective_price: own ?? combo.base_price,
+        };
+      }),
+      branch_overrides: await this.configRepository.listBranchPrices(
+        [id],
+        undefined,
+        'combo',
+      ),
+    };
+  }
+
+  async setChannelPrice(
+    id: string,
+    channelParam: string,
+    price: number | null,
+    actorUserId: string,
+  ): Promise<ItemPrices> {
+    const channel = assertChannel(channelParam);
+
+    await this.get(id);
+
+    if (price === null) {
+      if (
+        (await this.configRepository.deleteChannelPrice(
+          id,
+          channel,
+          'combo',
+        )) === 0
+      ) {
+        throw new NotFoundException({
+          code: 'PRICE_NOT_FOUND',
+          message: 'The combo has no price for this channel.',
+        });
+      }
+    } else {
+      await this.configRepository.upsertChannelPrice(
+        id,
+        channel,
+        new Decimal(price).toFixed(4),
+        actorUserId,
+        'combo',
+      );
+    }
+
+    return this.prices(id);
+  }
+
+  async setBranchPrice(
+    id: string,
+    branchId: string,
+    channelParam: string,
+    price: number | null,
+    actorUserId: string,
+    scope: DataScope,
+  ): Promise<ItemPrices> {
+    const channel = assertChannel(channelParam);
+    const combo = await this.get(id);
+
+    assertBranchInScope(scope, branchId);
+
+    if (price === null) {
+      if (
+        (await this.configRepository.deleteBranchPrice(
+          id,
+          branchId,
+          channel,
+          'combo',
+        )) === 0
+      ) {
+        throw new NotFoundException({
+          code: 'PRICE_NOT_FOUND',
+          message: 'The branch has no price override for this channel.',
+        });
+      }
+
+      return this.prices(id);
+    }
+
+    if (!(await this.configRepository.findBranch(branchId))) {
+      throw new NotFoundException({
+        code: 'BRANCH_NOT_FOUND',
+        message: 'Branch was not found.',
+      });
+    }
+
+    if (combo.branch_id && combo.branch_id !== branchId) {
+      throw new UnprocessableEntityException({
+        code: 'ITEM_NOT_IN_BRANCH',
+        message: 'The combo belongs to another branch.',
+      });
+    }
+
+    await this.configRepository.upsertBranchPrice(
+      id,
+      branchId,
+      channel,
+      new Decimal(price).toFixed(4),
+      actorUserId,
+      'combo',
+    );
+
+    return this.prices(id);
+  }
+
+  async setCurrencyPrice(
+    id: string,
+    currency: string,
+    price: number | null,
+    actorUserId: string,
+  ): Promise<ComboDetail> {
+    const combo = await this.get(id);
+    const settings = await this.locale.settings();
+    const prices = this.locale.mergeCurrencyPrices(
+      settings,
+      combo.currency_prices,
+      { [currency]: price },
+    );
+
+    if (price === null && combo.status === 'active')
+      this.locale.assertCurrencyPricesComplete(settings, prices);
+
+    await this.repository.knex.transaction(async (trx) => {
+      await this.configRepository.saveCurrencyPrices(
+        trx,
+        id,
+        prices,
+        actorUserId,
+        'combo',
+      );
+    });
+
+    return this.get(id);
+  }
+
+  async taxGroupsOf(id: string): Promise<ItemTaxGroups> {
+    const combo = await this.get(id);
+    const rows = await this.configRepository.listTaxGroups([id], 'combo');
+    const categoryCode = categoryTaxGroup(
+      await this.menuRepository.listCategories(true),
+      combo.category_id,
+    );
+    const fallback = combo.default_tax_group_code ?? categoryCode;
+
+    return {
+      item_id: combo.id,
+      default_tax_group_code: combo.default_tax_group_code,
+      category_tax_group_code: categoryCode,
+      channels: SALES_CHANNELS.map((channel) => {
+        const own =
+          rows.find((row) => row.channel === channel)?.tax_group_code ?? null;
+
+        return {
+          channel,
+          tax_group_code: own,
+          effective_tax_group_code: own ?? fallback,
+        };
+      }),
+    };
+  }
+
+  async setTaxGroup(
+    id: string,
+    channelParam: string,
+    code: string | null,
+    actorUserId: string,
+  ): Promise<ItemTaxGroups> {
+    const channel = assertChannel(channelParam);
+
+    await this.get(id);
+
+    if (code === null) {
+      if (
+        (await this.configRepository.deleteTaxGroup(id, channel, 'combo')) === 0
+      ) {
+        throw new NotFoundException({
+          code: 'TAX_GROUP_NOT_FOUND',
+          message: 'The combo has no tax group for this channel.',
+        });
+      }
+
+      return this.taxGroupsOf(id);
+    }
+
+    const checked = await this.taxGroups.normalize(code);
+
+    if (!checked) {
+      throw new UnprocessableEntityException({
+        code: 'TAX_GROUP_REQUIRED',
+        message: 'tax_group_code is required; use DELETE to remove it.',
+      });
+    }
+
+    await this.configRepository.upsertTaxGroup(
+      id,
+      channel,
+      checked,
+      actorUserId,
+      'combo',
+    );
+
+    return this.taxGroupsOf(id);
+  }
+
   /* ------------------------------ helpers ------------------------- */
+
+  private requiredNames(
+    settings: MenuSettings,
+    current: Record<string, string>,
+    name: string | undefined,
+    names: Record<string, string | null> | undefined,
+    maxLength: number,
+  ): { map: Record<string, string>; primary: string } {
+    const merged = this.locale.mergeTranslations(
+      settings,
+      current,
+      name,
+      names,
+      { field: 'names', required: true, maxLength },
+    );
+
+    if (!merged?.primary) {
+      throw new UnprocessableEntityException({
+        code: 'PRIMARY_NAME_REQUIRED',
+        message: `names is required in the first menu language (${settings.primary_language}).`,
+        field: 'names',
+        language: settings.primary_language,
+      });
+    }
+
+    return { map: merged.map, primary: merged.primary };
+  }
 
   /*
    * Re-checks an active combo after every slot change.
@@ -326,15 +827,18 @@ export class MenuCombosService {
     branchId: string | null,
     slot: ComboSlotDto,
     index: number,
+    settings: MenuSettings,
   ): Promise<void> {
     const min = slot.min_select ?? 1;
     const max = slot.max_select ?? Math.max(min, 1);
 
     this.assertRange(min, max);
 
+    const names = this.requiredNames(settings, {}, slot.name, slot.names, 120);
     const slotId = await this.repository.insertSlot(trx, {
       combo_id: comboId,
-      name: slot.name.trim(),
+      name: names.primary,
+      names: names.map,
       min_select: min,
       max_select: max,
       sort_order: slot.sort_order ?? index,
@@ -462,9 +966,23 @@ export class MenuCombosService {
       db,
       slots.map((slot) => slot.id),
     );
+    const ids = combos.map((combo) => combo.id);
+    const settings = await this.locale.settings();
+    const currencyRows = await this.configRepository.listCurrencyPrices(
+      ids,
+      'combo',
+    );
+    const barcodes = await this.repository.listBarcodes(ids);
 
     return combos.map((combo) => ({
       ...combo,
+      base_currency: settings.base_currency,
+      currency_prices: Object.fromEntries(
+        currencyRows
+          .filter((row) => row.item_id === combo.id)
+          .map((row) => [row.currency_code, row.price]),
+      ),
+      barcodes: barcodes.filter((row) => row.combo_id === combo.id),
       slots: slots
         .filter((slot) => slot.combo_id === combo.id)
         .map((slot) => ({

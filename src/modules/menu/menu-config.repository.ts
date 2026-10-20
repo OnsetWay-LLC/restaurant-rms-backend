@@ -18,6 +18,61 @@ const S = 'app';
 
 type Db = Knex | Knex.Transaction;
 
+/*
+ * Items and combos share the price / tax / schedule logic (frontend
+ * issue 2.15); each has its own tables. `item_id` in the rows below is
+ * the id of the item or of the combo.
+ */
+export type PricedKind = 'item' | 'combo';
+
+const TABLES: Record<
+  PricedKind,
+  {
+    key: string;
+    channel: string;
+    branch: string;
+    currency: string;
+    tax: string;
+    windows: string;
+  }
+> = {
+  item: {
+    key: 'item_id',
+    channel: 'mnu_item_channel_prices',
+    branch: 'mnu_item_branch_prices',
+    currency: 'mnu_item_currency_prices',
+    tax: 'mnu_item_tax_groups',
+    windows: 'mnu_item_availability',
+  },
+  combo: {
+    key: 'combo_id',
+    channel: 'mnu_combo_channel_prices',
+    branch: 'mnu_combo_branch_prices',
+    currency: 'mnu_combo_currency_prices',
+    tax: 'mnu_combo_tax_groups',
+    windows: 'mnu_combo_availability',
+  },
+};
+
+/*
+ * Sale schedules: items, combos and (2.7) categories.
+ */
+export type ScheduleKind = PricedKind | 'category';
+
+const WINDOW_TABLES: Record<ScheduleKind, { key: string; windows: string }> = {
+  item: { key: 'item_id', windows: 'mnu_item_availability' },
+  combo: { key: 'combo_id', windows: 'mnu_combo_availability' },
+  category: { key: 'category_id', windows: 'mnu_category_availability' },
+};
+
+export interface MenuBranchRow {
+  id: string;
+  name: string;
+  timezone_code: string | null;
+  currency_code: string;
+  sales_channels: string[];
+}
+
 async function first<T>(query: Knex.QueryBuilder): Promise<T | undefined> {
   const row: unknown = await query.first();
 
@@ -41,17 +96,114 @@ export class MenuConfigRepository {
     return this.databaseService.getConnection();
   }
 
-  findBranch(
-    id: string,
-  ): Promise<
-    { id: string; name: string; timezone_code: string | null } | undefined
-  > {
+  findBranch(id: string): Promise<MenuBranchRow | undefined> {
     return first(
       this.knex
         .from(`${S}.branches`)
-        .select('id', 'name', 'timezone_code')
+        .select(
+          'id',
+          'name',
+          'timezone_code',
+          'currency_code',
+          'sales_channels',
+        )
         .where({ id }),
     );
+  }
+
+  /* ------------------------------ currency prices ----------------- */
+
+  async listCurrencyPrices(
+    ids: string[],
+    kind: PricedKind = 'item',
+    db?: Db,
+  ): Promise<{ item_id: string; currency_code: string; price: string }[]> {
+    if (ids.length === 0) return [];
+
+    const table = TABLES[kind];
+
+    return many(
+      (db ?? this.knex)
+        .from(`${S}.${table.currency}`)
+        .select(`${table.key} as item_id`, 'currency_code', 'price')
+        .whereIn(table.key, ids),
+    );
+  }
+
+  async currencyPriceMap(
+    id: string,
+    kind: PricedKind = 'item',
+    db?: Db,
+  ): Promise<Record<string, string>> {
+    const rows = await this.listCurrencyPrices([id], kind, db);
+
+    return Object.fromEntries(
+      rows.map((row) => [row.currency_code, row.price]),
+    );
+  }
+
+  /*
+   * Replaces the stored currency prices with `prices`.
+   */
+  async saveCurrencyPrices(
+    db: Db,
+    id: string,
+    prices: Record<string, string>,
+    actorUserId: string,
+    kind: PricedKind = 'item',
+  ): Promise<void> {
+    const table = TABLES[kind];
+
+    await db(table.currency).withSchema(S).where(table.key, id).delete();
+
+    const rows = Object.entries(prices).map(([currency, price]) => ({
+      [table.key]: id,
+      currency_code: currency,
+      price,
+      updated_by: actorUserId,
+    }));
+
+    if (rows.length > 0) await db(table.currency).withSchema(S).insert(rows);
+  }
+
+  /*
+   * 0.2 — active, fixed-price items / combos without a price in a
+   * currency used by the branches.
+   */
+  async listMissingCurrencyPrices(
+    kind: PricedKind,
+    currencies: string[],
+  ): Promise<
+    { id: string; name: string; names: object; currency_code: string }[]
+  > {
+    if (currencies.length === 0) return [];
+
+    const table = TABLES[kind];
+    const owner = kind === 'item' ? 'mnu_items' : 'mnu_combos';
+    const result: unknown = await this.knex.raw(
+      `SELECT o.id, o.name, o.names, c.code AS currency_code
+       FROM ${S}.${owner} o
+       CROSS JOIN unnest(?::text[]) AS c(code)
+       WHERE o.status = 'active'
+         ${kind === 'item' ? 'AND o.is_open_price = false' : ''}
+         AND NOT EXISTS (
+           SELECT 1 FROM ${S}.${table.currency} p
+           WHERE p.${table.key} = o.id AND p.currency_code = c.code
+         )
+       ORDER BY o.name, c.code`,
+      [currencies],
+    );
+
+    return (
+      result as {
+        rows: {
+          id: string;
+          name: string;
+          names: object;
+          currency_code: string;
+        }[];
+      }
+    ).rows;
   }
 
   /*
@@ -71,14 +223,19 @@ export class MenuConfigRepository {
 
   /* ------------------------------ prices -------------------------- */
 
-  listChannelPrices(itemIds: string[]): Promise<ChannelPrice[]> {
+  listChannelPrices(
+    itemIds: string[],
+    kind: PricedKind = 'item',
+  ): Promise<ChannelPrice[]> {
     if (itemIds.length === 0) return Promise.resolve([]);
+
+    const table = TABLES[kind];
 
     return many(
       this.knex
-        .from(`${S}.mnu_item_channel_prices`)
-        .select('item_id', 'channel', 'price', 'updated_at')
-        .whereIn('item_id', itemIds),
+        .from(`${S}.${table.channel}`)
+        .select(`${table.key} as item_id`, 'channel', 'price', 'updated_at')
+        .whereIn(table.key, itemIds),
     );
   }
 
@@ -87,11 +244,14 @@ export class MenuConfigRepository {
     channel: SalesChannel,
     price: string,
     actorUserId: string,
+    kind: PricedKind = 'item',
   ): Promise<void> {
-    await this.knex('mnu_item_channel_prices')
+    const table = TABLES[kind];
+
+    await this.knex(table.channel)
       .withSchema(S)
-      .insert({ item_id: itemId, channel, price, updated_by: actorUserId })
-      .onConflict(['item_id', 'channel'])
+      .insert({ [table.key]: itemId, channel, price, updated_by: actorUserId })
+      .onConflict([table.key, 'channel'])
       .merge({
         price,
         updated_by: actorUserId,
@@ -99,31 +259,40 @@ export class MenuConfigRepository {
       });
   }
 
-  deleteChannelPrice(itemId: string, channel: SalesChannel): Promise<number> {
-    return this.knex('mnu_item_channel_prices')
+  deleteChannelPrice(
+    itemId: string,
+    channel: SalesChannel,
+    kind: PricedKind = 'item',
+  ): Promise<number> {
+    const table = TABLES[kind];
+
+    return this.knex(table.channel)
       .withSchema(S)
-      .where({ item_id: itemId, channel })
+      .where({ [table.key]: itemId, channel })
       .delete();
   }
 
   listBranchPrices(
     itemIds: string[],
     branchId?: string,
+    kind: PricedKind = 'item',
   ): Promise<BranchPrice[]> {
     if (itemIds.length === 0) return Promise.resolve([]);
 
+    const table = TABLES[kind];
     const query = this.knex
-      .from(`${S}.mnu_item_branch_prices as p`)
+      .from(`${S}.${table.branch} as p`)
       .join(`${S}.branches as b`, 'b.id', 'p.branch_id')
       .select(
-        'p.item_id',
+        `p.${table.key} as item_id`,
         'p.branch_id',
         'b.name as branch_name',
+        'b.currency_code',
         'p.channel',
         'p.price',
         'p.updated_at',
       )
-      .whereIn('p.item_id', itemIds)
+      .whereIn(`p.${table.key}`, itemIds)
       .orderBy([{ column: 'b.name' }, { column: 'p.channel' }]);
 
     if (branchId) void query.where('p.branch_id', branchId);
@@ -137,17 +306,20 @@ export class MenuConfigRepository {
     channel: SalesChannel,
     price: string,
     actorUserId: string,
+    kind: PricedKind = 'item',
   ): Promise<void> {
-    await this.knex('mnu_item_branch_prices')
+    const table = TABLES[kind];
+
+    await this.knex(table.branch)
       .withSchema(S)
       .insert({
-        item_id: itemId,
+        [table.key]: itemId,
         branch_id: branchId,
         channel,
         price,
         updated_by: actorUserId,
       })
-      .onConflict(['item_id', 'branch_id', 'channel'])
+      .onConflict([table.key, 'branch_id', 'channel'])
       .merge({
         price,
         updated_by: actorUserId,
@@ -159,10 +331,13 @@ export class MenuConfigRepository {
     itemId: string,
     branchId: string,
     channel: SalesChannel,
+    kind: PricedKind = 'item',
   ): Promise<number> {
-    return this.knex('mnu_item_branch_prices')
+    const table = TABLES[kind];
+
+    return this.knex(table.branch)
       .withSchema(S)
-      .where({ item_id: itemId, branch_id: branchId, channel })
+      .where({ [table.key]: itemId, branch_id: branchId, channel })
       .delete();
   }
 
@@ -170,16 +345,19 @@ export class MenuConfigRepository {
 
   listTaxGroups(
     itemIds: string[],
+    kind: PricedKind = 'item',
   ): Promise<
     { item_id: string; channel: SalesChannel; tax_group_code: string }[]
   > {
     if (itemIds.length === 0) return Promise.resolve([]);
 
+    const table = TABLES[kind];
+
     return many(
       this.knex
-        .from(`${S}.mnu_item_tax_groups`)
-        .select('item_id', 'channel', 'tax_group_code')
-        .whereIn('item_id', itemIds),
+        .from(`${S}.${table.tax}`)
+        .select(`${table.key} as item_id`, 'channel', 'tax_group_code')
+        .whereIn(table.key, itemIds),
     );
   }
 
@@ -188,16 +366,19 @@ export class MenuConfigRepository {
     channel: SalesChannel,
     code: string,
     actorUserId: string,
+    kind: PricedKind = 'item',
   ): Promise<void> {
-    await this.knex('mnu_item_tax_groups')
+    const table = TABLES[kind];
+
+    await this.knex(table.tax)
       .withSchema(S)
       .insert({
-        item_id: itemId,
+        [table.key]: itemId,
         channel,
         tax_group_code: code,
         updated_by: actorUserId,
       })
-      .onConflict(['item_id', 'channel'])
+      .onConflict([table.key, 'channel'])
       .merge({
         tax_group_code: code,
         updated_by: actorUserId,
@@ -205,46 +386,84 @@ export class MenuConfigRepository {
       });
   }
 
-  deleteTaxGroup(itemId: string, channel: SalesChannel): Promise<number> {
-    return this.knex('mnu_item_tax_groups')
+  deleteTaxGroup(
+    itemId: string,
+    channel: SalesChannel,
+    kind: PricedKind = 'item',
+  ): Promise<number> {
+    const table = TABLES[kind];
+
+    return this.knex(table.tax)
       .withSchema(S)
-      .where({ item_id: itemId, channel })
+      .where({ [table.key]: itemId, channel })
       .delete();
   }
 
   /* ------------------------------ availability -------------------- */
 
-  listWindows(itemIds: string[]): Promise<AvailabilityWindow[]> {
+  /*
+   * branchId undefined = every window (general + branch ones);
+   * null = the general schedule only; a uuid = that branch only.
+   */
+  listWindows(
+    itemIds: string[],
+    kind: ScheduleKind = 'item',
+    branchId?: string | null,
+  ): Promise<AvailabilityWindow[]> {
     if (itemIds.length === 0) return Promise.resolve([]);
 
-    return many(
-      this.knex
-        .from(`${S}.mnu_item_availability`)
-        .select(
-          'id',
-          'item_id',
-          'day_of_week',
-          this.knex.raw(`to_char(start_time, 'HH24:MI') AS start_time`),
-          this.knex.raw(`to_char(end_time, 'HH24:MI') AS end_time`),
-          'crosses_midnight',
-        )
-        .whereIn('item_id', itemIds)
-        .orderBy([{ column: 'day_of_week' }, { column: 'start_time' }]),
-    );
+    const table = WINDOW_TABLES[kind];
+    const query = this.knex
+      .from(`${S}.${table.windows}`)
+      .select(
+        'id',
+        `${table.key} as item_id`,
+        'branch_id',
+        'day_of_week',
+        this.knex.raw(`to_char(start_time, 'HH24:MI') AS start_time`),
+        this.knex.raw(`to_char(end_time, 'HH24:MI') AS end_time`),
+        'crosses_midnight',
+      )
+      .whereIn(table.key, itemIds)
+      .orderBy([{ column: 'day_of_week' }, { column: 'start_time' }]);
+
+    if (branchId === null) void query.whereNull('branch_id');
+    else if (branchId) void query.where('branch_id', branchId);
+
+    return many(query);
   }
 
+  /*
+   * rows: { day_of_week, start_time, end_time, crosses_midnight }.
+   */
   async replaceWindows(
     db: Db,
     itemId: string,
     rows: Record<string, unknown>[],
+    kind: ScheduleKind = 'item',
+    branchId: string | null = null,
   ): Promise<void> {
-    await db('mnu_item_availability')
+    const table = WINDOW_TABLES[kind];
+    const remove = db(table.windows)
       .withSchema(S)
-      .where({ item_id: itemId })
-      .delete();
+      .where({ [table.key]: itemId });
 
-    if (rows.length > 0)
-      await db('mnu_item_availability').withSchema(S).insert(rows);
+    if (branchId) void remove.where('branch_id', branchId);
+    else void remove.whereNull('branch_id');
+
+    await remove.delete();
+
+    if (rows.length > 0) {
+      await db(table.windows)
+        .withSchema(S)
+        .insert(
+          rows.map((row) => ({
+            ...row,
+            [table.key]: itemId,
+            branch_id: branchId,
+          })),
+        );
+    }
   }
 
   /* ------------------------------ 86'd ---------------------------- */
@@ -313,7 +532,12 @@ export class MenuConfigRepository {
       .from(`${S}.mnu_item_suspensions as s`)
       .join(`${S}.mnu_items as i`, 'i.id', 's.item_id')
       .join(`${S}.branches as b`, 'b.id', 's.branch_id')
-      .select('s.*', 'i.name as item_name', 'b.name as branch_name')
+      .select(
+        's.*',
+        'i.name as item_name',
+        'i.names as item_names',
+        'b.name as branch_name',
+      )
       .orderBy('s.started_at', 'desc')
       .limit(200);
 

@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 
 import { DatabaseService } from '../../../database/database.service';
+import { MenuLocaleService } from '../../menu/menu-locale.service';
 
 import type { UpdateRestaurantDto } from './dto/update-restaurant.dto';
 import type { RestaurantProfile } from './restaurant.types';
@@ -33,5 +34,15 @@ export class RestaurantRepository {
       .returning('*');
 
     return updatedRestaurant;
+  }
+
+  /*
+   * 0.1 — the display name follows the new first menu language.
+   */
+  syncMenuPrimaryLanguage(primary: string): Promise<void> {
+    return MenuLocaleService.syncPrimaryLanguage(
+      this.databaseService.getConnection(),
+      primary,
+    );
   }
 }

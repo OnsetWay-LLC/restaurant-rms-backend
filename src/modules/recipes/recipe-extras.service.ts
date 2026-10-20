@@ -16,6 +16,8 @@ import {
   ModifierIngredientDto,
   SetModifierIngredientsDto,
 } from './dto/recipe.dto';
+import { NotificationsService } from '../notifications/notifications.service';
+
 import { RecipeBookRepository } from './recipe-book.repository';
 import { RecipeBookService } from './recipe-book.service';
 import type { Recipe } from './recipe-book.types';
@@ -46,6 +48,7 @@ export class RecipeExtrasService {
     private readonly repository: RecipeBookRepository,
     private readonly bookService: RecipeBookService,
     private readonly settingsRepository: RecipesRepository,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /* ------------------------------ modifier ingredients ------------ */
@@ -231,7 +234,7 @@ export class RecipeExtrasService {
           .greaterThan(settings.substitute_approval_pct);
 
       try {
-        return await this.repository.insertSubstitute(trx, {
+        const substituteId = await this.repository.insertSubstitute(trx, {
           recipe_id: recipeId,
           original_item_id: dto.original_item_id,
           substitute_item_id: dto.substitute_item_id,
@@ -241,6 +244,35 @@ export class RecipeExtrasService {
           created_by: actorUserId,
           approved_at: needsApproval ? null : new Date(),
         });
+
+        if (needsApproval) {
+          await this.notifications.notify(trx, {
+            type: 'recipe.substitute_pending',
+            params: {
+              recipe_name: recipe.name,
+              original_item_id: dto.original_item_id,
+              substitute_item_id: dto.substitute_item_id,
+              substitute_item_name: substitute.name,
+            },
+            entity: {
+              kind: 'recipe_substitute',
+              id: substituteId,
+              label: recipe.name,
+            },
+            branchId: recipe.branch_id,
+            actorUserId,
+            recipients: {
+              userIds: await this.repository.approverUserIds(
+                trx,
+                settings.approver_role_codes,
+              ),
+            },
+            excludeUserIds: [actorUserId],
+            dedupeKey: `recipe.substitute_pending:${substituteId}`,
+          });
+        }
+
+        return substituteId;
       } catch (error) {
         if (isUniqueViolation(error)) {
           throw new ConflictException({
@@ -269,45 +301,100 @@ export class RecipeExtrasService {
   ): Promise<SubstituteView> {
     await this.repository.knex.transaction(async (trx) => {
       const recipe = await this.loadRecipe(trx, recipeId);
-      const row = await this.loadSubstitute(trx, recipeId, substituteId);
-
-      if (row.status !== 'pending_approval') {
-        throw new ConflictException({
-          code: 'SUBSTITUTE_NOT_PENDING',
-          message: 'The substitute does not need approval.',
-        });
-      }
-
-      const settings = await this.settingsRepository.getSettings();
-      const approver = assignments.some(
-        (assignment) =>
-          settings.approver_role_codes.includes(assignment.role_code) &&
-          (assignment.scope_type === 'tenant' ||
-            (assignment.scope_type === 'branch' &&
-              recipe.branch_id !== null &&
-              assignment.branch_id === recipe.branch_id)),
+      const row = await this.loadPendingSubstitute(
+        trx,
+        recipeId,
+        substituteId,
+        assignments,
+        actorUserId,
       );
-
-      if (!approver) {
-        throw new ForbiddenException({
-          code: 'NOT_RECIPE_APPROVER',
-          message:
-            'Your role is not allowed to approve recipes (kitchen settings).',
-          approver_roles: settings.approver_role_codes,
-        });
-      }
-
-      if (row.created_by === actorUserId) {
-        throw new ForbiddenException({
-          code: 'SELF_APPROVAL_FORBIDDEN',
-          message: 'You cannot approve your own request.',
-        });
-      }
 
       await this.repository.updateSubstitute(trx, substituteId, {
         status: 'approved',
         approved_by: actorUserId,
         approved_at: new Date(),
+      });
+      await this.notifications.resolve(
+        trx,
+        { kind: 'recipe_substitute', id: substituteId },
+        ['recipe.substitute_pending'],
+      );
+      await this.notifications.notify(trx, {
+        type: 'recipe.substitute_approved',
+        params: {
+          recipe_name: recipe.name,
+          substitute_item_name: row.substitute_item_name,
+          original_item_name: row.original_item_name,
+        },
+        entity: {
+          kind: 'recipe_substitute',
+          id: substituteId,
+          label: recipe.name,
+        },
+        branchId: recipe.branch_id,
+        actorUserId,
+        recipients: { userIds: [row.created_by] },
+        dedupeKey: `recipe.substitute_approved:${substituteId}`,
+      });
+    });
+
+    return this.substituteView(
+      (await this.repository.findSubstitute(
+        this.repository.knex,
+        recipeId,
+        substituteId,
+      )) as SubstituteRow,
+    );
+  }
+
+  /*
+   * 3.4 — HQ approvers reject a substitute waiting for approval.
+   */
+  async rejectSubstitute(
+    recipeId: string,
+    substituteId: string,
+    reason: string,
+    assignments: Assignments,
+    actorUserId: string,
+  ): Promise<SubstituteView> {
+    await this.repository.knex.transaction(async (trx) => {
+      const recipe = await this.loadRecipe(trx, recipeId);
+      const row = await this.loadPendingSubstitute(
+        trx,
+        recipeId,
+        substituteId,
+        assignments,
+        actorUserId,
+      );
+
+      await this.repository.updateSubstitute(trx, substituteId, {
+        status: 'rejected',
+        rejected_by: actorUserId,
+        rejected_at: new Date(),
+        rejection_reason: reason.trim(),
+      });
+      await this.notifications.resolve(
+        trx,
+        { kind: 'recipe_substitute', id: substituteId },
+        ['recipe.substitute_pending'],
+      );
+      await this.notifications.notify(trx, {
+        type: 'recipe.substitute_rejected',
+        params: {
+          recipe_name: recipe.name,
+          substitute_item_name: row.substitute_item_name,
+          original_item_name: row.original_item_name,
+          reason: reason.trim(),
+        },
+        entity: {
+          kind: 'recipe_substitute',
+          id: substituteId,
+          label: recipe.name,
+        },
+        branchId: recipe.branch_id,
+        actorUserId,
+        recipients: { userIds: [row.created_by] },
+        dedupeKey: `recipe.substitute_rejected:${substituteId}`,
       });
     });
 
@@ -329,6 +416,11 @@ export class RecipeExtrasService {
       await this.loadWritable(trx, recipeId, assignments);
       await this.loadSubstitute(trx, recipeId, substituteId);
       await this.repository.deleteSubstitute(trx, substituteId);
+      await this.notifications.resolve(
+        trx,
+        { kind: 'recipe_substitute', id: substituteId },
+        ['recipe.substitute_pending'],
+      );
     });
 
     return this.substitutes(recipeId);
@@ -416,6 +508,53 @@ export class RecipeExtrasService {
     }
 
     return recipe;
+  }
+
+  /*
+   * Decision 2026-10-20 (1.4): HQ approves — an approver role held
+   * restaurant-wide; never the person who asked.
+   */
+  private async loadPendingSubstitute(
+    trx: Knex.Transaction,
+    recipeId: string,
+    substituteId: string,
+    assignments: Assignments,
+    actorUserId: string,
+  ): Promise<SubstituteRow> {
+    const row = await this.loadSubstitute(trx, recipeId, substituteId);
+
+    if (row.status !== 'pending_approval') {
+      throw new ConflictException({
+        code: 'SUBSTITUTE_NOT_PENDING',
+        message: 'The substitute is not waiting for approval.',
+        status: row.status,
+      });
+    }
+
+    const settings = await this.settingsRepository.getSettings();
+    const approver = assignments.some(
+      (assignment) =>
+        settings.approver_role_codes.includes(assignment.role_code) &&
+        assignment.scope_type === 'tenant',
+    );
+
+    if (!approver) {
+      throw new ForbiddenException({
+        code: 'NOT_RECIPE_APPROVER',
+        message:
+          'Your role is not allowed to approve recipes (kitchen settings).',
+        approver_roles: settings.approver_role_codes,
+      });
+    }
+
+    if (row.created_by === actorUserId) {
+      throw new ForbiddenException({
+        code: 'SELF_APPROVAL_FORBIDDEN',
+        message: 'You cannot approve or reject your own request.',
+      });
+    }
+
+    return row;
   }
 
   private async loadSubstitute(

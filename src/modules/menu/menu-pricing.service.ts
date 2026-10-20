@@ -10,8 +10,10 @@ import { assertBranchInScope } from '../../auth/authorization/data-scope';
 import type { DataScope } from '../../auth/authorization/data-scope';
 
 import { MenuConfigRepository } from './menu-config.repository';
+import type { MenuBranchRow, PricedKind } from './menu-config.repository';
 import { SALES_CHANNELS } from './menu-config.types';
 import type {
+  BranchPriceList,
   EffectivePrice,
   ItemPrices,
   ItemTaxGroups,
@@ -19,6 +21,7 @@ import type {
 } from './menu-config.types';
 import { TaxGroupLookupService } from '../tax/tax-group-lookup.service';
 
+import { MenuLocaleService } from './menu-locale.service';
 import { categoryTaxGroup } from './menu-tax.helpers';
 import { MenuRepository } from './menu.repository';
 import type { MenuItem } from './menu.types';
@@ -35,10 +38,39 @@ export function assertChannel(value: string): SalesChannel {
 }
 
 /*
+ * Frontend issue 2.9 — a branch sells only on its enabled channels.
+ */
+export function assertChannelEnabled(
+  branch: Pick<MenuBranchRow, 'sales_channels'>,
+  channel: SalesChannel,
+): void {
+  if (!(branch.sales_channels ?? []).includes(channel)) {
+    throw new UnprocessableEntityException({
+      code: 'CHANNEL_NOT_ENABLED',
+      message: 'This sales channel is not enabled for the branch.',
+      channel,
+      sales_channels: branch.sales_channels ?? [],
+    });
+  }
+}
+
+export interface PricedRow {
+  id: string;
+  base_price: string;
+  is_open_price?: boolean;
+  min_amount?: string | null;
+  max_amount?: string | null;
+}
+
+/*
  * FR-MNU-006 / 007 / 015 — channel prices, branch × channel price
  * overrides and tax groups per channel.
- * BR-MNU-08: branch × channel override > channel price > base price
- * (promotions come later with PRM).
+ * BR-MNU-08 + 0.2 (2026-10-20), in the branch currency:
+ *   branch × channel override (entered in the branch currency)
+ *   > branch in the restaurant currency: channel price > base price
+ *   > branch in another currency: the item's price in that currency
+ *   > none: `missing` (not sold in that branch).
+ * Promotions come later with PRM.
  */
 @Injectable()
 export class MenuPricingService {
@@ -46,16 +78,24 @@ export class MenuPricingService {
     private readonly repository: MenuConfigRepository,
     private readonly menuRepository: MenuRepository,
     private readonly taxGroupLookup: TaxGroupLookupService,
+    private readonly locale: MenuLocaleService,
   ) {}
 
   async prices(itemId: string): Promise<ItemPrices> {
     const item = await this.loadItem(itemId);
     const channels = await this.repository.listChannelPrices([itemId]);
+    const settings = await this.locale.settings();
+    const currencyPrices = await this.repository.currencyPriceMap(itemId);
 
     return {
       item_id: item.id,
       is_open_price: item.is_open_price,
       base_price: item.base_price,
+      base_currency: settings.base_currency,
+      currency_prices: currencyPrices,
+      missing_currencies: item.is_open_price
+        ? []
+        : settings.extra_currencies.filter((code) => !currencyPrices[code]),
       channels: SALES_CHANNELS.map((channel) => {
         const own =
           channels.find((row) => row.channel === channel)?.price ?? null;
@@ -163,35 +203,61 @@ export class MenuPricingService {
   ): Promise<EffectivePrice> {
     const channel = assertChannel(channelParam);
     const item = await this.loadItem(itemId);
-    const [result] = await this.resolvePrices([item], branchId, channel);
+    const branch = await this.repository.findBranch(branchId);
+
+    if (!branch) {
+      throw new NotFoundException({
+        code: 'BRANCH_NOT_FOUND',
+        message: 'Branch was not found.',
+      });
+    }
+
+    assertChannelEnabled(branch, channel);
+
+    const [result] = await this.resolvePrices([item], branch, channel);
 
     return result;
   }
 
   /*
-   * Batch price resolution (also used by the branch menu).
+   * Batch price resolution (also used by the branch menu, for items and
+   * combos).
    */
   async resolvePrices(
-    items: MenuItem[],
-    branchId: string,
+    items: PricedRow[],
+    branch: Pick<MenuBranchRow, 'id' | 'currency_code'>,
     channel: SalesChannel,
+    kind: PricedKind = 'item',
   ): Promise<EffectivePrice[]> {
     const ids = items.map((item) => item.id);
-    const channelPrices = (await this.repository.listChannelPrices(ids)).filter(
-      (row) => row.channel === channel,
-    );
+    const settings = await this.locale.settings();
+    const currency = (
+      branch.currency_code ?? settings.base_currency
+    ).toUpperCase();
+    const isBase = currency === settings.base_currency;
+    const channelPrices = isBase
+      ? (await this.repository.listChannelPrices(ids, kind)).filter(
+          (row) => row.channel === channel,
+        )
+      : [];
+    const currencyPrices = isBase
+      ? []
+      : (await this.repository.listCurrencyPrices(ids, kind)).filter(
+          (row) => row.currency_code === currency,
+        );
     const branchPrices = (
-      await this.repository.listBranchPrices(ids, branchId)
+      await this.repository.listBranchPrices(ids, branch.id, kind)
     ).filter((row) => row.channel === channel);
 
     return items.map((item) => {
       const base: Omit<EffectivePrice, 'price' | 'source'> = {
         item_id: item.id,
-        branch_id: branchId,
+        branch_id: branch.id,
         channel,
-        is_open_price: item.is_open_price,
-        min_amount: item.min_amount,
-        max_amount: item.max_amount,
+        currency_code: currency,
+        is_open_price: item.is_open_price ?? false,
+        min_amount: item.min_amount ?? null,
+        max_amount: item.max_amount ?? null,
       };
 
       if (item.is_open_price)
@@ -201,11 +267,113 @@ export class MenuPricingService {
       if (override)
         return { ...base, price: override.price, source: 'branch_override' };
 
+      if (!isBase) {
+        const own = currencyPrices.find((row) => row.item_id === item.id);
+
+        return own
+          ? { ...base, price: own.price, source: 'currency' }
+          : { ...base, price: null, source: 'missing' };
+      }
+
       const own = channelPrices.find((row) => row.item_id === item.id);
       if (own) return { ...base, price: own.price, source: 'channel' };
 
       return { ...base, price: item.base_price, source: 'base' };
     });
+  }
+
+  /*
+   * 2.13 — the price page of a branch: every item it sells (active and
+   * inactive), per channel, in one request.
+   */
+  async branchPrices(
+    branchId: string,
+    scope: DataScope,
+  ): Promise<BranchPriceList> {
+    assertBranchInScope(scope, branchId);
+
+    const branch = await this.repository.findBranch(branchId);
+
+    if (!branch) {
+      throw new NotFoundException({
+        code: 'BRANCH_NOT_FOUND',
+        message: 'Branch was not found.',
+      });
+    }
+
+    const settings = await this.locale.settings();
+    const items = await this.menuRepository.listItemsForBranch(branchId);
+    const ids = items.map((item) => item.id);
+    const channelRows = await this.repository.listChannelPrices(ids);
+    const branchRows = await this.repository.listBranchPrices(ids, branchId);
+    const currency = (
+      branch.currency_code ?? settings.base_currency
+    ).toUpperCase();
+    const currencyRows =
+      currency === settings.base_currency
+        ? []
+        : (await this.repository.listCurrencyPrices(ids)).filter(
+            (row) => row.currency_code === currency,
+          );
+    const resolved = new Map<string, EffectivePrice[]>();
+
+    for (const channel of SALES_CHANNELS) {
+      resolved.set(channel, await this.resolvePrices(items, branch, channel));
+    }
+
+    return {
+      branch_id: branchId,
+      currency_code: currency,
+      base_currency: settings.base_currency,
+      items: items.map((item) => ({
+        item_id: item.id,
+        item_name: item.name,
+        item_names: item.names,
+        category_id: item.category_id,
+        status: item.status,
+        is_open_price: item.is_open_price,
+        base_price: item.base_price,
+        currency_price:
+          currencyRows.find((row) => row.item_id === item.id)?.price ?? null,
+        channels: SALES_CHANNELS.map((channel) => {
+          const effective = resolved
+            .get(channel)
+            ?.find((row) => row.item_id === item.id);
+
+          return {
+            channel,
+            enabled: (branch.sales_channels ?? []).includes(channel),
+            channel_price:
+              channelRows.find(
+                (row) => row.item_id === item.id && row.channel === channel,
+              )?.price ?? null,
+            branch_price:
+              branchRows.find(
+                (row) => row.item_id === item.id && row.channel === channel,
+              )?.price ?? null,
+            effective_price: effective?.price ?? null,
+            source: effective?.source ?? 'missing',
+          };
+        }),
+      })),
+    };
+  }
+
+  /*
+   * Used by recipe costing (costs are kept in the restaurant currency).
+   */
+  async currencyContext(branchId: string | null): Promise<{
+    base_currency: string;
+    branch: MenuBranchRow | null;
+  }> {
+    const settings = await this.locale.settings();
+
+    return {
+      base_currency: settings.base_currency,
+      branch: branchId
+        ? ((await this.repository.findBranch(branchId)) ?? null)
+        : null,
+    };
   }
 
   /* ------------------------------ tax groups ---------------------- */

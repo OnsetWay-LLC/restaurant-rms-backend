@@ -11,6 +11,7 @@ import type { Knex } from 'knex';
 import type { AuthorizationAssignment } from '../../auth/authorization/authorization.types';
 import { hasPermissionForBranch } from '../../auth/authorization/permission-check';
 
+import { NotificationsService } from '../notifications/notifications.service';
 import { UomConversionService } from '../uom/uom-conversion.service';
 
 import {
@@ -64,6 +65,7 @@ export class RecipeBookService {
     private readonly settingsRepository: RecipesRepository,
     private readonly uomConversionService: UomConversionService,
     private readonly costingService: RecipeCostingService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /* ------------------------------ read ---------------------------- */
@@ -264,6 +266,47 @@ export class RecipeBookService {
     });
 
     return this.get(id);
+  }
+
+  /*
+   * 3.2 — the branch goes back to the head-office recipe: its copy is
+   * archived (kept as history) and the head-office recipe applies again.
+   */
+  async revertToHeadOffice(
+    id: string,
+    assignments: Assignments,
+    actorUserId: string,
+  ): Promise<RecipeDetail> {
+    const sourceId = await this.repository.knex.transaction(async (trx) => {
+      const recipe = await this.loadWritable(trx, id, assignments);
+
+      if (!recipe.branch_id || !recipe.source_recipe_id) {
+        throw new UnprocessableEntityException({
+          code: 'NOT_BRANCH_COPY',
+          message: 'Only a branch copy can go back to the head-office recipe.',
+        });
+      }
+
+      const open = await this.repository.findOpenVersion(trx, id);
+
+      if (open) {
+        await this.notifications.resolve(
+          trx,
+          { kind: 'recipe_version', id: open.id },
+          ['recipe.approval_pending'],
+        );
+      }
+
+      await this.repository.updateRecipe(trx, id, {
+        status: 'archived',
+        archived_at: new Date(),
+        updated_by: actorUserId,
+      });
+
+      return recipe.source_recipe_id;
+    });
+
+    return this.get(sourceId);
   }
 
   /* ------------------------------ versions ------------------------ */
@@ -543,6 +586,29 @@ export class RecipeBookService {
         rejection_reason: null,
         updated_by: actorUserId,
       });
+
+      const settings = await this.settingsRepository.getSettings();
+
+      await this.notifications.notify(trx, {
+        type: 'recipe.approval_pending',
+        params: {
+          recipe_name: recipe.name,
+          version_no: version.version_no,
+          recipe_type: recipe.recipe_type,
+          is_branch_copy: recipe.branch_id !== null,
+        },
+        entity: { kind: 'recipe_version', id: versionId, label: recipe.name },
+        branchId: recipe.branch_id,
+        actorUserId,
+        recipients: {
+          userIds: await this.repository.approverUserIds(
+            trx,
+            settings.approver_role_codes,
+          ),
+        },
+        excludeUserIds: [actorUserId],
+        dedupeKey: `recipe.approval_pending:${versionId}:${new Date().toISOString()}`,
+      });
     });
 
     return this.version(id, versionId);
@@ -566,6 +632,11 @@ export class RecipeBookService {
         submitted_at: null,
         updated_by: actorUserId,
       });
+      await this.notifications.resolve(
+        trx,
+        { kind: 'recipe_version', id: versionId },
+        ['recipe.approval_pending'],
+      );
     });
 
     return this.version(id, versionId);
@@ -615,6 +686,21 @@ export class RecipeBookService {
         'approval',
         actorUserId,
       );
+
+      await this.notifications.resolve(
+        trx,
+        { kind: 'recipe_version', id: versionId },
+        ['recipe.approval_pending'],
+      );
+      await this.notifications.notify(trx, {
+        type: 'recipe.approved',
+        params: { recipe_name: recipe.name, version_no: version.version_no },
+        entity: { kind: 'recipe_version', id: versionId, label: recipe.name },
+        branchId: recipe.branch_id,
+        actorUserId,
+        recipients: { userIds: [version.submitted_by] },
+        dedupeKey: `recipe.approved:${versionId}`,
+      });
     });
 
     return this.get(id);
@@ -636,6 +722,24 @@ export class RecipeBookService {
         status: 'draft',
         rejection_reason: reason.trim(),
         updated_by: actorUserId,
+      });
+      await this.notifications.resolve(
+        trx,
+        { kind: 'recipe_version', id: versionId },
+        ['recipe.approval_pending'],
+      );
+      await this.notifications.notify(trx, {
+        type: 'recipe.rejected',
+        params: {
+          recipe_name: recipe.name,
+          version_no: version.version_no,
+          reason: reason.trim(),
+        },
+        entity: { kind: 'recipe_version', id: versionId, label: recipe.name },
+        branchId: recipe.branch_id,
+        actorUserId,
+        recipients: { userIds: [version.submitted_by] },
+        dedupeKey: `recipe.rejected:${versionId}:${new Date().toISOString()}`,
       });
     });
 
@@ -735,6 +839,7 @@ export class RecipeBookService {
           output_item_id: source.output_item_id,
           branch_id: branch.id,
           source_recipe_id: source.id,
+          source_version_id: current.id,
           status: 'draft',
           created_by: actorUserId,
         });
@@ -770,18 +875,23 @@ export class RecipeBookService {
 
   /* ------------------------------ helpers ------------------------- */
 
+  /*
+   * Decision 2026-10-20: recipes are owned by the head office. A branch
+   * copy is a request from the branch; only approver roles held at
+   * restaurant level (tenant) approve or reject it — never a branch role.
+   * branchId is kept for the call sites.
+   */
   private isApprover(
     assignments: Assignments,
     roles: string[],
     branchId: string | null,
   ): boolean {
+    void branchId;
+
     return assignments.some(
       (assignment) =>
         roles.includes(assignment.role_code) &&
-        (assignment.scope_type === 'tenant' ||
-          (assignment.scope_type === 'branch' &&
-            branchId !== null &&
-            assignment.branch_id === branchId)),
+        assignment.scope_type === 'tenant',
     );
   }
 

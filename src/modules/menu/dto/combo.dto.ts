@@ -1,15 +1,18 @@
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsIn,
   IsInt,
   IsNotEmpty,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   Max,
   MaxLength,
   Min,
@@ -19,8 +22,10 @@ import {
 
 import { SALES_CHANNELS } from '../menu-config.types';
 import type { SalesChannel } from '../menu-config.types';
-import { ITEM_STATUSES } from '../menu.types';
-import type { ItemStatus } from '../menu.types';
+import { ALLERGENS, ITEM_STATUSES } from '../menu.types';
+import type { Allergen, ItemStatus } from '../menu.types';
+
+const SKU = /^[A-Za-z0-9._\-/]{1,60}$/;
 
 export class ComboSlotItemDto {
   @IsUUID()
@@ -39,10 +44,15 @@ export class ComboSlotItemDto {
 }
 
 export class ComboSlotDto {
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
   @MaxLength(120)
-  name!: string;
+  name?: string;
+
+  @IsOptional()
+  @IsObject()
+  names?: Record<string, string | null>;
 
   @IsOptional()
   @IsInt()
@@ -70,10 +80,51 @@ export class ComboSlotDto {
 }
 
 export class CreateComboDto {
+  /*
+   * 0.1 — `name` (= the first menu language) or `names`.
+   */
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
   @MaxLength(150)
-  name!: string;
+  name?: string;
+
+  @IsOptional()
+  @IsObject()
+  names?: Record<string, string | null>;
+
+  @IsOptional()
+  @IsObject()
+  descriptions?: Record<string, string | null>;
+
+  /*
+   * 0.2 — { "SAR": 30 }; required for every other branch currency
+   * before the combo is active. null removes one.
+   */
+  @IsOptional()
+  @IsObject()
+  currency_prices?: Record<string, number | null>;
+
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @Matches(SKU, {
+    message: 'sku may contain letters, digits and . _ - / (max 60)',
+  })
+  sku?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsInt()
+  @Min(0)
+  @Max(20000)
+  calories?: number | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @ArrayMaxSize(ALLERGENS.length)
+  @IsIn(ALLERGENS, { each: true })
+  allergens?: Allergen[];
 
   @IsOptional()
   @IsString()
@@ -132,6 +183,43 @@ export class UpdateComboDto {
   name?: string;
 
   @IsOptional()
+  @IsObject()
+  names?: Record<string, string | null>;
+
+  @IsOptional()
+  @IsObject()
+  descriptions?: Record<string, string | null>;
+
+  /*
+   * 0.2 — { "SAR": 30 }; required for every other branch currency
+   * before the combo is active. null removes one.
+   */
+  @IsOptional()
+  @IsObject()
+  currency_prices?: Record<string, number | null>;
+
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @Matches(SKU, {
+    message: 'sku may contain letters, digits and . _ - / (max 60)',
+  })
+  sku?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsInt()
+  @Min(0)
+  @Max(20000)
+  calories?: number | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @ArrayMaxSize(ALLERGENS.length)
+  @IsIn(ALLERGENS, { each: true })
+  allergens?: Allergen[];
+
+  @IsOptional()
   @ValidateIf((_dto, value) => value !== null)
   @IsString()
   @MaxLength(500)
@@ -180,6 +268,10 @@ export class UpdateComboSlotDto {
   @IsNotEmpty()
   @MaxLength(120)
   name?: string;
+
+  @IsOptional()
+  @IsObject()
+  names?: Record<string, string | null>;
 
   @IsOptional()
   @IsInt()

@@ -29,6 +29,15 @@ export class InventoryItemsRepository {
     query: Knex.QueryBuilder,
     filters: InventoryItemListFilters,
   ): void {
+    const scope = filters.scope;
+
+    if (scope && !scope.all_branches) {
+      const branchIds = scope.branch_ids;
+
+      query.where((builder) => {
+        void builder.whereNull('branch_id').orWhereIn('branch_id', branchIds);
+      });
+    }
     if (filters.search) {
       /*
        * Escape LIKE wildcards so "%" or "_" typed by the user

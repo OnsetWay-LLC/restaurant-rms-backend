@@ -7,6 +7,7 @@ import Decimal from 'decimal.js';
 import type { Knex } from 'knex';
 
 import { SALES_CHANNELS } from '../menu/menu-config.types';
+import type { SalesChannel } from '../menu/menu-config.types';
 import { MenuPricingService } from '../menu/menu-pricing.service';
 import { MenuRepository } from '../menu/menu.repository';
 import { UomConversionService } from '../uom/uom-conversion.service';
@@ -18,6 +19,8 @@ import type {
   CostBreakdown,
   CostComparison,
   CostLine,
+  CostReport,
+  CostReportRow,
   CostSnapshot,
   FoodCostLevel,
   RecipeCost,
@@ -77,6 +80,138 @@ export class RecipeCostingService {
       recipe,
       await this.breakdown(db, recipe, version, 0, []),
     );
+  }
+
+  /*
+   * 3.3 — food cost of every menu item with an approved recipe, for the
+   * head office (branch_id omitted) or one branch (its own copy when it
+   * has one, else the head-office recipe; prices of that branch).
+   */
+  async costReport(filters: {
+    branch_id?: string;
+    channel: SalesChannel;
+    level?: FoodCostLevel;
+    sort: 'food_cost_pct' | 'cost_per_unit' | 'name';
+  }): Promise<CostReport> {
+    const settings = await this.settingsRepository.getSettings();
+    const currency = await this.pricingService.currencyContext(
+      filters.branch_id ?? null,
+    );
+
+    if (filters.branch_id && !currency.branch) {
+      throw new NotFoundException({
+        code: 'BRANCH_NOT_FOUND',
+        message: 'Branch was not found.',
+      });
+    }
+
+    const recipes = (
+      await this.repository.listRecipes({
+        recipe_type: 'menu',
+        status: 'active',
+      })
+    ).filter((recipe) => recipe.menu_item_id && recipe.current_version_id);
+    const chosen = new Map<string, (typeof recipes)[number]>();
+
+    for (const recipe of recipes) {
+      const key = recipe.menu_item_id as string;
+
+      if (recipe.branch_id === null) {
+        if (!chosen.has(key)) chosen.set(key, recipe);
+      } else if (filters.branch_id && recipe.branch_id === filters.branch_id) {
+        chosen.set(key, recipe);
+      }
+    }
+
+    const priceCurrency = (
+      currency.branch?.currency_code ?? currency.base_currency
+    ).toUpperCase();
+    const mismatch = priceCurrency !== currency.base_currency;
+    const rows: CostReportRow[] = [];
+
+    for (const recipe of chosen.values()) {
+      const cost = await this.recipeCost(recipe.id);
+      const item = await this.menuRepository.findItem(
+        this.menuRepository.knex,
+        recipe.menu_item_id as string,
+      );
+      let price: string | null = null;
+      let source: string | null = null;
+
+      if (item && currency.branch) {
+        const [effective] = await this.pricingService.resolvePrices(
+          [item],
+          currency.branch,
+          filters.channel,
+        );
+
+        price = effective?.price ?? null;
+        source = effective?.source ?? null;
+      } else if (item) {
+        const prices = await this.pricingService.prices(item.id);
+        const row = prices.channels.find((c) => c.channel === filters.channel);
+
+        price = item.is_open_price ? null : (row?.effective_price ?? null);
+        source = item.is_open_price ? 'open_price' : 'channel';
+      }
+
+      let pct: string | null = null;
+      let level: FoodCostLevel | null = null;
+
+      if (!mismatch && price !== null && new Decimal(price).greaterThan(0)) {
+        const value = new Decimal(cost.cost_per_unit).div(price).mul(100);
+
+        pct = value.toFixed(2);
+        level = value.greaterThan(settings.food_cost_critical_pct)
+          ? 'critical'
+          : value.greaterThan(settings.food_cost_warning_pct)
+            ? 'warning'
+            : 'ok';
+      }
+
+      rows.push({
+        recipe_id: recipe.id,
+        recipe_name: recipe.name,
+        is_branch_copy: recipe.branch_id !== null,
+        menu_item_id: recipe.menu_item_id as string,
+        menu_item_name: recipe.menu_item_name,
+        cost_per_unit: cost.cost_per_unit,
+        cost_complete: cost.cost_complete,
+        price,
+        price_source: source,
+        food_cost_pct: pct,
+        level,
+        currency_code: currency.base_currency,
+        price_currency_code: priceCurrency,
+        currency_mismatch: mismatch,
+      });
+    }
+
+    const filtered = filters.level
+      ? rows.filter((row) => row.level === filters.level)
+      : rows;
+
+    filtered.sort((a, b) => {
+      if (filters.sort === 'name')
+        return (a.menu_item_name ?? '').localeCompare(b.menu_item_name ?? '');
+      if (filters.sort === 'cost_per_unit')
+        return new Decimal(b.cost_per_unit).comparedTo(a.cost_per_unit);
+
+      const pa = a.food_cost_pct === null ? -1 : Number(a.food_cost_pct);
+      const pb = b.food_cost_pct === null ? -1 : Number(b.food_cost_pct);
+
+      return pb - pa;
+    });
+
+    return {
+      branch_id: filters.branch_id ?? null,
+      channel: filters.channel,
+      thresholds: {
+        warning_pct: settings.food_cost_warning_pct,
+        critical_pct: settings.food_cost_critical_pct,
+      },
+      rows: filtered,
+    };
   }
 
   /*
@@ -316,14 +451,34 @@ export class RecipeCostingService {
       warning_pct: settings.food_cost_warning_pct,
       critical_pct: settings.food_cost_critical_pct,
     };
+    const currency = await this.pricingService.currencyContext(
+      recipe.branch_id,
+    );
+    const money = {
+      currency_code: currency.base_currency,
+      currency_mismatch: false,
+    };
 
     if (recipe.recipe_type !== 'menu' || !recipe.menu_item_id) {
-      return { ...cost, food_cost: null, thresholds };
+      return { ...cost, ...money, food_cost: null, thresholds };
+    }
+
+    if (
+      currency.branch &&
+      currency.branch.currency_code.toUpperCase() !== currency.base_currency
+    ) {
+      return {
+        ...cost,
+        currency_code: currency.base_currency,
+        currency_mismatch: true,
+        food_cost: null,
+        thresholds,
+      };
     }
 
     const prices = new Map<string, string | null>();
 
-    if (recipe.branch_id) {
+    if (recipe.branch_id && currency.branch) {
       const item = await this.menuRepository.findItem(
         this.menuRepository.knex,
         recipe.menu_item_id,
@@ -333,7 +488,7 @@ export class RecipeCostingService {
         const [price] = item
           ? await this.pricingService.resolvePrices(
               [item],
-              recipe.branch_id,
+              currency.branch,
               channel,
             )
           : [];
@@ -369,7 +524,7 @@ export class RecipeCostingService {
       return { channel, price, food_cost_pct: pct.toFixed(2), level };
     });
 
-    return { ...cost, food_cost: food, thresholds };
+    return { ...cost, ...money, food_cost: food, thresholds };
   }
 
   private async loadRecipe(db: Db, id: string): Promise<Recipe> {

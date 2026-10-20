@@ -3,6 +3,8 @@ import {
   Controller,
   Get,
   Headers,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Post,
@@ -24,6 +26,7 @@ import {
   CreateProductionDto,
   ListProductionQueryDto,
   ProductionPreviewQueryDto,
+  ReverseProductionDto,
 } from './dto/production.dto';
 import { RecipeProductionService } from './recipe-production.service';
 import type {
@@ -73,6 +76,21 @@ export class RecipeProductionController {
    * Idempotency-Key is optional: the same key returns the batch already
    * made instead of preparing a second one.
    */
+  /*
+   * 3.5 — body { reason }.
+   */
+  @Post(':id/reverse')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('rcp.production.create', { scope: 'any' })
+  reverse(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ReverseProductionDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+    @CurrentDataScope() scope: DataScope,
+  ): Promise<ProductionDetail> {
+    return this.service.reverse(id, dto, scope, user.claims.sub);
+  }
+
   @Post()
   @RequirePermission('rcp.production.create', { scope: 'any' })
   create(

@@ -215,6 +215,10 @@ export class BranchesService {
 
           country_code: countryCode,
 
+          ...(createBranchDto.sales_channels
+            ? { sales_channels: createBranchDto.sales_channels }
+            : {}),
+
           status: 'active',
         },
         trx,
@@ -354,6 +358,10 @@ export class BranchesService {
       updateData.country_code = updateBranchDto.country_code
         .trim()
         .toUpperCase();
+    }
+
+    if (updateBranchDto.sales_channels !== undefined) {
+      updateData.sales_channels = updateBranchDto.sales_channels;
     }
 
     if (updateBranchDto.status !== undefined) {

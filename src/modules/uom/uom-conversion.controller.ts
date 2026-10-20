@@ -18,7 +18,7 @@ export class UomConversionController {
   @Post('convert')
   @HttpCode(200)
   @RequirePermission('uom.convert.view', {
-    scope: 'tenant',
+    scope: 'any',
   })
   convert(
     @Body()

@@ -64,6 +64,17 @@ export class RecipeBookRepository {
           .on('ov.recipe_id', '=', 'r.id')
           .andOnIn('ov.status', ['draft', 'pending_approval']);
       })
+      .leftJoin(
+        `${S}.rcp_recipe_versions as sv`,
+        'sv.id',
+        'r.source_version_id',
+      )
+      .leftJoin(`${S}.rcp_recipes as src`, 'src.id', 'r.source_recipe_id')
+      .leftJoin(
+        `${S}.rcp_recipe_versions as scv`,
+        'scv.id',
+        'src.current_version_id',
+      )
       .select(
         'r.*',
         'b.name as branch_name',
@@ -72,6 +83,12 @@ export class RecipeBookRepository {
         'cv.version_no as current_version_no',
         'ov.version_no as open_version_no',
         'ov.status as open_version_status',
+        'sv.version_no as source_version_no',
+        'scv.version_no as source_current_version_no',
+        db.raw(
+          `CASE WHEN r.source_version_id IS NULL OR src.current_version_id IS NULL THEN NULL
+                ELSE src.current_version_id <> r.source_version_id END AS source_outdated`,
+        ),
       );
   }
 
@@ -112,6 +129,34 @@ export class RecipeBookRepository {
     }
 
     return many(query);
+  }
+
+  /*
+   * 3.1 — users holding one of the approver roles restaurant-wide
+   * (HQ approves every recipe, also the branch copies).
+   */
+  async approverUserIds(db: Db, roleCodes: string[]): Promise<string[]> {
+    if (roleCodes.length === 0) return [];
+
+    const rows = await many<{ user_id: string }>(
+      db
+        .from(`${S}.sec_user_scope_assignments as usa`)
+        .join(`${S}.sec_roles as r`, 'r.id', 'usa.role_id')
+        .join(`${S}.sec_users as u`, 'u.id', 'usa.user_id')
+        .distinct('usa.user_id')
+        .whereIn('r.code', roleCodes)
+        .where('r.is_active', true)
+        .where('u.status', 'active')
+        .where('usa.scope_type', 'tenant')
+        .where('usa.effective_from', '<=', db.fn.now())
+        .where((builder) => {
+          void builder
+            .whereNull('usa.effective_to')
+            .orWhere('usa.effective_to', '>', db.fn.now());
+        }),
+    );
+
+    return rows.map((row) => row.user_id);
   }
 
   findRecipeRow(id: string): Promise<RecipeListRow | undefined> {
@@ -362,8 +407,10 @@ export class RecipeBookRepository {
     await db.raw(
       `INSERT INTO ${S}.rcp_spec_cards
          (version_id, photo_path, plating_instructions_ar, plating_instructions_en,
+          plating_instructions,
           serving_vessel, prep_time_minutes, cook_time_minutes, updated_by)
        SELECT ?, photo_path, plating_instructions_ar, plating_instructions_en,
+              plating_instructions,
               serving_vessel, prep_time_minutes, cook_time_minutes, updated_by
          FROM ${S}.rcp_spec_cards
         WHERE version_id = ?`,

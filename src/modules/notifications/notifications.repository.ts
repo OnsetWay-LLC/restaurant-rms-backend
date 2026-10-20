@@ -164,6 +164,14 @@ export class NotificationsRepository {
     return row?.code ?? null;
   }
 
+  async unitName(db: Db, unitId: string): Promise<string | null> {
+    const row = await first<{ name: string }>(
+      db.from(`${S}.uom_units`).select('name').where({ id: unitId }),
+    );
+
+    return row?.name ?? null;
+  }
+
   async isNewLoginOrigin(
     db: Db,
     userId: string,

@@ -6,6 +6,7 @@ import {
   IsIn,
   IsInt,
   IsNotEmpty,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -16,10 +17,19 @@ import {
 } from 'class-validator';
 
 export class CreateCategoryDto {
+  /*
+   * 0.1 — `name` (= the first menu language) or `names`
+   * { "ar": "...", "en": "..." }; the first language is required.
+   */
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
   @MaxLength(120)
-  name!: string;
+  name?: string;
+
+  @IsOptional()
+  @IsObject()
+  names?: Record<string, string | null>;
 
   @IsOptional()
   @IsUUID()
@@ -53,6 +63,10 @@ export class UpdateCategoryDto {
   @IsNotEmpty()
   @MaxLength(120)
   name?: string;
+
+  @IsOptional()
+  @IsObject()
+  names?: Record<string, string | null>;
 
   @IsOptional()
   @IsInt()

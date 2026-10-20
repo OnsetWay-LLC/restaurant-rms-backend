@@ -1,10 +1,14 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayUnique,
+  IsArray,
   IsBoolean,
   IsIn,
   IsInt,
   IsNotEmpty,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -15,16 +19,54 @@ import {
   ValidateIf,
 } from 'class-validator';
 
-import { ITEM_STATUSES } from '../menu.types';
-import type { ItemStatus } from '../menu.types';
+import { ALLERGENS, ITEM_STATUSES } from '../menu.types';
+import type { Allergen, ItemStatus } from '../menu.types';
 
 const SKU = /^[A-Za-z0-9._\-/]{1,60}$/;
 
 export class CreateItemDto {
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
   @MaxLength(150)
-  name!: string;
+  name?: string;
+
+  /*
+   * 0.1 — { "ar": "...", "en": "..." } in the menu languages. `name` is
+   * still accepted (= the first language); one of the two is required.
+   */
+  @IsOptional()
+  @IsObject()
+  names?: Record<string, string | null>;
+
+  @IsOptional()
+  @IsObject()
+  descriptions?: Record<string, string | null>;
+
+  /*
+   * 0.2 — { "SAR": 25.5 } a price in every other currency used by the
+   * branches (required before the item is active). null removes one.
+   */
+  @IsOptional()
+  @IsObject()
+  currency_prices?: Record<string, number | null>;
+
+  /*
+   * 2.3
+   */
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsInt()
+  @Min(0)
+  @Max(20000)
+  calories?: number | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @ArrayMaxSize(ALLERGENS.length)
+  @IsIn(ALLERGENS, { each: true })
+  allergens?: Allergen[];
 
   @IsOptional()
   @IsString()
@@ -100,6 +142,43 @@ export class UpdateItemDto {
   @IsNotEmpty()
   @MaxLength(150)
   name?: string;
+
+  /*
+   * 0.1 — { "ar": "...", "en": "..." } in the menu languages. `name` is
+   * still accepted (= the first language); one of the two is required.
+   */
+  @IsOptional()
+  @IsObject()
+  names?: Record<string, string | null>;
+
+  @IsOptional()
+  @IsObject()
+  descriptions?: Record<string, string | null>;
+
+  /*
+   * 0.2 — { "SAR": 25.5 } a price in every other currency used by the
+   * branches (required before the item is active). null removes one.
+   */
+  @IsOptional()
+  @IsObject()
+  currency_prices?: Record<string, number | null>;
+
+  /*
+   * 2.3
+   */
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsInt()
+  @Min(0)
+  @Max(20000)
+  calories?: number | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @ArrayMaxSize(ALLERGENS.length)
+  @IsIn(ALLERGENS, { each: true })
+  allergens?: Allergen[];
 
   @IsOptional()
   @IsString()
@@ -216,4 +295,19 @@ export class LookupQueryDto {
   @IsNotEmpty()
   @MaxLength(60)
   barcode!: string;
+}
+
+/*
+ * 2.2 — PATCH /menu/items/:id/images/:imageId
+ */
+export class UpdateItemImageDto {
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  sort_order?: number;
+
+  /* true makes it the primary image (the item image_url) */
+  @IsOptional()
+  @IsBoolean()
+  is_primary?: boolean;
 }

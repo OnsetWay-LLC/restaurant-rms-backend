@@ -47,6 +47,11 @@ export interface JournalEntry {
   reversed_at: Date | null;
   reversed_by: string | null;
   reversal_reason: string | null;
+  /*
+   * 4.8 — the ledger is kept in the restaurant currency (added to the
+   * API responses).
+   */
+  currency_code?: string;
 }
 
 export interface JournalLine {

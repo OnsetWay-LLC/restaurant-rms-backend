@@ -100,6 +100,10 @@ export class RestaurantService {
       updateData.timezone = updateRestaurantDto.timezone.trim();
     }
 
+    if (updateRestaurantDto.menu_languages !== undefined) {
+      updateData.menu_languages = updateRestaurantDto.menu_languages;
+    }
+
     if (Object.keys(updateData).length === 0) {
       throw new BadRequestException({
         code: 'RESTAURANT_UPDATE_EMPTY',
@@ -115,6 +119,13 @@ export class RestaurantService {
         code: 'RESTAURANT_PROFILE_NOT_FOUND',
         message: 'Restaurant profile was not found.',
       });
+    }
+
+    const oldPrimary = existingRestaurant.menu_languages?.[0];
+    const newPrimary = updatedRestaurant.menu_languages?.[0];
+
+    if (newPrimary && newPrimary !== oldPrimary) {
+      await this.restaurantRepository.syncMenuPrimaryLanguage(newPrimary);
     }
 
     return updatedRestaurant;

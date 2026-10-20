@@ -45,8 +45,7 @@ const INGREDIENT_FIELDS = [
 
 const CARD_FIELDS = [
   'photo_path',
-  'plating_instructions_ar',
-  'plating_instructions_en',
+  'plating_instructions',
   'serving_vessel',
   'prep_time_minutes',
   'cook_time_minutes',

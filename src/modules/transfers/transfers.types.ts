@@ -200,6 +200,7 @@ export interface TransferListFilters {
   branch_id?: string;
   search?: string;
   overdue_only?: boolean;
+  created_by?: string;
   limit: number;
   offset: number;
 }

@@ -12,6 +12,7 @@ import type { AuthorizationAssignment } from '../../auth/authorization/authoriza
 import { hasPermissionForBranch } from '../../auth/authorization/permission-check';
 import { publicUrl } from '../../common/uploads/public-uploads';
 import { saveMenuImage } from '../menu/menu-image-storage';
+import { MenuLocaleService } from '../menu/menu-locale.service';
 import type { UploadedImage } from '../menu/menu.types';
 
 import { UpdateSpecCardDto } from './dto/spec-card.dto';
@@ -25,11 +26,7 @@ type Assignments = AuthorizationAssignment[];
 
 const SPEC_CARD_FOLDER = 'recipes/spec-cards';
 
-const TEXT_FIELDS = [
-  'plating_instructions_ar',
-  'plating_instructions_en',
-  'serving_vessel',
-] as const;
+const TEXT_FIELDS = ['serving_vessel'] as const;
 const TIME_FIELDS = ['prep_time_minutes', 'cook_time_minutes'] as const;
 
 /*
@@ -42,6 +39,7 @@ export class RecipeSpecCardService {
   constructor(
     private readonly repository: RecipeSpecCardRepository,
     private readonly bookRepository: RecipeBookRepository,
+    private readonly locale: MenuLocaleService,
   ) {}
 
   async get(
@@ -78,6 +76,47 @@ export class RecipeSpecCardService {
         versionId,
         assignments,
       );
+
+      if (
+        dto.plating_instructions !== undefined ||
+        dto.plating_instructions_ar !== undefined ||
+        dto.plating_instructions_en !== undefined
+      ) {
+        const card = await this.repository.findCard(trx, version.id);
+        const map: Record<string, string> = {
+          ...(card?.plating_instructions ?? {}),
+        };
+        const legacy: [string, string | null | undefined][] = [
+          ['ar', dto.plating_instructions_ar],
+          ['en', dto.plating_instructions_en],
+        ];
+
+        for (const [language, value] of legacy) {
+          if (value === undefined) continue;
+          if (value?.trim()) map[language] = value.trim();
+          else delete map[language];
+        }
+
+        const merged =
+          dto.plating_instructions === undefined
+            ? { map }
+            : this.locale.mergeTranslations(
+                await this.locale.settings(trx),
+                map,
+                undefined,
+                dto.plating_instructions,
+                {
+                  field: 'plating_instructions',
+                  required: false,
+                  maxLength: 4000,
+                },
+              );
+        const result = merged?.map ?? map;
+
+        data.plating_instructions = result;
+        data.plating_instructions_ar = result.ar ?? null;
+        data.plating_instructions_en = result.en ?? null;
+      }
 
       await this.repository.upsertCard(trx, version.id, data);
 
@@ -168,6 +207,7 @@ export class RecipeSpecCardService {
       version_status: version.status,
       has_card: !!card,
       photo_url: publicUrl(card?.photo_path ?? null),
+      plating_instructions: card?.plating_instructions ?? {},
       plating_instructions_ar: card?.plating_instructions_ar ?? null,
       plating_instructions_en: card?.plating_instructions_en ?? null,
       serving_vessel: card?.serving_vessel ?? null,

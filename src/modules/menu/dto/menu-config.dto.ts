@@ -91,6 +91,22 @@ export class BranchQueryDto {
   branch_id!: string;
 }
 
+/*
+ * 2.6 — no branch_id = the general schedule.
+ */
+export class ScheduleQueryDto {
+  @IsOptional()
+  @IsUUID()
+  branch_id?: string;
+}
+
+export class CurrencyPriceDto {
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0.0001)
+  @Max(10000000)
+  price!: number;
+}
+
 export class SuspendItemDto {
   @IsUUID()
   branch_id!: string;

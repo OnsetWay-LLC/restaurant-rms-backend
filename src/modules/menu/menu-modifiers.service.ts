@@ -18,6 +18,8 @@ import {
   UpdateModifierOptionDto,
 } from './dto/modifier.dto';
 
+import { MenuLocaleService } from './menu-locale.service';
+import type { MenuSettings } from './menu-locale.service';
 import { MenuRepository } from './menu.repository';
 import type {
   ModifierGroup,
@@ -39,7 +41,47 @@ function isUniqueViolation(error: unknown): boolean {
  */
 @Injectable()
 export class MenuModifiersService {
-  constructor(private readonly repository: MenuRepository) {}
+  constructor(
+    private readonly repository: MenuRepository,
+    private readonly locale: MenuLocaleService,
+  ) {}
+
+  /*
+   * 2.12 — the items a group is linked to (before changing it).
+   */
+  async groupItems(id: string): Promise<{
+    group_id: string;
+    items: {
+      item_id: string;
+      item_name: string;
+      names: object;
+      status: string;
+    }[];
+  }> {
+    await this.loadGroup(id);
+
+    return {
+      group_id: id,
+      items: await this.repository.listGroupItems(id),
+    };
+  }
+
+  /*
+   * 2.10 — every option switched off per branch, in one list.
+   */
+  listOverrides(
+    branchId: string | undefined,
+    includeExpired: boolean,
+    scope: DataScope,
+  ): Promise<unknown[]> {
+    if (branchId) assertBranchInScope(scope, branchId);
+
+    return this.repository.listAllOverrides({
+      branch_id: branchId,
+      include_expired: includeExpired,
+      scope,
+    });
+  }
 
   async list(
     includeInactive: boolean,
@@ -88,9 +130,21 @@ export class MenuModifiersService {
 
     this.assertRange(dto.min_select, dto.max_select, isRequired);
 
+    const settings = await this.locale.settings();
+    const names = this.requiredNames(settings, {}, dto.name, dto.names);
+    const optionRows = (dto.options ?? []).map((option, index) =>
+      this.optionRow('', option, index, settings),
+    );
+
+    this.assertDefaults(
+      optionRows.filter((row) => row.is_default === true).length,
+      dto.max_select,
+    );
+
     const id = await this.repository.knex.transaction(async (trx) => {
       const groupId = await this.repository.insertGroup(trx, {
-        name: dto.name.trim(),
+        name: names.primary,
+        names: names.map,
         min_select: dto.min_select,
         max_select: dto.max_select,
         is_required: isRequired,
@@ -99,9 +153,7 @@ export class MenuModifiersService {
 
       await this.repository.insertOptions(
         trx,
-        (dto.options ?? []).map((option, index) =>
-          this.optionRow(groupId, option, index),
-        ),
+        optionRows.map((row) => ({ ...row, modifier_group_id: groupId })),
       );
 
       return groupId;
@@ -123,8 +175,26 @@ export class MenuModifiersService {
     this.assertRange(min, max, isRequired);
 
     const data: Record<string, unknown> = {};
+    const names = this.locale.mergeTranslations(
+      await this.locale.settings(),
+      group.names,
+      dto.name,
+      dto.names,
+      { field: 'names', required: true, maxLength: 120 },
+    );
 
-    if (dto.name !== undefined) data.name = dto.name.trim();
+    if (names) {
+      data.name = names.primary;
+      data.names = names.map;
+    }
+
+    if (dto.max_select !== undefined) {
+      this.assertDefaults(
+        await this.repository.countDefaultOptions(this.repository.knex, id),
+        max,
+      );
+    }
+
     if (dto.min_select !== undefined) data.min_select = dto.min_select;
     if (dto.max_select !== undefined) data.max_select = dto.max_select;
     if (dto.is_required !== undefined) data.is_required = dto.is_required;
@@ -149,10 +219,25 @@ export class MenuModifiersService {
     groupId: string,
     dto: ModifierOptionDto,
   ): Promise<ModifierGroupView> {
-    await this.loadGroup(groupId);
-    await this.repository.insertOptions(this.repository.knex, [
-      this.optionRow(groupId, dto, dto.sort_order ?? 0),
-    ]);
+    const group = await this.loadGroup(groupId);
+    const row = this.optionRow(
+      groupId,
+      dto,
+      dto.sort_order ?? 0,
+      await this.locale.settings(),
+    );
+
+    if (row.is_default === true) {
+      this.assertDefaults(
+        (await this.repository.countDefaultOptions(
+          this.repository.knex,
+          groupId,
+        )) + 1,
+        group.max_select,
+      );
+    }
+
+    await this.repository.insertOptions(this.repository.knex, [row]);
 
     return this.get(groupId);
   }
@@ -166,8 +251,36 @@ export class MenuModifiersService {
   ): Promise<ModifierGroupView> {
     const option = await this.loadOption(optionId);
     const data: Record<string, unknown> = {};
+    const names = this.locale.mergeTranslations(
+      await this.locale.settings(),
+      option.names,
+      dto.name,
+      dto.names,
+      { field: 'names', required: true, maxLength: 120 },
+    );
 
-    if (dto.name !== undefined) data.name = dto.name.trim();
+    if (names) {
+      data.name = names.primary;
+      data.names = names.map;
+    }
+
+    if (dto.is_default !== undefined) {
+      data.is_default = dto.is_default;
+
+      if (dto.is_default) {
+        const group = await this.loadGroup(option.modifier_group_id);
+
+        this.assertDefaults(
+          (await this.repository.countDefaultOptions(
+            this.repository.knex,
+            group.id,
+            optionId,
+          )) + 1,
+          group.max_select,
+        );
+      }
+    }
+
     if (dto.price_delta !== undefined)
       data.price_delta = new Decimal(dto.price_delta).toFixed(4);
     if (dto.sort_order !== undefined) data.sort_order = dto.sort_order;
@@ -368,13 +481,57 @@ export class MenuModifiersService {
     groupId: string,
     option: ModifierOptionDto,
     index: number,
+    settings: MenuSettings,
   ): Record<string, unknown> {
+    const names = this.requiredNames(settings, {}, option.name, option.names);
+
     return {
       modifier_group_id: groupId,
-      name: option.name.trim(),
+      name: names.primary,
+      names: names.map,
       price_delta: new Decimal(option.price_delta ?? 0).toFixed(4),
+      is_default: option.is_default ?? false,
       sort_order: option.sort_order ?? index,
     };
+  }
+
+  private requiredNames(
+    settings: MenuSettings,
+    current: Record<string, string>,
+    name: string | undefined,
+    names: Record<string, string | null> | undefined,
+  ): { map: Record<string, string>; primary: string } {
+    const merged = this.locale.mergeTranslations(
+      settings,
+      current,
+      name,
+      names,
+      { field: 'names', required: true, maxLength: 120 },
+    );
+
+    if (!merged?.primary) {
+      throw new UnprocessableEntityException({
+        code: 'PRIMARY_NAME_REQUIRED',
+        message: `names is required in the first menu language (${settings.primary_language}).`,
+        field: 'names',
+        language: settings.primary_language,
+      });
+    }
+
+    return { map: merged.map, primary: merged.primary };
+  }
+
+  /*
+   * 2.11 — no more defaults than the group lets the customer pick.
+   */
+  private assertDefaults(count: number, maxSelect: number): void {
+    if (count > maxSelect) {
+      throw new UnprocessableEntityException({
+        code: 'TOO_MANY_DEFAULTS',
+        message: 'More default options than max_select.',
+        max_select: maxSelect,
+      });
+    }
   }
 
   private async loadGroup(id: string): Promise<ModifierGroup> {

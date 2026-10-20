@@ -351,7 +351,12 @@ export class NotificationsJobsService
         entityId: row.id,
         input: {
           type,
-          params: this.shiftParams(row),
+          /* 4.10 — with the branch and the day */
+          params: {
+            ...this.shiftParams(row),
+            branch_id: row.branch_id,
+            branch_name: row.branch_name,
+          },
           entity: {
             kind: 'shift_assignment',
             id: row.id,
@@ -535,6 +540,7 @@ export class NotificationsJobsService
         days_left: row.days_left,
         qty: Number(row.qty).toFixed(2),
         uom_code: row.uom_code,
+        uom_name: row.uom_name,
       },
       entity: {
         kind: 'inventory_batch',

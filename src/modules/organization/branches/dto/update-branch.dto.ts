@@ -1,4 +1,7 @@
 import {
+  ArrayMinSize,
+  ArrayUnique,
+  IsArray,
   IsIn,
   IsOptional,
   IsString,
@@ -6,6 +9,9 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
+
+import { SALES_CHANNELS } from '../../../menu/menu-config.types';
+import type { SalesChannel } from '../../../menu/menu-config.types';
 
 import type { BranchContractType, BranchStatus } from '../branches.types';
 
@@ -42,4 +48,14 @@ export class UpdateBranchDto {
   @IsOptional()
   @IsIn(['active', 'inactive'])
   status?: BranchStatus;
+  /*
+   * Frontend issue 2.9 — the channels this branch sells on (default:
+   * all). The branch menu refuses the others (422 CHANNEL_NOT_ENABLED).
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayUnique()
+  @IsIn(SALES_CHANNELS, { each: true })
+  sales_channels?: SalesChannel[];
 }

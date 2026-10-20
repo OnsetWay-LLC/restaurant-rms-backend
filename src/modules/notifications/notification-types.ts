@@ -15,6 +15,7 @@ export const NOTIFICATION_CATEGORIES = [
   'accounting',
   'security',
   'announcements',
+  'menu',
 ] as const;
 export type NotificationCategory = (typeof NOTIFICATION_CATEGORIES)[number];
 
@@ -86,6 +87,8 @@ export const NOTIFICATION_TYPES: Record<string, TypeDef> = {
   'inventory.voucher_pending': t('approvals', 'action'),
   'transfer.pending_approval': t('approvals', 'action'),
   'tax.exemption_pending': t('approvals', 'action'),
+  'recipe.approval_pending': t('approvals', 'action'),
+  'recipe.substitute_pending': t('approvals', 'action'),
   'approvals.overdue_digest': t('approvals', 'action'),
   /* management and HR */
   'performance.acknowledged': t('performance', 'info'),
@@ -115,6 +118,13 @@ export const NOTIFICATION_TYPES: Record<string, TypeDef> = {
   'journal_entry.approved': t('accounting', 'info'),
   'journal_entry.rejected': t('accounting', 'info'),
   'tax.exemption_approved': t('my_requests', 'info'),
+  'recipe.approved': t('my_requests', 'info'),
+  'recipe.rejected': t('my_requests', 'info'),
+  'recipe.substitute_approved': t('my_requests', 'info'),
+  'recipe.substitute_rejected': t('my_requests', 'info'),
+  /* menu (frontend issue 2.8) */
+  'menu.item_suspended': t('menu', 'action'),
+  'menu.item_resumed': t('menu', 'info'),
   'tax.exemption_rejected': t('my_requests', 'info'),
   'accounting.period_closing': t('accounting', 'info'),
   'accounting.period_closed': t('accounting', 'info'),

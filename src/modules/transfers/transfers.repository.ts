@@ -925,5 +925,9 @@ export class TransfersRepository {
           .orWhereRaw("t.issued_at < now() - INTERVAL '24 hours'");
       });
     }
+
+    if (filters.created_by) {
+      void query.where('t.created_by', filters.created_by);
+    }
   }
 }

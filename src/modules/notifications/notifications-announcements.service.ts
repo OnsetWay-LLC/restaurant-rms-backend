@@ -126,7 +126,15 @@ export class NotificationsAnnouncementsService {
 
       await this.notifications.notify(trx, {
         type: 'announcement.published',
-        params: { title, body },
+        /* 4.9 — who sent it */
+        params: {
+          title,
+          body,
+          actor: {
+            id: actorUserId,
+            name: await this.repository.actorName(trx, actorUserId),
+          },
+        },
         entity: { kind: 'announcement', id: announcementId, label: title },
         actorUserId,
         recipients: { userIds: users },

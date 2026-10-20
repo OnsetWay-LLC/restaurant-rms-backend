@@ -92,7 +92,9 @@ export class NotificationsStreamService {
 
     const initial = defer(() => from(this.initialEvents(userId, replayFrom)));
     const live = this.bus.signals.pipe(
-      filter((signal) => signal.userId === userId),
+      filter(
+        (signal) => signal.kind === 'menu_changed' || signal.userId === userId,
+      ),
       concatMap((signal) =>
         from(this.eventsFor(userId, signal)).pipe(catchError(() => EMPTY)),
       ),
@@ -145,6 +147,15 @@ export class NotificationsStreamService {
     userId: string,
     signal: StreamSignal,
   ): Promise<MessageEvent[]> {
+    if (signal.kind === 'menu_changed') {
+      return [
+        this.event('menu.changed', {
+          branch_id: signal.branchId,
+          version: signal.version,
+        }),
+      ];
+    }
+
     if (signal.kind === 'counts') return [await this.countsEvent(userId)];
 
     const row = await this.repository.findView(userId, signal.rowId);

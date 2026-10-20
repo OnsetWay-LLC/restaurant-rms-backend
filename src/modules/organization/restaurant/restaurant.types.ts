@@ -9,6 +9,7 @@ export interface RestaurantProfile {
   country_code: string;
   currency_code: string;
   timezone: string;
+  menu_languages: string[];
   created_at: Date;
   updated_at: Date;
 }

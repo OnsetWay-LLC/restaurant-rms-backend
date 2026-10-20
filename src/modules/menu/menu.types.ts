@@ -8,11 +8,39 @@ export const ITEM_STATUSES: ItemStatus[] = [
   'archived',
 ];
 
+/*
+ * Frontend issue 2.3 — fixed list; the frontend translates it.
+ */
+export const ALLERGENS = [
+  'gluten',
+  'dairy',
+  'eggs',
+  'nuts',
+  'peanuts',
+  'fish',
+  'shellfish',
+  'soy',
+  'sesame',
+  'mustard',
+  'celery',
+  'sulphites',
+] as const;
+
+export type Allergen = (typeof ALLERGENS)[number];
+
+/*
+ * { language: text } in the menu languages (first one always filled).
+ */
+export type Translations = Record<string, string>;
+
 export interface MenuCategory {
   id: string;
   branch_id: string | null;
   parent_category_id: string | null;
   name: string;
+  names: Translations;
+  image_url?: string | null;
+  has_image?: boolean;
   level: number;
   sort_order: number;
   status: CategoryStatus;
@@ -33,9 +61,13 @@ export interface MenuItem {
   branch_id: string | null;
   category_id: string;
   name: string;
+  names: Translations;
   description: string | null;
+  descriptions: Translations;
   sku: string | null;
   base_price: string;
+  calories: number | null;
+  allergens: Allergen[];
   is_open_price: boolean;
   min_amount: string | null;
   max_amount: string | null;
@@ -58,8 +90,23 @@ export interface MenuItemView extends Omit<
   'image_path' | 'image_mime'
 > {
   category_name: string;
+  category_names: Translations;
   has_image: boolean;
   image_url: string | null;
+}
+
+/*
+ * 2.2 — the item gallery; the primary image is the item image_url.
+ */
+export interface ItemImage {
+  id: string;
+  item_id: string;
+  image_path: string;
+  image_mime: string;
+  image_url: string;
+  sort_order: number;
+  is_primary: boolean;
+  created_at: Date;
 }
 
 export interface ItemBarcode {
@@ -74,6 +121,11 @@ export interface ItemBarcode {
 export interface ModifierGroup {
   id: string;
   name: string;
+  names: Translations;
+  /*
+   * 2.12 — items linked to the group (list endpoint).
+   */
+  item_count?: number;
   min_select: number;
   max_select: number;
   is_required: boolean;
@@ -88,7 +140,12 @@ export interface ModifierOption {
   id: string;
   modifier_group_id: string;
   name: string;
+  names: Translations;
   price_delta: string;
+  /*
+   * 2.11 — pre-selected on the POS.
+   */
+  is_default: boolean;
   sort_order: number;
   status: CategoryStatus;
   created_at: Date;
@@ -121,6 +178,13 @@ export interface ItemModifierLink {
 }
 
 export interface MenuItemDetail extends MenuItemView {
+  /*
+   * 0.2 — price in every other currency used by the branches.
+   */
+  base_currency: string;
+  currency_prices: Record<string, string>;
+  /* 2.2 — the gallery (primary first) */
+  images: ItemImage[];
   barcodes: ItemBarcode[];
   modifier_groups: (ModifierGroupView & {
     link_id: string;

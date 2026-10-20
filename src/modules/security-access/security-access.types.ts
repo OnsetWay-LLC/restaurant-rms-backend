@@ -5,6 +5,10 @@ export interface SecurityPermissionRecord {
   owner_module: string;
   description: string | null;
   is_active: boolean;
+  /*
+   * 4.4 — granted restaurant-wide only (not per branch).
+   */
+  tenant_only: boolean;
 }
 
 export interface SecurityRoleRecord {

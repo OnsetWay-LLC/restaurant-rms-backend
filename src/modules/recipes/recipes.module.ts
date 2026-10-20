@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '../../auth/auth.module';
 import { DatabaseModule } from '../../database/database.module';
 
+import { NotificationsCoreModule } from '../notifications/notifications-core.module';
 import { RestaurantModule } from '../organization/restaurant/restaurant.module';
 import { MenuModule } from '../menu/menu.module';
 import { StockMovementsModule } from '../inventory/stock-movements/stock-movements.module';
@@ -24,6 +25,7 @@ import { RecipeExtrasService } from './recipe-extras.service';
 import { RecipeProductionController } from './recipe-production.controller';
 import { RecipeProductionRepository } from './recipe-production.repository';
 import { RecipeProductionService } from './recipe-production.service';
+import { RecipeReportsController } from './recipe-reports.controller';
 import { RecipeSpecCardController } from './recipe-spec-card.controller';
 import { RecipeSpecCardRepository } from './recipe-spec-card.repository';
 import { RecipeSpecCardService } from './recipe-spec-card.service';
@@ -44,10 +46,12 @@ import { RecipesRepository } from './recipes.repository';
     UomModule,
     MenuModule,
     StockMovementsModule,
+    NotificationsCoreModule,
   ],
   controllers: [
     RecipesController,
     RecipeProductionController,
+    RecipeReportsController,
     RecipeAvailabilityController,
     RecipeHistoryController,
     RecipeBookController,

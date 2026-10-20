@@ -35,6 +35,12 @@ export interface ProductionBatchRow {
   notes: string | null;
   produced_by: string | null;
   produced_at: Date;
+  /*
+   * 3.5 — a reversed batch (ingredients back in stock, product out).
+   */
+  reversed_at: Date | null;
+  reversed_by: string | null;
+  reverse_reason: string | null;
 }
 
 export interface ProductionLineRow {
@@ -48,6 +54,8 @@ export interface ProductionLineRow {
 }
 
 export interface ProductionDetail extends ProductionBatchRow {
+  /* costs are in the restaurant currency */
+  currency_code: string;
   lines: ProductionLineRow[];
   /* YIELD_VARIANCE, COST_MISSING — returned with the response only */
   warnings: string[];

@@ -350,6 +350,7 @@ export class WarehouseSupplyLinksService {
         statusCode: 403,
         code: 'PERMISSION_DENIED',
         message: `Permission '${permissionCode}' is required.`,
+        required_permission: permissionCode,
       });
     }
   }

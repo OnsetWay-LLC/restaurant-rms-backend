@@ -14,7 +14,7 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { ImageUploadInterceptor } from '../../common/uploads/image-upload.interceptor';
 import { IsInt, Min } from 'class-validator';
 
 import type { AuthenticatedUserContext } from '../../auth/authenticated-user.types';
@@ -39,12 +39,14 @@ import {
   ListItemsQueryDto,
   LookupQueryDto,
   UpdateItemDto,
+  UpdateItemImageDto,
 } from './dto/item.dto';
 import {
   BranchOverrideDto,
   CreateModifierGroupDto,
   LinkModifierGroupDto,
   ListModifierGroupsQueryDto,
+  ListModifierOverridesQueryDto,
   ModifierOptionDto,
   UpdateModifierGroupDto,
   UpdateModifierOptionDto,
@@ -52,9 +54,11 @@ import {
 
 import { MAX_MENU_IMAGE_SIZE } from './menu-image-storage';
 import { MenuCategoriesService } from './menu-categories.service';
+import { MenuChangedInterceptor } from './menu-changed.interceptor';
 import { MenuItemsService } from './menu-items.service';
 import { MenuModifiersService } from './menu-modifiers.service';
 import type {
+  ItemImage,
   MenuCategory,
   MenuCategoryNode,
   MenuItemDetail,
@@ -70,17 +74,17 @@ class DisplayOrderDto {
 }
 
 /*
- * Multer refuses bigger bodies early; the service checks type + size.
+ * Multer refuses bigger bodies early (422 IMAGE_TOO_LARGE); the service
+ * checks type + size.
  */
-const IMAGE_UPLOAD = FileInterceptor('file', {
-  limits: { fileSize: MAX_MENU_IMAGE_SIZE + 1024, files: 1 },
-});
+const IMAGE_UPLOAD = ImageUploadInterceptor(MAX_MENU_IMAGE_SIZE);
 
 /*
  * MNU part A-1 — categories, items, barcodes, modifiers.
  */
 @Controller('menu')
 @UseGuards(JwtAuthGuard, PermissionGuard)
+@UseInterceptors(MenuChangedInterceptor)
 export class MenuController {
   constructor(
     private readonly categoriesService: MenuCategoriesService,
@@ -133,6 +137,30 @@ export class MenuController {
     @CurrentUser() user: AuthenticatedUserContext,
   ): Promise<MenuCategory> {
     return this.categoriesService.update(id, dto, user.claims.sub);
+  }
+
+  /*
+   * 2.1 — JPG / PNG / WEBP up to 5 MB in the "file" field.
+   */
+  @Post('categories/:id/image')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('mnu.category.update', { scope: 'tenant' })
+  @UseInterceptors(IMAGE_UPLOAD)
+  setCategoryImage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @UploadedFile() file: UploadedImage | undefined,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<MenuCategory> {
+    return this.categoriesService.setImage(id, file, user.claims.sub);
+  }
+
+  @Delete('categories/:id/image')
+  @RequirePermission('mnu.category.update', { scope: 'tenant' })
+  removeCategoryImage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<MenuCategory> {
+    return this.categoriesService.removeImage(id, user.claims.sub);
   }
 
   @Delete('categories/:id')
@@ -216,6 +244,46 @@ export class MenuController {
     return this.itemsService.removeImage(id, user.claims.sub);
   }
 
+  /* ------------------------------ 2.2 gallery --------------------- */
+
+  @Get('items/:id/images')
+  @RequirePermission('mnu.item.view', { scope: 'any' })
+  images(@Param('id', ParseUUIDPipe) id: string): Promise<ItemImage[]> {
+    return this.itemsService.images(id);
+  }
+
+  @Post('items/:id/images')
+  @RequirePermission('mnu.item.update', { scope: 'tenant' })
+  @UseInterceptors(IMAGE_UPLOAD)
+  addImage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @UploadedFile() file: UploadedImage | undefined,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<ItemImage[]> {
+    return this.itemsService.addImage(id, file, user.claims.sub);
+  }
+
+  @Patch('items/:id/images/:imageId')
+  @RequirePermission('mnu.item.update', { scope: 'tenant' })
+  updateImage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('imageId', ParseUUIDPipe) imageId: string,
+    @Body() dto: UpdateItemImageDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<ItemImage[]> {
+    return this.itemsService.updateImage(id, imageId, dto, user.claims.sub);
+  }
+
+  @Delete('items/:id/images/:imageId')
+  @RequirePermission('mnu.item.update', { scope: 'tenant' })
+  deleteImage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('imageId', ParseUUIDPipe) imageId: string,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<MenuItemDetail> {
+    return this.itemsService.deleteImage(id, imageId, user.claims.sub);
+  }
+
   @Post('items/:id/barcodes')
   @RequirePermission('mnu.item.update', { scope: 'tenant' })
   addBarcode(
@@ -292,6 +360,40 @@ export class MenuController {
   @RequirePermission('mnu.item.view', { scope: 'any' })
   group(@Param('id', ParseUUIDPipe) id: string): Promise<ModifierGroupView> {
     return this.modifiersService.get(id);
+  }
+
+  /*
+   * 2.12 — the items that use the group.
+   */
+  @Get('modifier-groups/:id/items')
+  @RequirePermission('mnu.item.view', { scope: 'any' })
+  groupItems(@Param('id', ParseUUIDPipe) id: string): Promise<{
+    group_id: string;
+    items: {
+      item_id: string;
+      item_name: string;
+      names: object;
+      status: string;
+    }[];
+  }> {
+    return this.modifiersService.groupItems(id);
+  }
+
+  /*
+   * 2.10 — options switched off per branch (?branch_id=,
+   * ?include_expired=true).
+   */
+  @Get('modifier-overrides')
+  @RequirePermission('mnu.item.view', { scope: 'any' })
+  modifierOverrides(
+    @Query() query: ListModifierOverridesQueryDto,
+    @CurrentDataScope() scope: DataScope,
+  ): Promise<unknown[]> {
+    return this.modifiersService.listOverrides(
+      query.branch_id,
+      query.include_expired === 'true',
+      scope,
+    );
   }
 
   @Patch('modifier-groups/:id')

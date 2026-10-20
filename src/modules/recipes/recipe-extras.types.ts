@@ -42,12 +42,19 @@ export interface SubstituteRow {
   substitute_item_name: string;
   substitute_unit_cost: string;
   conversion_ratio: string;
-  status: 'approved' | 'pending_approval';
+  /*
+   * 3.4 — only an approved substitute is used; a rejected one stays
+   * listed (with the reason) until it is deleted.
+   */
+  status: 'approved' | 'pending_approval' | 'rejected';
   notes: string | null;
   created_by: string | null;
   created_at: Date;
   approved_by: string | null;
   approved_at: Date | null;
+  rejected_by: string | null;
+  rejected_at: Date | null;
+  rejection_reason: string | null;
 }
 
 export interface SubstituteView extends Omit<

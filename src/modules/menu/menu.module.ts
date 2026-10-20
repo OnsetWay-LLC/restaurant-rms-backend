@@ -3,12 +3,15 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '../../auth/auth.module';
 import { DatabaseModule } from '../../database/database.module';
 
+import { NotificationsCoreModule } from '../notifications/notifications-core.module';
 import { RestaurantModule } from '../organization/restaurant/restaurant.module';
 import { TaxModule } from '../tax/tax.module';
 
 import { MenuAvailabilityService } from './menu-availability.service';
 import { MenuBranchService } from './menu-branch.service';
 import { MenuCategoriesService } from './menu-categories.service';
+import { MenuChangedInterceptor } from './menu-changed.interceptor';
+import { MenuChangesService } from './menu-changes.service';
 import { MenuCombosController } from './menu-combos.controller';
 import { MenuCombosRepository } from './menu-combos.repository';
 import { MenuCombosService } from './menu-combos.service';
@@ -16,12 +19,19 @@ import { MenuConfigController } from './menu-config.controller';
 import { MenuConfigRepository } from './menu-config.repository';
 import { MenuController } from './menu.controller';
 import { MenuItemsService } from './menu-items.service';
+import { MenuLocaleService } from './menu-locale.service';
 import { MenuModifiersService } from './menu-modifiers.service';
 import { MenuPricingService } from './menu-pricing.service';
 import { MenuRepository } from './menu.repository';
 
 @Module({
-  imports: [DatabaseModule, AuthModule, RestaurantModule, TaxModule],
+  imports: [
+    DatabaseModule,
+    AuthModule,
+    RestaurantModule,
+    TaxModule,
+    NotificationsCoreModule,
+  ],
   controllers: [MenuController, MenuConfigController, MenuCombosController],
   providers: [
     MenuRepository,
@@ -34,12 +44,17 @@ import { MenuRepository } from './menu.repository';
     MenuCombosRepository,
     MenuCombosService,
     MenuBranchService,
+    MenuLocaleService,
+    MenuChangesService,
+    MenuChangedInterceptor,
   ],
   exports: [
     MenuRepository,
     MenuPricingService,
     MenuAvailabilityService,
     MenuBranchService,
+    MenuLocaleService,
+    MenuChangesService,
   ],
 })
 export class MenuModule {}

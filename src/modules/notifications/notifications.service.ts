@@ -218,6 +218,10 @@ export class NotificationsService {
     return this.repository.unitCode(db, unitId);
   }
 
+  unitName(db: Db, unitId: string): Promise<string | null> {
+    return this.repository.unitName(db, unitId);
+  }
+
   /*
    * security.new_login: true when the user signed in before, but never
    * from this device (or this IP when the device is unknown).

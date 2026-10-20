@@ -139,6 +139,10 @@ export class RecipeAvailabilityService
                 },
                 actor,
                 FULL_SCOPE,
+                check.missing.map((line) => ({
+                  inventory_item_id: line.inventory_item_id,
+                  item_name: line.item_name,
+                })),
               )
               .catch((error: unknown) => {
                 /* someone 86'd it in the meantime */

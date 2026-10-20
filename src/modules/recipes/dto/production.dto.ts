@@ -98,3 +98,12 @@ export class ListProductionQueryDto {
   @Max(100)
   limit?: number;
 }
+
+/*
+ * 3.5 — POST /recipes/production/:id/reverse
+ */
+export class ReverseProductionDto {
+  @IsString()
+  @MaxLength(500)
+  reason!: string;
+}

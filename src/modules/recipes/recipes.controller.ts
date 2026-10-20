@@ -29,11 +29,12 @@ export class RecipesController {
   }
 
   /*
-   * The guard needs the cost permission (everyone who edits settings
-   * has it); the service checks the kitchen fields per field.
+   * The service checks per field, at restaurant level only:
+   * kitchen fields → rcp.settings.configure, cost fields →
+   * rcp.settings.configure_cost.
    */
   @Put('settings')
-  @RequirePermission('rcp.settings.configure_cost', { scope: 'any' })
+  @RequirePermission('rcp.settings.view', { scope: 'any' })
   updateSettings(
     @Body() dto: UpdateRecipeSettingsDto,
     @CurrentUser() user: AuthenticatedUserContext,

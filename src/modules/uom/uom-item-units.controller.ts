@@ -72,7 +72,7 @@ export class UomItemUnitsController {
 
   @Get(':itemId/units')
   @RequirePermission('uom.item-unit.view', {
-    scope: 'tenant',
+    scope: 'any',
   })
   getItemUnits(
     @Param('itemId', new ParseUUIDPipe())
@@ -103,8 +103,8 @@ export class UomItemUnitsController {
   }
 
   @Get(':itemId/default-units')
-  @RequirePermission('uom.item-unit.configure', {
-    scope: 'tenant',
+  @RequirePermission('uom.item-unit.view', {
+    scope: 'any',
   })
   getDefaultUnits(
     @Param('itemId', new ParseUUIDPipe())
@@ -128,8 +128,8 @@ export class UomItemUnitsController {
   }
 
   @Get(':itemId/units/hierarchy')
-  @RequirePermission('uom.item-unit.configure', {
-    scope: 'tenant',
+  @RequirePermission('uom.item-unit.view', {
+    scope: 'any',
   })
   getHierarchy(
     @Param('itemId', new ParseUUIDPipe())
@@ -172,8 +172,8 @@ export class UomItemUnitsController {
    * Full factor revision history.
    */
   @Get(':itemId/units/:unitLinkId/history')
-  @RequirePermission('uom.item-unit.configure', {
-    scope: 'tenant',
+  @RequirePermission('uom.item-unit.view', {
+    scope: 'any',
   })
   getFactorHistory(
     @Param('itemId', new ParseUUIDPipe())

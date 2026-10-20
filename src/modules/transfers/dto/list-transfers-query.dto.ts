@@ -66,4 +66,12 @@ export class ListTransfersQueryDto {
   @Transform(toBoolean)
   @IsBoolean()
   is_overdue?: boolean;
+
+  /*
+   * "My requests": 'me' = created by the current user, or a user id.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  created_by?: string;
 }

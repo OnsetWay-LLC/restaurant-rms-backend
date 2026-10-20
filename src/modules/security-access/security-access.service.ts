@@ -911,6 +911,24 @@ export class SecurityAccessService {
   }
 
   /*
+   * POST /security/users/:id/unlock — ends a lockout (failed logins)
+   * before locked_until.
+   */
+  async unlockUser(
+    userId: string,
+    actorUserId: string,
+  ): Promise<SecurityUserProfile> {
+    if ((await this.repository.unlockUser(userId, actorUserId)) === 0) {
+      throw new NotFoundException({
+        code: 'USER_NOT_FOUND',
+        message: 'User was not found.',
+      });
+    }
+
+    return this.getUserProfile(userId);
+  }
+
+  /*
    * A3 — the restaurant always keeps at least one active owner.
    */
   private async assertNotLastOwner(userId: string): Promise<void> {

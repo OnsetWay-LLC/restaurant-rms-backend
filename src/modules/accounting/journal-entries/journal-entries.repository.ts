@@ -102,6 +102,18 @@ export class JournalEntriesRepository {
       .delete();
   }
 
+  async baseCurrency(): Promise<string> {
+    const row: unknown = await this.databaseService
+      .getConnection()('restaurant_profile')
+      .withSchema(APP_SCHEMA)
+      .select('currency_code')
+      .first();
+
+    return (
+      (row as { currency_code: string } | undefined)?.currency_code ?? 'JOD'
+    ).toUpperCase();
+  }
+
   findById(
     id: string,
     trx?: Knex.Transaction,

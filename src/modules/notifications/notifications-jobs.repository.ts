@@ -52,6 +52,7 @@ export interface JobRunRow {
 export interface ShiftRow {
   id: string;
   branch_id: string;
+  branch_name: string;
   employee_id: string;
   employee_name: string;
   user_id: string | null;
@@ -93,6 +94,7 @@ export interface BatchRow {
   branch_id: string | null;
   qty: string;
   uom_code: string | null;
+  uom_name: string | null;
 }
 
 export interface PeriodRow {
@@ -111,7 +113,8 @@ export interface OverdueRow {
 }
 
 const SHIFT_SELECT = `
-  SELECT a.id, a.branch_id, e.id AS employee_id, e.full_name AS employee_name,
+  SELECT a.id, a.branch_id, b.name AS branch_name,
+         e.id AS employee_id, e.full_name AS employee_name,
          u.id AS user_id,
          to_char(a.work_date, 'YYYY-MM-DD') AS date,
          to_char(a.planned_start_at AT TIME ZONE b.timezone_code, 'HH24:MI') AS start,
@@ -365,14 +368,15 @@ export class NotificationsJobsRepository {
               to_char(b.expiry_date, 'YYYY-MM-DD') AS expiry_date,
               (b.expiry_date - CAST(? AS date))::int AS days_left,
               i.name AS item_name, i.sku, m.branch_id,
-              SUM(m.qty_signed)::text AS qty, u.code AS uom_code
+              SUM(m.qty_signed)::text AS qty, u.code AS uom_code,
+              u.name AS uom_name
          FROM ${S}.inv_stock_movements m
          JOIN ${S}.inv_batches b ON b.id = m.batch_id
          JOIN ${S}.inv_items i ON i.id = b.item_id
          LEFT JOIN ${S}.uom_units u ON u.id = i.base_uom_id
         WHERE b.is_blocked = false
           AND b.expiry_date <= CAST(? AS date) + CAST(? AS int)
-        GROUP BY b.id, b.batch_no, b.expiry_date, i.name, i.sku, m.branch_id, u.code
+        GROUP BY b.id, b.batch_no, b.expiry_date, i.name, i.sku, m.branch_id, u.code, u.name
        HAVING SUM(m.qty_signed) > 0`,
       [today, today, days],
     );
@@ -578,6 +582,16 @@ export class NotificationsJobsRepository {
       .returning('user_id');
 
     return (updated as { user_id: string }[]).map((row) => row.user_id);
+  }
+
+  async actorName(db: Db, userId: string): Promise<string | null> {
+    const row: unknown = await db
+      .from(`${S}.sec_users`)
+      .select('full_name')
+      .where({ id: userId })
+      .first();
+
+    return (row as { full_name: string } | undefined)?.full_name ?? null;
   }
 
   private announcementsQuery(db: Db): Knex.QueryBuilder {

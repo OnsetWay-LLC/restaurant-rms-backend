@@ -32,7 +32,7 @@ export class UomCategoriesController {
 
   @Get()
   @RequirePermission('uom.category.view', {
-    scope: 'tenant',
+    scope: 'any',
   })
   getCategories(
     @Query() query: ListUomCategoriesQueryDto,

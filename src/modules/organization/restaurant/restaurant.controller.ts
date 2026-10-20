@@ -16,7 +16,7 @@ export class RestaurantController {
 
   @Get()
   @RequirePermission('org.restaurant.view', {
-    scope: 'tenant',
+    scope: 'any',
   })
   getProfile(): Promise<RestaurantProfile> {
     return this.restaurantService.getProfile();

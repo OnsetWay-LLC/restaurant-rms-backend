@@ -22,6 +22,7 @@ import { PermissionGuard } from '../../auth/guards/permission.guard';
 
 import {
   CreateSubstituteDto,
+  RejectVersionDto,
   SetModifierIngredientsDto,
 } from './dto/recipe.dto';
 import { RecipeExtrasService } from './recipe-extras.service';
@@ -97,6 +98,27 @@ export class RecipeExtrasController {
     return this.service.approveSubstitute(
       id,
       substituteId,
+      user.authorization.assignments,
+      user.claims.sub,
+    );
+  }
+
+  /*
+   * 3.4 — body { reason }.
+   */
+  @Post(':id/substitutes/:substituteId/reject')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('rcp.recipe.view', { scope: 'any' })
+  rejectSubstitute(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('substituteId', ParseUUIDPipe) substituteId: string,
+    @Body() dto: RejectVersionDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<SubstituteView> {
+    return this.service.rejectSubstitute(
+      id,
+      substituteId,
+      dto.reason,
       user.authorization.assignments,
       user.claims.sub,
     );

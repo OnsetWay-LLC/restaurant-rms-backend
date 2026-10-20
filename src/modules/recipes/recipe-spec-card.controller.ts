@@ -14,7 +14,7 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { ImageUploadInterceptor } from '../../common/uploads/image-upload.interceptor';
 
 import type { AuthenticatedUserContext } from '../../auth/authenticated-user.types';
 
@@ -34,9 +34,7 @@ import type { SpecCard } from './recipe-spec-card.types';
 /*
  * Multer refuses bigger bodies early; the service checks type + size.
  */
-const PHOTO_UPLOAD = FileInterceptor('file', {
-  limits: { fileSize: MAX_MENU_IMAGE_SIZE + 1024, files: 1 },
-});
+const PHOTO_UPLOAD = ImageUploadInterceptor(MAX_MENU_IMAGE_SIZE);
 
 /*
  * RCP B-4b — spec card (FR-RCP-014).

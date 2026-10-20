@@ -157,7 +157,18 @@ export class TransfersService {
   async listTransfers(
     query: ListTransfersQueryDto,
     scope: DataScope,
+    actorUserId?: string,
   ): Promise<TransferListResult> {
+    const createdBy =
+      query.created_by === 'me' ? actorUserId : query.created_by?.trim();
+
+    if (createdBy && !/^[0-9a-f-]{36}$/i.test(createdBy)) {
+      throw new UnprocessableEntityException({
+        code: 'INVALID_CREATED_BY',
+        message: "created_by must be 'me' or a user id.",
+      });
+    }
+
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
 
@@ -168,6 +179,7 @@ export class TransfersService {
       branch_id: query.branch_id,
       search: query.search?.trim() || undefined,
       overdue_only: query.is_overdue ?? false,
+      created_by: createdBy || undefined,
       limit,
       offset: (page - 1) * limit,
     };

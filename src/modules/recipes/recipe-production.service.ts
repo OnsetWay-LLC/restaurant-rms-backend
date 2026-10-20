@@ -20,6 +20,7 @@ import {
   CreateProductionDto,
   ListProductionQueryDto,
   ProductionPreviewQueryDto,
+  ReverseProductionDto,
 } from './dto/production.dto';
 import { RecipeAvailabilityService } from './recipe-availability.service';
 import { RecipeBookRepository } from './recipe-book.repository';
@@ -386,7 +387,90 @@ export class RecipeProductionService {
     }
     if (!row.cost_complete) warnings.push('COST_MISSING');
 
-    return { ...row, lines: await this.repository.listLines(db, id), warnings };
+    return {
+      ...row,
+      currency_code: await this.repository.baseCurrency(db),
+      lines: await this.repository.listLines(db, id),
+      warnings,
+    };
+  }
+
+  /*
+   * 3.5 — undo a batch made by mistake: the product leaves the warehouse
+   * (it must all still be there: 409 OUTPUT_ALREADY_CONSUMED) and the
+   * ingredients come back to their batches at their cost.
+   */
+  async reverse(
+    id: string,
+    dto: ReverseProductionDto,
+    scope: DataScope,
+    actorUserId: string,
+  ): Promise<ProductionDetail> {
+    const reason = dto.reason.trim();
+
+    if (!reason) {
+      throw new UnprocessableEntityException({
+        code: 'REASON_REQUIRED',
+        message: 'Say why the batch is reversed.',
+      });
+    }
+
+    const current = await this.get(id, scope);
+
+    await this.repository.knex.transaction(async (trx) => {
+      const locked = await this.repository.lockBatch(trx, id);
+
+      if (!locked) {
+        throw new NotFoundException({
+          code: 'PRODUCTION_NOT_FOUND',
+          message: 'Prepared batch was not found.',
+        });
+      }
+
+      if (locked.reversed_at) {
+        throw new ConflictException({
+          code: 'PRODUCTION_ALREADY_REVERSED',
+          message: 'The batch is already reversed.',
+        });
+      }
+
+      const text = `Reverse ${current.production_no}: ${reason}`.slice(0, 500);
+
+      for (const movement of await this.repository.productionMovements(
+        trx,
+        id,
+      )) {
+        try {
+          await this.stockMovementsService.postInternalReversal(
+            trx,
+            movement.id,
+            text,
+            actorUserId,
+          );
+        } catch (error) {
+          if (
+            new Decimal(movement.qty_signed).gt(0) &&
+            error instanceof HttpException &&
+            errorCode(error) === 'INSUFFICIENT_STOCK'
+          ) {
+            throw new ConflictException({
+              code: 'OUTPUT_ALREADY_CONSUMED',
+              message:
+                'Part of the prepared product was already used or moved; the batch cannot be reversed.',
+              output_item_id: current.output_item_id,
+              output_base_qty: current.output_base_qty,
+            });
+          }
+          throw error;
+        }
+      }
+
+      await this.repository.markReversed(trx, id, actorUserId, reason);
+    });
+
+    this.availabilityService.runInBackground('production');
+
+    return this.get(id, scope);
   }
 
   async list(

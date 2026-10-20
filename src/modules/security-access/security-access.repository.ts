@@ -82,7 +82,15 @@ export class SecurityAccessRepository {
 
     return knex<SecurityPermissionRecord>('sec_permissions')
       .withSchema(APP_SCHEMA)
-      .select('id', 'code', 'name', 'owner_module', 'description', 'is_active')
+      .select(
+        'id',
+        'code',
+        'name',
+        'owner_module',
+        'description',
+        'is_active',
+        'tenant_only',
+      )
       .where({
         is_active: true,
       })
@@ -285,6 +293,22 @@ export class SecurityAccessRepository {
   /*
    * A3 — other active users holding the OWNER role.
    */
+  /*
+   * Frontend issue 4.6 — clear a lockout by hand.
+   */
+  async unlockUser(userId: string, actorUserId: string): Promise<number> {
+    return this.databaseService
+      .getConnection()('sec_users')
+      .withSchema(APP_SCHEMA)
+      .where({ id: userId })
+      .update({
+        failed_login_count: 0,
+        locked_until: null,
+        updated_by: actorUserId,
+        updated_at: new Date(),
+      });
+  }
+
   async countOtherActiveOwners(userId: string): Promise<number> {
     const rows: unknown = await this.databaseService
       .getConnection()('sec_user_scope_assignments as a')
@@ -416,7 +440,15 @@ export class SecurityAccessRepository {
 
     return knex<SecurityPermissionRecord>('sec_permissions')
       .withSchema(APP_SCHEMA)
-      .select('id', 'code', 'name', 'owner_module', 'description', 'is_active')
+      .select(
+        'id',
+        'code',
+        'name',
+        'owner_module',
+        'description',
+        'is_active',
+        'tenant_only',
+      )
       .whereIn('code', permissionCodes)
       .where({
         is_active: true,

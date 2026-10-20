@@ -27,8 +27,8 @@ export class UomItemDensityController {
   constructor(private readonly uomItemDensityService: UomItemDensityService) {}
 
   @Get(':itemId/density')
-  @RequirePermission('uom.item-unit.configure', {
-    scope: 'tenant',
+  @RequirePermission('uom.item-unit.view', {
+    scope: 'any',
   })
   getDensity(
     @Param('itemId', new ParseUUIDPipe())
