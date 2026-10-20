@@ -212,6 +212,7 @@ export interface TrfWarehouseRow {
   status: string;
   is_system: boolean;
   storage_kind: string;
+  archived_at: Date | null;
 }
 
 export interface TrfItemRow {

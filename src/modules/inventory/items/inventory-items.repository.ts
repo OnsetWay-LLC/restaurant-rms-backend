@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { Knex } from 'knex';
 
+import { tryHardDelete } from '../../../common/database/hard-delete';
 import { DatabaseService } from '../../../database/database.service';
 
 import type {
@@ -114,6 +115,24 @@ export class InventoryItemsRepository {
    * Total on-hand qty (base unit) across all warehouses.
    * Used to block archiving an item that still has stock.
    */
+  /*
+   * true = deleted; false = had history, archived instead.
+   */
+  deleteOrArchive(id: string): Promise<boolean> {
+    return this.databaseService.getConnection().transaction(async (trx) => {
+      if (await tryHardDelete(trx, 'inv_items', id)) {
+        return true;
+      }
+
+      await trx('inv_items')
+        .withSchema('app')
+        .where({ id })
+        .update({ status: 'archived', updated_at: trx.fn.now() });
+
+      return false;
+    });
+  }
+
   async getTotalStockQty(itemId: string): Promise<string> {
     const knex = this.databaseService.getConnection();
 

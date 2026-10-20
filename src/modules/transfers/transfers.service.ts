@@ -18,6 +18,7 @@ import type { DataScope } from '../../auth/authorization/data-scope';
 import { fetchRestaurantToday } from '../inventory/batches/batch-status';
 import { NotificationsService } from '../notifications/notifications.service';
 import type { NotifyInput } from '../notifications/notifications.types';
+import { SupplyLinksPolicyService } from '../inventory/warehouse-supply-links/supply-links-policy.service';
 import { UomConversionService } from '../uom/uom-conversion.service';
 
 import type { CreateTemplateDto } from './dto/create-template.dto';
@@ -87,6 +88,7 @@ export class TransfersService {
     private readonly transfersRepository: TransfersRepository,
     private readonly uomConversionService: UomConversionService,
     private readonly notifications: NotificationsService,
+    private readonly supplyLinks: SupplyLinksPolicyService,
   ) {}
 
   /*
@@ -1034,12 +1036,24 @@ export class TransfersService {
       });
     }
 
+    if (source.archived_at || destination.archived_at) {
+      throw new UnprocessableEntityException({
+        code: 'WAREHOUSE_ARCHIVED',
+        message: 'An archived warehouse cannot be used in a new transfer.',
+      });
+    }
+
     if (
       !isBranchInScope(scope, source.branch_id) &&
       !isBranchInScope(scope, destination.branch_id)
     ) {
       assertBranchInScope(scope, source.branch_id);
     }
+
+    /*
+     * Pending_Changes D10 — only along an active supply link.
+     */
+    await this.supplyLinks.assertWarehouseLink(source.id, destination.id);
 
     return { source, destination };
   }

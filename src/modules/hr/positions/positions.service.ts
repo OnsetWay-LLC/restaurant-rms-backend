@@ -7,6 +7,8 @@ import {
 
 import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
+import { tryHardDelete } from '../../../common/database/hard-delete';
+import type { DeleteOutcome } from '../../../common/database/hard-delete';
 
 import { CreatePositionDto } from './dto/create-position.dto';
 import { ListPositionsQueryDto } from './dto/list-positions-query.dto';
@@ -203,6 +205,47 @@ export class PositionsService {
     if (ancestors.includes(id)) {
       throw circular;
     }
+  }
+
+  /*
+   * Pending_Changes A — DELETE /hr/positions/:id.
+   * Refused while employees hold it or active positions report to it.
+   * Never used → deleted; has history → archived.
+   */
+  async deletePosition(
+    id: string,
+    actorUserId: string,
+  ): Promise<DeleteOutcome> {
+    const position = await this.positionsRepository.findById(id);
+
+    if (!position) {
+      throw this.positionNotFound();
+    }
+
+    if (position.archived_at) {
+      return { archived: true };
+    }
+
+    const usage = await this.positionsRepository.getUsage(id);
+
+    if (usage.active_employees > 0 || usage.active_children > 0) {
+      throw new ConflictException({
+        code: 'POSITION_IN_USE',
+        message:
+          'Employees hold this position or other positions report to it.',
+        ...usage,
+      });
+    }
+
+    return this.positionsRepository.transaction(async (trx) => {
+      if (await tryHardDelete(trx, 'hr_positions', id)) {
+        return { deleted: true as const };
+      }
+
+      await this.positionsRepository.archive(trx, id, actorUserId);
+
+      return { archived: true as const };
+    });
   }
 
   private positionNotFound(): NotFoundException {

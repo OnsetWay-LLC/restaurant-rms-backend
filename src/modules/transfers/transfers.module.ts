@@ -6,6 +6,7 @@ import { DatabaseModule } from '../../database/database.module';
 import { NotificationsCoreModule } from '../notifications/notifications-core.module';
 import { RestaurantModule } from '../organization/restaurant/restaurant.module';
 import { StockMovementsModule } from '../inventory/stock-movements/stock-movements.module';
+import { SupplyLinksCoreModule } from '../inventory/warehouse-supply-links/supply-links-core.module';
 import { UomModule } from '../uom/uom.module';
 
 import { TransferReportsService } from './transfer-reports.service';
@@ -25,6 +26,7 @@ import { TransfersService } from './transfers.service';
     UomModule,
     StockMovementsModule,
     NotificationsCoreModule,
+    SupplyLinksCoreModule,
   ],
 
   controllers: [TransfersController],

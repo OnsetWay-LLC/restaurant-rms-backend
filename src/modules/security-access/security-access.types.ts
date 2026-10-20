@@ -16,6 +16,7 @@ export interface SecurityRoleRecord {
   is_active: boolean;
   requires_mfa: boolean;
   parent_role_id: string | null;
+  archived_at?: Date | null;
 }
 
 export type RolePermissionEffect = 'allow' | 'deny';
@@ -136,6 +137,7 @@ export interface SecurityUserProfile {
   locked_until: Date | null;
   deactivated_at: Date | null;
   deactivated_reason: string | null;
+  archived_at: Date | null;
   created_at: Date;
   updated_at: Date | null;
 }

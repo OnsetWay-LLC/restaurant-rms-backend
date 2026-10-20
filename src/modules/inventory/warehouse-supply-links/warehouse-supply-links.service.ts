@@ -9,17 +9,23 @@ import {
 import { randomUUID } from 'node:crypto';
 
 import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
+import type { DeleteOutcome } from '../../../common/database/hard-delete';
 
 import { WarehousesService } from '../warehouses/warehouses.service';
+import type { Warehouse } from '../warehouses/warehouses.types';
 
-import { CreateWarehouseSupplyLinkDto } from './dto/create-warehouse-supply-link.dto';
+import type { CreateWarehouseSupplyLinkDto } from './dto/create-warehouse-supply-link.dto';
+import type { ListWarehouseSupplyLinksQueryDto } from './dto/list-warehouse-supply-links-query.dto';
+import type { SupplyLinkModeDto } from './dto/supply-link-mode.dto';
+import type { UpdateWarehouseSupplyLinkDto } from './dto/update-warehouse-supply-link.dto';
 
-import {
-  WarehouseSupplyLinksRepository,
-  WarehouseSupplyLinkScopeRow,
-} from './warehouse-supply-links.repository';
-
-import { WarehouseSupplyLink } from './warehouse-supply-links.types';
+import { SupplyLinksPolicyService } from './supply-links-policy.service';
+import type { SupplyLinkMode } from './supply-links-policy.service';
+import { WarehouseSupplyLinksRepository } from './warehouse-supply-links.repository';
+import type {
+  LinkedWarehouseOption,
+  WarehouseSupplyLinkView,
+} from './warehouse-supply-links.types';
 
 @Injectable()
 export class WarehouseSupplyLinksService {
@@ -27,143 +33,274 @@ export class WarehouseSupplyLinksService {
     private readonly warehousesService: WarehousesService,
 
     private readonly warehouseSupplyLinksRepository: WarehouseSupplyLinksRepository,
+
+    private readonly policy: SupplyLinksPolicyService,
   ) {}
 
+  /*
+   * D3 / D5 / D6 / D7 — an owner link (origin = 'manual').
+   */
   async createSupplyLink(
-    createSupplyLinkDto: CreateWarehouseSupplyLinkDto,
+    dto: CreateWarehouseSupplyLinkDto,
     currentUser: AuthenticatedUserContext,
-  ): Promise<WarehouseSupplyLink> {
-    /*
-     * Warehouse cannot supply itself.
-     */
-    if (
-      createSupplyLinkDto.source_warehouse_id ===
-      createSupplyLinkDto.target_warehouse_id
-    ) {
-      throw new UnprocessableEntityException({
-        code: 'WAREHOUSE_SUPPLY_SELF_LINK_NOT_ALLOWED',
-        message: 'A warehouse cannot supply itself',
-      });
+  ): Promise<WarehouseSupplyLinkView> {
+    const sourceType = dto.source_type ?? 'warehouse';
+
+    const target = await this.getUsableWarehouse(dto.target_warehouse_id);
+
+    let sourceWarehouse: Warehouse | null = null;
+    let sourceSupplierId: string | null = null;
+
+    if (sourceType === 'warehouse') {
+      if (dto.source_warehouse_id === dto.target_warehouse_id) {
+        throw new UnprocessableEntityException({
+          code: 'WAREHOUSE_SUPPLY_SELF_LINK_NOT_ALLOWED',
+          message: 'A warehouse cannot supply itself',
+        });
+      }
+
+      sourceWarehouse = await this.getUsableWarehouse(
+        dto.source_warehouse_id as string,
+      );
+    } else {
+      if (dto.source_warehouse_id) {
+        throw new UnprocessableEntityException({
+          code: 'SUPPLIER_LINK_HAS_NO_SOURCE_WAREHOUSE',
+          message: 'A supplier link has no source warehouse.',
+        });
+      }
+
+      sourceSupplierId = dto.source_supplier_id ?? null;
+
+      if (sourceSupplierId) {
+        const supplier =
+          await this.warehouseSupplyLinksRepository.findSupplier(
+            sourceSupplierId,
+          );
+
+        if (!supplier || supplier.archived_at) {
+          throw new UnprocessableEntityException({
+            code: 'SUPPLIER_NOT_FOUND',
+            message: 'Supplier was not found.',
+          });
+        }
+      }
     }
 
-    /*
-     * Load both warehouses.
-     *
-     * Internal lookup deliberately bypasses
-     * warehouse endpoint authorization because
-     * authorization for this operation is evaluated
-     * using both resources together below.
-     */
-    const sourceWarehouse =
-      await this.warehousesService.getWarehouseByIdInternal(
-        createSupplyLinkDto.source_warehouse_id,
-      );
-
-    const targetWarehouse =
-      await this.warehousesService.getWarehouseByIdInternal(
-        createSupplyLinkDto.target_warehouse_id,
-      );
-
-    /*
-     * Resource-based authorization.
-     *
-     * Parent warehouse has branch_id = null.
-     *
-     * Parent -> Parent:
-     * requires tenant permission.
-     *
-     * Parent -> Child:
-     * requires permission on child branch.
-     *
-     * Child -> Child:
-     * requires permission on every involved branch.
-     */
     this.assertSupplyLinkPermission(
       currentUser,
       'inv.warehouse_supply_link.create',
-      sourceWarehouse.branch_id,
-      targetWarehouse.branch_id,
+      sourceWarehouse?.branch_id ?? null,
+      target.branch_id,
     );
 
-    /*
-     * Current business direction:
-     *
-     * Parent -> Parent = allowed
-     * Parent -> Child  = allowed
-     * Child  -> Parent = forbidden
-     *
-     * Child -> Child remains allowed for now.
-     */
-    if (
-      sourceWarehouse.warehouse_type === 'child' &&
-      targetWarehouse.warehouse_type === 'parent'
-    ) {
-      throw new UnprocessableEntityException({
-        code: 'INVALID_WAREHOUSE_SUPPLY_DIRECTION',
-        message: 'A child warehouse cannot supply a parent warehouse',
-      });
-    }
+    const record = {
+      source_type: sourceType,
+      source_warehouse_id: sourceWarehouse?.id ?? null,
+      source_supplier_id: sourceSupplierId,
+      target_warehouse_id: target.id,
+    } as const;
 
-    /*
-     * Prevent duplicate source -> target link.
-     */
-    const existingLink =
-      await this.warehouseSupplyLinksRepository.findBySourceAndTarget(
-        createSupplyLinkDto.source_warehouse_id,
-        createSupplyLinkDto.target_warehouse_id,
-      );
+    const existing =
+      await this.warehouseSupplyLinksRepository.findDuplicate(record);
 
-    if (existingLink) {
+    if (existing) {
       throw new ConflictException({
         code: 'WAREHOUSE_SUPPLY_LINK_ALREADY_EXISTS',
         message: 'Warehouse supply link already exists',
+        link_id: existing.id,
+        is_active: existing.is_active,
       });
     }
 
-    return this.warehouseSupplyLinksRepository.create({
-      id: randomUUID(),
+    const id = randomUUID();
 
-      source_warehouse_id: createSupplyLinkDto.source_warehouse_id,
-
-      target_warehouse_id: createSupplyLinkDto.target_warehouse_id,
-
-      priority: createSupplyLinkDto.priority ?? 1,
-
+    await this.warehouseSupplyLinksRepository.create({
+      id,
+      ...record,
+      priority: dto.priority ?? 1,
       is_active: true,
+      origin: 'manual',
+      created_by: currentUser.claims.sub,
     });
+
+    return this.getViewOrThrow(id);
   }
 
   async getAllSupplyLinks(
+    query: ListWarehouseSupplyLinksQueryDto,
     currentUser: AuthenticatedUserContext,
-  ): Promise<WarehouseSupplyLink[]> {
-    const rows =
-      await this.warehouseSupplyLinksRepository.findAllWithWarehouseScopes();
+  ): Promise<WarehouseSupplyLinkView[]> {
+    const rows = await this.warehouseSupplyLinksRepository.findAll(query);
 
-    const accessibleLinks: WarehouseSupplyLink[] = [];
-
-    for (const row of rows) {
-      const canView = this.canAccessSupplyLink(
+    return rows.filter((row) =>
+      this.canAccessSupplyLink(
         currentUser,
         'inv.warehouse_supply_link.view',
         row.source_branch_id,
         row.target_branch_id,
-      );
-
-      if (!canView) {
-        continue;
-      }
-
-      accessibleLinks.push(this.stripScopeFields(row));
-    }
-
-    return accessibleLinks;
+      ),
+    );
   }
 
   async getSupplyLinkById(
     id: string,
     currentUser: AuthenticatedUserContext,
-  ): Promise<WarehouseSupplyLink> {
-    const link = await this.warehouseSupplyLinksRepository.findById(id);
+  ): Promise<WarehouseSupplyLinkView> {
+    const link = await this.getViewOrThrow(id);
+
+    this.assertSupplyLinkPermission(
+      currentUser,
+      'inv.warehouse_supply_link.view',
+      link.source_branch_id,
+      link.target_branch_id,
+    );
+
+    return link;
+  }
+
+  /*
+   * D3 — priority / active. Editing an automatic link keeps it
+   * automatic; an inactive automatic link is not re-created by the sync.
+   */
+  async updateSupplyLink(
+    id: string,
+    dto: UpdateWarehouseSupplyLinkDto,
+    currentUser: AuthenticatedUserContext,
+  ): Promise<WarehouseSupplyLinkView> {
+    const link = await this.getViewOrThrow(id);
+
+    this.assertSupplyLinkPermission(
+      currentUser,
+      'inv.warehouse_supply_link.create',
+      link.source_branch_id,
+      link.target_branch_id,
+    );
+
+    if (dto.priority === undefined && dto.is_active === undefined) {
+      throw new UnprocessableEntityException({
+        code: 'NOTHING_TO_UPDATE',
+        message: 'No changes were provided.',
+      });
+    }
+
+    await this.warehouseSupplyLinksRepository.update(id, {
+      ...(dto.priority !== undefined ? { priority: dto.priority } : {}),
+      ...(dto.is_active !== undefined ? { is_active: dto.is_active } : {}),
+      updated_by: currentUser.claims.sub,
+    });
+
+    return this.getViewOrThrow(id);
+  }
+
+  /*
+   * D8 — open transfers are not affected (the link is checked when a
+   * transfer is created). In automatic mode an automatic link is kept
+   * inactive ({ archived: true }) so the sync does not bring it back.
+   */
+  async deleteSupplyLink(
+    id: string,
+    currentUser: AuthenticatedUserContext,
+  ): Promise<DeleteOutcome> {
+    const link = await this.getViewOrThrow(id);
+
+    this.assertSupplyLinkPermission(
+      currentUser,
+      'inv.warehouse_supply_link.create',
+      link.source_branch_id,
+      link.target_branch_id,
+    );
+
+    const mode = await this.policy.getMode();
+
+    if (link.origin === 'auto' && mode === 'automatic') {
+      await this.warehouseSupplyLinksRepository.update(id, {
+        is_active: false,
+        updated_by: currentUser.claims.sub,
+      });
+
+      return { archived: true };
+    }
+
+    await this.warehouseSupplyLinksRepository.delete(id);
+
+    return { deleted: true };
+  }
+
+  async getMode(): Promise<{ mode: SupplyLinkMode }> {
+    return { mode: await this.policy.getMode() };
+  }
+
+  /*
+   * D1 / D4 — automatic ↔ manual.
+   */
+  async setMode(
+    dto: SupplyLinkModeDto,
+    actorUserId: string,
+  ): Promise<{ mode: SupplyLinkMode; removed_auto_links: number }> {
+    let removed = 0;
+
+    await this.warehouseSupplyLinksRepository.transaction(async (trx) => {
+      await this.warehouseSupplyLinksRepository.setMode(
+        trx,
+        dto.mode,
+        actorUserId,
+      );
+
+      if (dto.mode === 'automatic') {
+        await this.policy.sync(trx);
+        return;
+      }
+
+      if (dto.remove_auto_links === true) {
+        removed =
+          await this.warehouseSupplyLinksRepository.deleteAutoLinks(trx);
+      }
+    });
+
+    return { mode: dto.mode, removed_auto_links: removed };
+  }
+
+  /*
+   * D9 — transfer screen: where may this warehouse send to.
+   */
+  getLinkedTargets(
+    sourceWarehouseId: string,
+  ): Promise<LinkedWarehouseOption[]> {
+    return this.warehouseSupplyLinksRepository.linkedWarehouses(
+      'targets',
+      sourceWarehouseId,
+    );
+  }
+
+  /*
+   * D9 — transfer screen (reverse): who may send to this warehouse.
+   */
+  getLinkedSources(
+    targetWarehouseId: string,
+  ): Promise<LinkedWarehouseOption[]> {
+    return this.warehouseSupplyLinksRepository.linkedWarehouses(
+      'sources',
+      targetWarehouseId,
+    );
+  }
+
+  /*
+   * D9 / E1 — receipt screen: warehouses that may receive from this
+   * supplier.
+   */
+  getSupplierTargets(supplierId: string): Promise<LinkedWarehouseOption[]> {
+    return this.warehouseSupplyLinksRepository.supplierTargets(supplierId);
+  }
+
+  /*
+   * ---------------------------------------------------------
+   * Helpers
+   * ---------------------------------------------------------
+   */
+
+  private async getViewOrThrow(id: string): Promise<WarehouseSupplyLinkView> {
+    const link = await this.warehouseSupplyLinksRepository.findView(id);
 
     if (!link) {
       throw new NotFoundException({
@@ -172,31 +309,28 @@ export class WarehouseSupplyLinksService {
       });
     }
 
-    const sourceWarehouse =
-      await this.warehousesService.getWarehouseByIdInternal(
-        link.source_warehouse_id,
-      );
-
-    const targetWarehouse =
-      await this.warehousesService.getWarehouseByIdInternal(
-        link.target_warehouse_id,
-      );
-
-    this.assertSupplyLinkPermission(
-      currentUser,
-      'inv.warehouse_supply_link.view',
-      sourceWarehouse.branch_id,
-      targetWarehouse.branch_id,
-    );
-
     return link;
   }
 
-  /*
-   * ---------------------------------------------------------
-   * Authorization helpers
-   * ---------------------------------------------------------
-   */
+  private async getUsableWarehouse(id: string): Promise<Warehouse> {
+    const warehouse = await this.warehousesService.getWarehouseByIdInternal(id);
+
+    if (warehouse.is_system) {
+      throw new UnprocessableEntityException({
+        code: 'SYSTEM_WAREHOUSE_LOCKED',
+        message: 'System warehouses cannot have supply links.',
+      });
+    }
+
+    if (warehouse.archived_at) {
+      throw new UnprocessableEntityException({
+        code: 'WAREHOUSE_ARCHIVED',
+        message: 'This warehouse is archived.',
+      });
+    }
+
+    return warehouse;
+  }
 
   private assertSupplyLinkPermission(
     currentUser: AuthenticatedUserContext,
@@ -220,18 +354,17 @@ export class WarehouseSupplyLinksService {
     }
   }
 
+  /*
+   * Parent warehouses and suppliers have no branch: a link that only
+   * touches them is a restaurant-wide (tenant) operation; otherwise the
+   * user needs the permission on every branch involved.
+   */
   private canAccessSupplyLink(
     currentUser: AuthenticatedUserContext,
     permissionCode: string,
     sourceBranchId: string | null,
     targetBranchId: string | null,
   ): boolean {
-    /*
-     * Collect only actual branch scopes.
-     *
-     * Parent warehouse = null branch,
-     * so null is intentionally ignored.
-     */
     const branchIds = Array.from(
       new Set(
         [sourceBranchId, targetBranchId].filter(
@@ -240,20 +373,10 @@ export class WarehouseSupplyLinksService {
       ),
     );
 
-    /*
-     * Parent -> Parent.
-     *
-     * No branch exists, therefore this is a
-     * restaurant-wide operation.
-     */
     if (branchIds.length === 0) {
       return this.hasTenantPermission(currentUser, permissionCode);
     }
 
-    /*
-     * User must have authority on every branch
-     * participating in the relation.
-     */
     return branchIds.every((branchId) =>
       this.hasBranchPermission(currentUser, permissionCode, branchId),
     );
@@ -277,17 +400,10 @@ export class WarehouseSupplyLinksService {
   ): boolean {
     const applicableAssignments = currentUser.authorization.assignments.filter(
       (assignment) => {
-        /*
-         * Tenant assignment applies everywhere.
-         */
         if (assignment.scope_type === 'tenant') {
           return true;
         }
 
-        /*
-         * Branch assignment applies only
-         * to its own branch.
-         */
         if (assignment.scope_type === 'branch') {
           return assignment.branch_id === branchId;
         }
@@ -307,27 +423,10 @@ export class WarehouseSupplyLinksService {
       .flatMap((assignment) => assignment.permissions)
       .filter((permission) => permission.code === permissionCode);
 
-    /*
-     * DENY always wins.
-     */
     if (grants.some((grant) => grant.effect === 'deny')) {
       return false;
     }
 
-    /*
-     * No ALLOW = default deny.
-     */
     return grants.some((grant) => grant.effect === 'allow');
-  }
-
-  private stripScopeFields(
-    row: WarehouseSupplyLinkScopeRow,
-  ): WarehouseSupplyLink {
-    const { source_branch_id, target_branch_id, ...link } = row;
-
-    void source_branch_id;
-    void target_branch_id;
-
-    return link;
   }
 }

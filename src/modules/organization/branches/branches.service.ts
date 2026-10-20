@@ -10,6 +10,8 @@ import {
 
 import { randomUUID } from 'node:crypto';
 
+import { tryHardDelete } from '../../../common/database/hard-delete';
+import type { DeleteOutcome } from '../../../common/database/hard-delete';
 import { DatabaseService } from '../../../database/database.service';
 
 import { InstanceLimitsRepository } from '../entitlements/instance-limits.repository';
@@ -252,6 +254,54 @@ export class BranchesService {
     }
 
     return branch;
+  }
+
+  /*
+   * Pending_Changes A — DELETE /organization/branches/:id.
+   * Not the head office; nothing may still live in it (sub-branches,
+   * warehouses, employees). Never used → deleted; has history → archived
+   * (status inactive, hidden from lists and the branch selector).
+   */
+  async deleteBranch(id: string): Promise<DeleteOutcome> {
+    const branch = await this.getBranchById(id);
+
+    if (branch.is_head_office) {
+      throw new ConflictException({
+        code: 'HEAD_OFFICE_CANNOT_BE_DELETED',
+        message: 'The head office branch cannot be deleted.',
+      });
+    }
+
+    if (branch.archived_at) {
+      return { archived: true };
+    }
+
+    const dependents = await this.branchesRepository.countDependents(id);
+
+    if (
+      dependents.child_branches > 0 ||
+      dependents.warehouses > 0 ||
+      dependents.active_employees > 0
+    ) {
+      throw new ConflictException({
+        code: 'BRANCH_IN_USE',
+        message:
+          'Move or delete the sub-branches, warehouses and employees of this branch first.',
+        ...dependents,
+      });
+    }
+
+    const knex = this.databaseService.getConnection();
+
+    return knex.transaction(async (trx) => {
+      if (await tryHardDelete(trx, 'branches', id)) {
+        return { deleted: true as const };
+      }
+
+      await this.branchesRepository.archive(trx, id);
+
+      return { archived: true as const };
+    });
   }
 
   async updateBranch(

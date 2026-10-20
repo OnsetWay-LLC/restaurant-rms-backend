@@ -68,6 +68,13 @@ export class SuppliersRepository {
     await trx(TABLE_NAME).withSchema(APP_SCHEMA).where({ id }).update(data);
   }
 
+  async deleteSupplyLinks(trx: Knex.Transaction, id: string): Promise<void> {
+    await trx('warehouse_supply_links')
+      .withSchema(APP_SCHEMA)
+      .where({ source_supplier_id: id })
+      .del();
+  }
+
   lockById(trx: Knex.Transaction, id: string): Promise<Supplier | undefined> {
     return trx<Supplier>(TABLE_NAME)
       .withSchema(APP_SCHEMA)
@@ -126,6 +133,8 @@ export class SuppliersRepository {
     query: Knex.QueryBuilder,
     filters: SupplierListFilters,
   ): void {
+    query.whereNull('s.archived_at');
+
     if (filters.status) {
       query.where('s.status', filters.status);
     }

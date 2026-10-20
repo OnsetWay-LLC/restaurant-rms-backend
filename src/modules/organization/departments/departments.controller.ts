@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -25,6 +26,8 @@ import { ListDepartmentsQueryDto } from './dto/list-departments-query.dto';
 import { UpdateDepartmentDto } from './dto/update-department.dto';
 
 import { DepartmentsService } from './departments.service';
+
+import type { DeleteOutcome } from '../../../common/database/hard-delete';
 
 @Controller('org/departments')
 @UseGuards(JwtAuthGuard, PermissionGuard)
@@ -75,5 +78,17 @@ export class DepartmentsController {
     dto: UpdateDepartmentDto,
   ) {
     return this.departmentsService.updateDepartment(id, dto);
+  }
+
+  /*
+   * Pending_Changes A — { deleted: true } or { archived: true }.
+   */
+  @Delete(':id')
+  @RequirePermission('org.department.manage', { scope: 'tenant' })
+  deleteDepartment(
+    @Param('id', ParseUUIDPipe)
+    id: string,
+  ): Promise<DeleteOutcome> {
+    return this.departmentsService.deleteDepartment(id);
   }
 }

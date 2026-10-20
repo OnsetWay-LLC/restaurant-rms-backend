@@ -4,6 +4,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 
+import { normalizePhone } from '../../../common/validation/phone';
+
 import { RestaurantRepository } from './restaurant.repository';
 
 import type { UpdateRestaurantDto } from './dto/update-restaurant.dto';
@@ -65,10 +67,7 @@ export class RestaurantService {
     }
 
     if (updateRestaurantDto.phone !== undefined) {
-      updateData.phone =
-        updateRestaurantDto.phone === null
-          ? null
-          : updateRestaurantDto.phone.trim();
+      updateData.phone = normalizePhone(updateRestaurantDto.phone) ?? null;
     }
 
     if (updateRestaurantDto.commercial_registration_number !== undefined) {

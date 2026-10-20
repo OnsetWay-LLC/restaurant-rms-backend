@@ -10,6 +10,10 @@ import {
 import { randomUUID } from 'node:crypto';
 
 import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
+import { assertBranchInScope } from '../../../auth/authorization/data-scope';
+import type { DataScope } from '../../../auth/authorization/data-scope';
+import { isForeignKeyViolation } from '../../../common/database/hard-delete';
+import type { DeleteOutcome } from '../../../common/database/hard-delete';
 
 import { DatabaseService } from '../../../database/database.service';
 
@@ -22,6 +26,8 @@ import { RestaurantService } from '../../organization/restaurant/restaurant.serv
 import { WAREHOUSE_FROZEN_RECIPIENTS } from '../../notifications/notification-types';
 
 import { NotificationsService } from '../../notifications/notifications.service';
+
+import { SupplyLinksPolicyService } from '../warehouse-supply-links/supply-links-policy.service';
 
 import { CreateWarehouseDto } from './dto/create-warehouse.dto';
 import { UpdateWarehouseDto } from './dto/update-warehouse.dto';
@@ -44,6 +50,8 @@ export class WarehousesService {
     private readonly warehousesRepository: WarehousesRepository,
 
     private readonly notifications: NotificationsService,
+
+    private readonly supplyLinks: SupplyLinksPolicyService,
   ) {}
 
   async createWarehouse(
@@ -143,7 +151,7 @@ export class WarehousesService {
         });
       }
 
-      return this.warehousesRepository.create(
+      const created = await this.warehousesRepository.create(
         {
           id: randomUUID(),
 
@@ -174,13 +182,113 @@ export class WarehousesService {
         },
         trx,
       );
+
+      /*
+       * Pending_Changes D2 — automatic mode links the new warehouse.
+       */
+      await this.supplyLinks.syncIfAutomatic(trx);
+
+      return created;
     });
   }
 
-  async getAllWarehouses(): Promise<Warehouse[]> {
+  /*
+   * Pending_Changes E2 — scoped list: a branch user sees the
+   * warehouses of their branches; ?branch_id= narrows to one branch.
+   */
+  async getAllWarehouses(
+    scope: DataScope,
+    filters: {
+      branch_id?: string;
+      warehouse_type?: string;
+      include_system?: boolean;
+    },
+  ): Promise<Warehouse[]> {
     const restaurant = await this.restaurantService.getProfile();
 
-    return this.warehousesRepository.findAll(restaurant.id);
+    if (filters.branch_id) {
+      assertBranchInScope(scope, filters.branch_id);
+    }
+
+    return this.warehousesRepository.findAll(restaurant.id, {
+      scope,
+      ...filters,
+    });
+  }
+
+  /*
+   * Pending_Changes A — DELETE /inventory/warehouses/:id.
+   * Unused → deleted (with its shelves and links); has history →
+   * archived (hidden, its shelves archived, its links removed).
+   * Not allowed: system warehouses, stock left, open transfers / counts.
+   */
+  async deleteWarehouse(
+    id: string,
+    currentUser: AuthenticatedUserContext,
+  ): Promise<DeleteOutcome> {
+    const warehouse = await this.findWarehouseOrThrow(id);
+
+    this.assertNotSystem(warehouse);
+
+    this.assertPermission(
+      currentUser,
+      'inv.warehouse.update',
+      warehouse.branch_id,
+    );
+
+    if (warehouse.archived_at) {
+      return { archived: true };
+    }
+
+    if (await this.warehousesRepository.hasStock(id)) {
+      throw new ConflictException({
+        code: 'WAREHOUSE_HAS_STOCK',
+        message:
+          'The warehouse still has stock. Transfer or adjust it to zero first.',
+      });
+    }
+
+    if (await this.warehousesRepository.hasOpenTransfers(id)) {
+      throw new ConflictException({
+        code: 'WAREHOUSE_HAS_OPEN_TRANSFERS',
+        message:
+          'The warehouse has open transfers. Finish or cancel them first.',
+      });
+    }
+
+    if (await this.warehousesRepository.hasOpenCount(id)) {
+      throw new ConflictException({
+        code: 'WAREHOUSE_HAS_OPEN_COUNT',
+        message: 'A stock count is open on this warehouse.',
+      });
+    }
+
+    const knex = this.databaseService.getConnection();
+
+    return knex.transaction(async (trx) => {
+      let deleted = true;
+
+      try {
+        await trx.transaction(async (savepoint) => {
+          await this.warehousesRepository.deleteWithShelves(savepoint, id);
+        });
+      } catch (error) {
+        if (!isForeignKeyViolation(error)) {
+          throw error;
+        }
+
+        deleted = false;
+      }
+
+      if (!deleted) {
+        await this.supplyLinks.removeWarehouseLinks(trx, id);
+        await this.warehousesRepository.archive(trx, id);
+      }
+
+      await this.supplyLinks.syncIfAutomatic(trx);
+
+      return deleted ? { deleted: true as const } : { archived: true as const };
+    });
   }
 
   async getWarehouseById(
@@ -208,6 +316,7 @@ export class WarehousesService {
     const warehouse = await this.findWarehouseOrThrow(id);
 
     this.assertNotSystem(warehouse);
+    this.assertNotArchived(warehouse);
 
     this.assertPermission(
       currentUser,
@@ -255,6 +364,7 @@ export class WarehousesService {
     const warehouse = await this.findWarehouseOrThrow(id);
 
     this.assertNotSystem(warehouse);
+    this.assertNotArchived(warehouse);
 
     this.assertPermission(
       currentUser,
@@ -446,6 +556,15 @@ export class WarehousesService {
    * FR-WHS-010 / 011 — the in-transit and scrap warehouses are managed
    * by the system only.
    */
+  private assertNotArchived(warehouse: Warehouse): void {
+    if (warehouse.archived_at) {
+      throw new ConflictException({
+        code: 'WAREHOUSE_ARCHIVED',
+        message: 'This warehouse is archived.',
+      });
+    }
+  }
+
   private assertNotSystem(warehouse: Warehouse): void {
     if (warehouse.is_system) {
       throw new ConflictException({

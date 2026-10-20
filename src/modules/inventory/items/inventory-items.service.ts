@@ -18,6 +18,7 @@ import type { UpdateCostingMethodDto } from './dto/update-costing-method.dto';
 import type { UpdateInventoryItemDto } from './dto/update-inventory-item.dto';
 
 import { InventoryItemsRepository } from './inventory-items.repository';
+import type { DeleteOutcome } from '../../../common/database/hard-delete';
 
 import type {
   InventoryItem,
@@ -49,7 +50,10 @@ export class InventoryItemsService {
 
     const filters = {
       search: query.search || undefined,
-      status: query.status,
+      /*
+       * Pending_Changes A2 — archived items are hidden unless asked for.
+       */
+      status: query.status ?? 'active',
       branch_id: query.branch_id,
       limit,
       offset: (page - 1) * limit,
@@ -192,6 +196,33 @@ export class InventoryItemsService {
     }
 
     return updated;
+  }
+
+  /*
+   * Pending_Changes A — DELETE /inventory/items/:id.
+   * No stock left. Never used → deleted; has movements, recipes,
+   * counts… → archived (status 'archived').
+   */
+  async deleteItem(id: string): Promise<DeleteOutcome> {
+    const item = await this.getItemById(id);
+
+    if (item.status === 'archived') {
+      return { archived: true };
+    }
+
+    const qty = await this.inventoryItemsRepository.getTotalStockQty(id);
+
+    if (!new Decimal(qty).isZero()) {
+      throw new ConflictException({
+        code: 'ITEM_HAS_STOCK',
+        message: 'Item cannot be deleted while it still has stock on hand.',
+        qty_on_hand: new Decimal(qty).toFixed(4),
+      });
+    }
+
+    const deleted = await this.inventoryItemsRepository.deleteOrArchive(id);
+
+    return deleted ? { deleted: true } : { archived: true };
   }
 
   async updateItem(

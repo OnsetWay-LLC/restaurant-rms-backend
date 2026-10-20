@@ -27,6 +27,7 @@ import type { VoucherLineDto } from './dto/voucher-line.dto';
 
 import { VoucherTypesService } from './voucher-types.service';
 import { VouchersRepository } from './vouchers.repository';
+import { SupplyLinksPolicyService } from '../warehouse-supply-links/supply-links-policy.service';
 
 import type {
   InventoryVoucher,
@@ -66,6 +67,7 @@ export class VouchersService {
     private readonly voucherTypesService: VoucherTypesService,
     private readonly stockMovementsService: StockMovementsService,
     private readonly notifications: NotificationsService,
+    private readonly supplyLinks: SupplyLinksPolicyService,
   ) {}
 
   async createVoucher(
@@ -76,7 +78,7 @@ export class VouchersService {
     const type = await this.getActiveType(dto.voucher_type_id);
     const warehouse = await this.getWarehouse(dto.warehouse_id, scope);
 
-    await this.assertSupplier(type, dto.supplier_id ?? null);
+    await this.assertSupplier(type, dto.supplier_id ?? null, warehouse.id);
 
     const lines = await this.prepareLines(dto.lines, type, warehouse.id);
 
@@ -212,7 +214,7 @@ export class VouchersService {
     const supplierId =
       dto.supplier_id === undefined ? current.supplier_id : dto.supplier_id;
 
-    await this.assertSupplier(type, supplierId);
+    await this.assertSupplier(type, supplierId, warehouse.id);
 
     await this.vouchersRepository.transaction(async (trx) => {
       const voucher = await this.lockInStatus(trx, id, ['draft']);
@@ -558,6 +560,7 @@ export class VouchersService {
   private async assertSupplier(
     type: VoucherType,
     supplierId: string | null,
+    warehouseId: string,
   ): Promise<void> {
     if (type.base_effect === 'purchase') {
       if (!supplierId) {
@@ -575,6 +578,12 @@ export class VouchersService {
           message: 'Supplier not found.',
         });
       }
+
+      /*
+       * Pending_Changes D7 — the warehouse needs a supply link from
+       * this supplier (or "any supplier").
+       */
+      await this.supplyLinks.assertSupplierLink(supplierId, warehouseId);
 
       return;
     }

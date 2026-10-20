@@ -6,6 +6,7 @@ import { DatabaseModule } from '../../../database/database.module';
 import { NotificationsCoreModule } from '../../notifications/notifications-core.module';
 import { RestaurantModule } from '../../organization/restaurant/restaurant.module';
 import { StockMovementsModule } from '../stock-movements/stock-movements.module';
+import { SupplyLinksCoreModule } from '../warehouse-supply-links/supply-links-core.module';
 
 import { VoucherTypesService } from './voucher-types.service';
 import { VouchersController } from './vouchers.controller';
@@ -22,6 +23,7 @@ import { VouchersService } from './vouchers.service';
     RestaurantModule,
     StockMovementsModule,
     NotificationsCoreModule,
+    SupplyLinksCoreModule,
   ],
 
   controllers: [VouchersController],

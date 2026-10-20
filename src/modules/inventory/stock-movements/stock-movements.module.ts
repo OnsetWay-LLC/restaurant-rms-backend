@@ -11,6 +11,7 @@ import { StockMovementsRepository } from './stock-movements.repository';
 import { StockMovementsService } from './stock-movements.service';
 import { RestaurantModule } from '../../organization/restaurant/restaurant.module';
 import { InventoryReorderModule } from '../reorder/reorder.module';
+import { SupplyLinksCoreModule } from '../warehouse-supply-links/supply-links-core.module';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { InventoryReorderModule } from '../reorder/reorder.module';
     RestaurantModule,
     AccountingModule,
     InventoryReorderModule,
+    SupplyLinksCoreModule,
   ],
 
   controllers: [StockMovementsController],

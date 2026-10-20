@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -8,10 +9,14 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 
 import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
+import type { DataScope } from '../../../auth/authorization/data-scope';
+import { CurrentDataScope } from '../../../auth/decorators/data-scope.decorator';
+import type { DeleteOutcome } from '../../../common/database/hard-delete';
 
 import { CurrentUser } from '../../../auth/decorators/current-user.decorator';
 import { RequirePermission } from '../../../auth/decorators/require-permission.decorator';
@@ -20,6 +25,7 @@ import { PermissionGuard } from '../../../auth/guards/permission.guard';
 
 import { CreateWarehouseDto } from './dto/create-warehouse.dto';
 import { FreezeWarehouseDto } from './dto/freeze-warehouse.dto';
+import { ListWarehousesQueryDto } from './dto/list-warehouses-query.dto';
 import { UpdateWarehouseDto } from './dto/update-warehouse.dto';
 
 import { WarehousesService } from './warehouses.service';
@@ -53,15 +59,18 @@ export class WarehousesController {
   }
 
   /*
-   * This endpoint returns ALL restaurant warehouses,
-   * therefore tenant scope is required.
+   * Pending_Changes E2 — scoped list (tenant: all; branch user: the
+   * warehouses of their branches). Archived warehouses are hidden.
    */
   @Get()
   @RequirePermission('inv.warehouse.view', {
-    scope: 'tenant',
+    scope: 'any',
   })
-  getAllWarehouses(): Promise<Warehouse[]> {
-    return this.warehousesService.getAllWarehouses();
+  getAllWarehouses(
+    @Query() query: ListWarehousesQueryDto,
+    @CurrentDataScope() scope: DataScope,
+  ): Promise<Warehouse[]> {
+    return this.warehousesService.getAllWarehouses(scope, query);
   }
 
   /*
@@ -98,6 +107,20 @@ export class WarehousesController {
       updateWarehouseDto,
       currentUser,
     );
+  }
+
+  /*
+   * Pending_Changes A — { deleted: true } or { archived: true }.
+   */
+  @Delete(':id')
+  deleteWarehouse(
+    @Param('id', ParseUUIDPipe)
+    id: string,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+  ): Promise<DeleteOutcome> {
+    return this.warehousesService.deleteWarehouse(id, currentUser);
   }
 
   @Post(':id/freeze')

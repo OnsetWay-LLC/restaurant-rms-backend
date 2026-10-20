@@ -5,6 +5,7 @@ export interface HrPosition {
   reports_to_position_id: string | null;
   grade_level: number | null;
   active: boolean;
+  archived_at: Date | null;
   created_by: string | null;
   updated_by: string | null;
   created_at: Date;

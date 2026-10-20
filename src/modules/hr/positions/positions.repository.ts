@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { Knex } from 'knex';
 
 import { applyBranchScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
@@ -94,6 +95,23 @@ export class PositionsRepository {
     return result.rows.map((row) => row.id);
   }
 
+  transaction<T>(handler: (trx: Knex.Transaction) => Promise<T>): Promise<T> {
+    return this.databaseService.getConnection().transaction(handler);
+  }
+
+  async archive(
+    trx: Knex.Transaction,
+    id: string,
+    actorUserId: string,
+  ): Promise<void> {
+    await trx(TABLE_NAME).withSchema(APP_SCHEMA).where({ id }).update({
+      archived_at: trx.fn.now(),
+      active: false,
+      updated_at: trx.fn.now(),
+      updated_by: actorUserId,
+    });
+  }
+
   async getUsage(positionId: string): Promise<PositionUsage> {
     const knex = this.databaseService.getConnection();
 
@@ -123,7 +141,8 @@ export class PositionsRepository {
     const query = this.databaseService
       .getConnection()(TABLE_NAME)
       .withSchema(APP_SCHEMA)
-      .select('*');
+      .select('*')
+      .whereNull('archived_at');
 
     if (search) {
       query.whereILike('title', `%${search.replace(/[%_\\]/g, '\\$&')}%`);
@@ -138,7 +157,8 @@ export class PositionsRepository {
   async count(search: string | undefined): Promise<number> {
     const query = this.databaseService
       .getConnection()(TABLE_NAME)
-      .withSchema(APP_SCHEMA);
+      .withSchema(APP_SCHEMA)
+      .whereNull('archived_at');
 
     if (search) {
       query.whereILike('title', `%${search.replace(/[%_\\]/g, '\\$&')}%`);

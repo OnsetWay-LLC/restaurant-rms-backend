@@ -43,7 +43,7 @@ export class DepartmentsRepository {
     filters: DepartmentListFilters,
     scope: DataScope,
   ): Promise<OrgDepartmentView[]> {
-    const query = this.viewQuery();
+    const query = this.viewQuery().whereNull('d.archived_at');
 
     if (filters.branch_id) {
       const branchId = filters.branch_id;
@@ -111,6 +111,7 @@ export class DepartmentsRepository {
       .getConnection()(TABLE_NAME)
       .withSchema(APP_SCHEMA)
       .select('id')
+      .whereNull('archived_at')
       .whereRaw('lower(name) = lower(?)', [name]);
 
     if (branchId) {
@@ -203,6 +204,46 @@ export class DepartmentsRepository {
       .returning<OrgDepartment[]>('*');
 
     return department;
+  }
+
+  /*
+   * Pending_Changes A — what still uses the department.
+   */
+  async countInUse(
+    id: string,
+  ): Promise<{ sub_departments: number; positions: number }> {
+    const knex = this.databaseService.getConnection();
+
+    const [departments, positions]: unknown[] = await Promise.all([
+      knex(TABLE_NAME)
+        .withSchema(APP_SCHEMA)
+        .where({ parent_department_id: id })
+        .whereNull('archived_at')
+        .count('* as count'),
+      knex('hr_positions')
+        .withSchema(APP_SCHEMA)
+        .where({ department_id: id })
+        .whereNull('archived_at')
+        .count('* as count'),
+    ]);
+
+    return {
+      sub_departments: Number(
+        (departments as { count: string }[])[0]?.count ?? 0,
+      ),
+      positions: Number((positions as { count: string }[])[0]?.count ?? 0),
+    };
+  }
+
+  transaction<T>(handler: (trx: Knex.Transaction) => Promise<T>): Promise<T> {
+    return this.databaseService.getConnection().transaction(handler);
+  }
+
+  async archive(trx: Knex.Transaction, id: string): Promise<void> {
+    await trx(TABLE_NAME).withSchema(APP_SCHEMA).where({ id }).update({
+      archived_at: trx.fn.now(),
+      updated_at: trx.fn.now(),
+    });
   }
 
   private viewQuery(): Knex.QueryBuilder {

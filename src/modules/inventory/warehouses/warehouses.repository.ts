@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import type { Knex } from 'knex';
 
+import { applyBranchScope } from '../../../auth/authorization/data-scope';
+import type { DataScope } from '../../../auth/authorization/data-scope';
 import { DatabaseService } from '../../../database/database.service';
 import type {
   CreateWarehouseRecord,
@@ -49,21 +51,146 @@ export class WarehousesRepository {
         restaurant_profile_id: restaurantProfileId,
         is_system: false,
       })
+      .whereNull('archived_at')
       .count<{ count: string }[]>('* as count');
 
     return Number(result[0]?.count ?? 0);
   }
 
-  findAll(restaurantProfileId: string): Promise<Warehouse[]> {
+  /*
+   * Archived warehouses are hidden. Pending_Changes E2: branch filter
+   * and the caller's data scope (parent / system warehouses have no
+   * branch and need tenant scope).
+   */
+  async findAll(
+    restaurantProfileId: string,
+    filters: {
+      scope: DataScope;
+      branch_id?: string;
+      warehouse_type?: string;
+      include_system?: boolean;
+    },
+  ): Promise<Warehouse[]> {
     const knex = this.databaseService.getConnection();
 
-    return knex<Warehouse>('warehouses')
+    const query = knex('warehouses')
       .withSchema('app')
       .where({
         restaurant_profile_id: restaurantProfileId,
       })
+      .whereNull('archived_at');
+
+    if (filters.branch_id) {
+      query.where('branch_id', filters.branch_id);
+    }
+
+    if (filters.warehouse_type) {
+      query.where('warehouse_type', filters.warehouse_type);
+    }
+
+    if (filters.include_system === false) {
+      query.where('is_system', false);
+    }
+
+    applyBranchScope(query, 'branch_id', filters.scope);
+
+    if (!filters.scope.all_branches) {
+      query.whereNotNull('branch_id');
+    }
+
+    const rows: unknown = await query
       .orderBy('warehouse_type', 'asc')
       .orderBy('code', 'asc');
+
+    return rows as Warehouse[];
+  }
+
+  /*
+   * A3 — stock left in the warehouse (any item).
+   */
+  async hasStock(id: string): Promise<boolean> {
+    const row = await this.databaseService
+      .getConnection()('inv_stock_movements')
+      .withSchema('app')
+      .select('item_id')
+      .where({ warehouse_id: id })
+      .groupBy('item_id')
+      .havingRaw('SUM(qty_signed) <> 0')
+      .first<{ item_id: string } | undefined>();
+
+    return row !== undefined;
+  }
+
+  async hasOpenTransfers(id: string): Promise<boolean> {
+    const row = await this.databaseService
+      .getConnection()('trf_transfers')
+      .withSchema('app')
+      .select('id')
+      .where((builder) => {
+        void builder
+          .where('source_warehouse_id', id)
+          .orWhere('destination_warehouse_id', id);
+      })
+      .whereIn('status', [
+        'draft',
+        'pending_approval',
+        'approved',
+        'in_transit',
+      ])
+      .first<{ id: string } | undefined>();
+
+    return row !== undefined;
+  }
+
+  async hasOpenCount(id: string): Promise<boolean> {
+    const row = await this.databaseService
+      .getConnection()('inv_stock_counts')
+      .withSchema('app')
+      .select('id')
+      .where({ warehouse_id: id })
+      .whereIn('status', ['open'])
+      .first<{ id: string } | undefined>();
+
+    return row !== undefined;
+  }
+
+  /*
+   * Hard delete: its shelves and its links go with it. Throws a
+   * foreign key error (23503) when the warehouse or a shelf has history.
+   */
+  async deleteWithShelves(trx: Knex.Transaction, id: string): Promise<void> {
+    await trx('warehouse_supply_links')
+      .withSchema('app')
+      .where({ source_warehouse_id: id })
+      .orWhere({ target_warehouse_id: id })
+      .del();
+
+    await trx('whs_locations')
+      .withSchema('app')
+      .where({ warehouse_id: id })
+      .del();
+
+    await trx('warehouses').withSchema('app').where({ id }).del();
+  }
+
+  async archive(trx: Knex.Transaction, id: string): Promise<void> {
+    const now = new Date();
+
+    await trx('whs_locations')
+      .withSchema('app')
+      .where({ warehouse_id: id })
+      .whereNull('archived_at')
+      .update({ archived_at: now, is_active: false, updated_at: now });
+
+    await trx('inv_item_default_locations')
+      .withSchema('app')
+      .where({ warehouse_id: id })
+      .del();
+
+    await trx('warehouses')
+      .withSchema('app')
+      .where({ id })
+      .update({ archived_at: now, is_active: false, updated_at: now });
   }
 
   async create(

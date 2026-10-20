@@ -28,11 +28,13 @@ import { ListStockBalancesQueryDto } from './dto/list-stock-balances-query.dto';
 import { ListStockMovementsQueryDto } from './dto/list-stock-movements-query.dto';
 
 import { StockMovementsRepository } from './stock-movements.repository';
+import { SupplyLinksPolicyService } from '../warehouse-supply-links/supply-links-policy.service';
 
 import type {
   BatchRemainingRow,
   CreateStockMovementRecord,
   ItemBalanceResult,
+  ItemStockWarehouse,
   ItemValuationResult,
   LocationFilter,
   LockedItemRow,
@@ -314,6 +316,7 @@ export class StockMovementsService {
     private readonly uomConversionService: UomConversionService,
     private readonly inventoryPostingService: InventoryPostingService,
     private readonly reorderService: ReorderService,
+    private readonly supplyLinks: SupplyLinksPolicyService,
   ) {}
 
   /*
@@ -471,6 +474,10 @@ export class StockMovementsService {
             code: 'WAREHOUSE_FROZEN',
             message: 'Warehouse is frozen. Movements are not allowed.',
           });
+        }
+
+        if (warehouse.archived_at) {
+          throw this.warehouseArchived();
         }
 
         if (dto.from_location_id) {
@@ -1016,7 +1023,18 @@ export class StockMovementsService {
       });
     }
 
+    if (warehouse.archived_at) {
+      throw this.warehouseArchived();
+    }
+
     return warehouse;
+  }
+
+  private warehouseArchived(): ConflictException {
+    return new ConflictException({
+      code: 'WAREHOUSE_ARCHIVED',
+      message: 'This warehouse is archived. Movements are not allowed.',
+    });
   }
 
   /*
@@ -1169,6 +1187,26 @@ export class StockMovementsService {
    * FR-INV-002 — GET /inventory/items/:id/balance
    * The total covers only the warehouses visible in the user's scope.
    */
+  /*
+   * Pending_Changes E1 — GET /inventory/items/:id/warehouses
+   */
+  async getItemStockWarehouses(
+    itemId: string,
+    scope: DataScope,
+  ): Promise<ItemStockWarehouse[]> {
+    const item =
+      await this.stockMovementsRepository.findItemForMovement(itemId);
+
+    if (!item) {
+      throw new NotFoundException({
+        code: 'ITEM_NOT_FOUND',
+        message: 'Inventory item was not found.',
+      });
+    }
+
+    return this.stockMovementsRepository.findItemStockWarehouses(itemId, scope);
+  }
+
   async getItemBalance(
     itemId: string,
     scope: DataScope,
@@ -1439,6 +1477,15 @@ export class StockMovementsService {
       });
     }
 
+    /*
+     * Pending_Changes D7 — receiving from a supplier needs a supply link
+     * from that supplier (or "any supplier") to the warehouse.
+     */
+    await this.supplyLinks.assertSupplierLink(
+      supplier.id,
+      dto.warehouse_id as string,
+    );
+
     return supplier.id;
   }
 
@@ -1692,6 +1739,10 @@ export class StockMovementsService {
         code: 'WAREHOUSE_FROZEN',
         message: 'Warehouse is frozen. Movements are not allowed.',
       });
+    }
+
+    if (warehouse.archived_at) {
+      throw this.warehouseArchived();
     }
 
     /*

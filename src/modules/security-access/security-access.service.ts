@@ -23,15 +23,20 @@ import { EmailVerificationService } from '../../auth/services/email-verification
 import { PasswordService } from '../../auth/services/password.service';
 import { SecurityNotifierService } from '../../auth/services/security-notifier.service';
 
+import type { DeleteOutcome } from '../../common/database/hard-delete';
+import { normalizePhone } from '../../common/validation/phone';
+
 import { NotificationsService } from '../notifications/notifications.service';
 
 import type { AssignUserRoleDto } from './dto/assign-user-role.dto';
 import type { ChangePasswordDto } from './dto/change-password.dto';
+import type { CloneRoleDto } from './dto/clone-role.dto';
 import type { CreateRoleDto } from './dto/create-role.dto';
 import type { CreateSecurityUserDto } from './dto/create-security-user.dto';
 import type { ListSecurityUsersQueryDto } from './dto/list-security-users-query.dto';
 import type { ListUserRolesQueryDto } from './dto/list-user-roles-query.dto';
 import type { UpdateRoleParentDto } from './dto/update-role-parent.dto';
+import type { UpdateRoleDto } from './dto/update-role.dto';
 import type { UpdateRolePermissionsDto } from './dto/update-role-permissions.dto';
 import type { UpdateSecurityUserDto } from './dto/update-security-user.dto';
 
@@ -184,7 +189,7 @@ export class SecurityAccessService {
   ): Promise<CreatedSecurityUser> {
     const username = dto.username.trim();
     const email = dto.email.trim().toLowerCase();
-    const phone = dto.phone ? dto.phone.trim() : null;
+    const phone = normalizePhone(dto.phone) ?? null;
 
     if (await this.repository.userExistsByField('username', username)) {
       throw this.usernameExists();
@@ -314,6 +319,21 @@ export class SecurityAccessService {
         code: 'SEC_SELF_STATUS_CHANGE_DENIED',
         message: 'You cannot change the status of your own account.',
       });
+    }
+
+    if (current.archived_at) {
+      throw new ConflictException({
+        code: 'USER_ARCHIVED',
+        message: 'This user is archived.',
+      });
+    }
+
+    if (
+      dto.status !== undefined &&
+      dto.status !== 'active' &&
+      current.status === 'active'
+    ) {
+      await this.assertNotLastOwner(userId);
     }
 
     if (dto.default_branch_id) {
@@ -447,7 +467,7 @@ export class SecurityAccessService {
    */
   private notifyRoleChanged(
     role: { id: string; code: string; name: string },
-    change: 'permissions' | 'parent',
+    change: 'permissions' | 'parent' | 'details' | 'deleted',
     actorUserId: string,
   ): Promise<void> {
     return this.notifications.notifySafe({
@@ -627,6 +647,285 @@ export class SecurityAccessService {
     };
   }
 
+  /*
+   * ============================================
+   * Pending_Changes F — owner-made roles
+   * ============================================
+   */
+
+  /*
+   * PATCH /security/roles/:id — name, description, requires_mfa.
+   */
+  async updateRole(roleId: string, dto: UpdateRoleDto, actorUserId: string) {
+    const role = await this.getEditableRole(roleId);
+
+    const changes: {
+      name?: string;
+      description?: string | null;
+      requires_mfa?: boolean;
+    } = {};
+
+    if (dto.name !== undefined && dto.name.trim() !== role.name) {
+      const name = dto.name.trim();
+      const sameName = await this.repository.findRoleByName(name);
+
+      if (sameName && sameName.id !== role.id) {
+        throw this.roleNameExists();
+      }
+
+      changes.name = name;
+    }
+
+    if (dto.description !== undefined) {
+      changes.description = dto.description?.trim() || null;
+    }
+
+    if (dto.requires_mfa !== undefined) {
+      changes.requires_mfa = dto.requires_mfa;
+    }
+
+    if (Object.keys(changes).length === 0) {
+      throw new BadRequestException({
+        code: 'NOTHING_TO_UPDATE',
+        message: 'No changes were provided.',
+      });
+    }
+
+    await this.repository.updateRoleDetails(role.id, changes, actorUserId);
+
+    await this.notifyRoleChanged(role, 'details', actorUserId);
+
+    return this.getRole(role.id);
+  }
+
+  /*
+   * POST /security/roles/:id/clone — "similar role" (F2). Any role can be
+   * the source (system or owner-made). The actor must already hold every
+   * permission the new role allows.
+   */
+  async cloneRole(
+    sourceRoleId: string,
+    dto: CloneRoleDto,
+    actorUserId: string,
+  ) {
+    const source = await this.repository.findRoleById(sourceRoleId);
+
+    if (!source || !source.is_active) {
+      throw new NotFoundException({
+        code: 'ROLE_NOT_FOUND',
+        message: 'Role was not found.',
+      });
+    }
+
+    const code = dto.code.trim().toUpperCase();
+    const name = dto.name.trim();
+
+    if (await this.repository.findRoleByCode(code)) {
+      throw new ConflictException({
+        code: 'ROLE_CODE_ALREADY_EXISTS',
+        message: 'A role with this code already exists.',
+      });
+    }
+
+    if (await this.repository.findRoleByName(name)) {
+      throw this.roleNameExists();
+    }
+
+    const effective = await this.getEffectiveRolePermissions(source.id);
+
+    const allowed = effective
+      .filter((permission) => permission.effect === 'allow')
+      .map((permission) => permission.code);
+
+    if (allowed.length > 0) {
+      const actorAuthorization =
+        await this.authorizationContextService.getContext(actorUserId);
+
+      this.assertActorHasPermissions(
+        actorAuthorization,
+        allowed,
+        'tenant',
+        null,
+        null,
+      );
+    }
+
+    let roleId: string;
+
+    try {
+      roleId = await this.repository.cloneRole(
+        source.id,
+        {
+          code,
+          name,
+          description: dto.description?.trim() ?? source.description ?? null,
+          requires_mfa: dto.requires_mfa ?? source.requires_mfa,
+          parent_role_id: source.parent_role_id,
+        },
+        actorUserId,
+      );
+    } catch (error) {
+      if (hasPostgresCode(error, '23505')) {
+        throw getConstraint(error).includes('name')
+          ? this.roleNameExists()
+          : new ConflictException({
+              code: 'ROLE_CODE_ALREADY_EXISTS',
+              message: 'A role with this code already exists.',
+            });
+      }
+
+      throw error;
+    }
+
+    return this.getRole(roleId);
+  }
+
+  /*
+   * DELETE /security/roles/:id (F3 / A3). System roles cannot be
+   * deleted. Refused while users hold it or other roles inherit it.
+   * Never assigned → deleted; assigned before → archived.
+   */
+  async deleteRole(
+    roleId: string,
+    actorUserId: string,
+  ): Promise<DeleteOutcome> {
+    const role = await this.getEditableRole(roleId, true);
+
+    if (!role.is_active) {
+      return { archived: true };
+    }
+
+    const usage = await this.repository.countRoleUsage(role.id);
+
+    if (usage.active_assignments > 0 || usage.child_roles > 0) {
+      throw new ConflictException({
+        code: 'ROLE_IN_USE',
+        message:
+          'Users still hold this role or other roles inherit it. Revoke or move them first.',
+        active_assignments: usage.active_assignments,
+        child_roles: usage.child_roles,
+      });
+    }
+
+    const deleted = await this.repository.deleteOrArchiveRole(
+      role.id,
+      usage.all_assignments > 0,
+      actorUserId,
+    );
+
+    await this.notifyRoleChanged(role, 'deleted', actorUserId);
+
+    return deleted ? { deleted: true } : { archived: true };
+  }
+
+  private async getEditableRole(roleId: string, allowInactive = false) {
+    const role = await this.repository.findRoleById(roleId);
+
+    if (!role || (!allowInactive && !role.is_active)) {
+      throw new NotFoundException({
+        code: 'ROLE_NOT_FOUND',
+        message: 'Role was not found.',
+      });
+    }
+
+    this.assertNotSystemRole(role);
+
+    return role;
+  }
+
+  /*
+   * F1 — system roles are fixed by the seed.
+   */
+  private assertNotSystemRole(role: { is_system_role: boolean }): void {
+    if (role.is_system_role) {
+      throw new ForbiddenException({
+        code: 'SYSTEM_ROLE_READONLY',
+        message:
+          'System roles cannot be changed or deleted. Use "similar role" to make an editable copy.',
+      });
+    }
+  }
+
+  private roleNameExists(): ConflictException {
+    return new ConflictException({
+      code: 'ROLE_NAME_ALREADY_EXISTS',
+      message: 'A role with this name already exists.',
+    });
+  }
+
+  /*
+   * ============================================
+   * Pending_Changes A — users
+   * ============================================
+   */
+
+  /*
+   * DELETE /security/users/:id. Not yourself, not the last owner.
+   * Never signed in → deleted; otherwise archived (terminated, roles
+   * ended, sessions revoked, hidden from the list).
+   */
+  async deleteUser(
+    userId: string,
+    actorUserId: string,
+  ): Promise<DeleteOutcome> {
+    if (userId === actorUserId) {
+      throw new ForbiddenException({
+        code: 'SEC_SELF_DELETE_DENIED',
+        message: 'You cannot delete your own account.',
+      });
+    }
+
+    const user = await this.repository.findUserArchiveInfo(userId);
+
+    if (!user) {
+      throw new NotFoundException({
+        code: 'USER_NOT_FOUND',
+        message: 'User was not found.',
+      });
+    }
+
+    if (user.archived_at) {
+      return { archived: true };
+    }
+
+    await this.assertNotLastOwner(userId);
+
+    return this.repository.transaction(async (trx) => {
+      if (
+        user.last_login_at === null &&
+        (await this.repository.tryDeleteUser(trx, userId))
+      ) {
+        return { deleted: true as const };
+      }
+
+      await this.repository.archiveUser(trx, userId, actorUserId);
+
+      await this.authSessionsRepository.revokeAllByUser(
+        userId,
+        actorUserId,
+        trx,
+      );
+
+      return { archived: true as const };
+    });
+  }
+
+  /*
+   * A3 — the restaurant always keeps at least one active owner.
+   */
+  private async assertNotLastOwner(userId: string): Promise<void> {
+    if (!(await this.repository.userHasActiveRole(userId, 'OWNER'))) {
+      return;
+    }
+
+    if ((await this.repository.countOtherActiveOwners(userId)) === 0) {
+      throw new ConflictException({
+        code: 'LAST_OWNER',
+        message: 'This is the last owner of the restaurant.',
+      });
+    }
+  }
+
   async updateRolePermissions(
     roleId: string,
     dto: UpdateRolePermissionsDto,
@@ -640,6 +939,8 @@ export class SecurityAccessService {
         message: 'Role was not found.',
       });
     }
+
+    this.assertNotSystemRole(role);
 
     /*
      * Current effective authority before the change.
@@ -764,6 +1065,8 @@ export class SecurityAccessService {
         message: 'Role was not found.',
       });
     }
+
+    this.assertNotSystemRole(role);
 
     if (!role.is_active) {
       throw new ConflictException({
@@ -1101,6 +1404,12 @@ export class SecurityAccessService {
         ...assignment,
         already_revoked: true,
       };
+    }
+
+    const assignedRole = await this.repository.findRoleById(assignment.role_id);
+
+    if (assignedRole?.code === 'OWNER') {
+      await this.assertNotLastOwner(userId);
     }
 
     /*

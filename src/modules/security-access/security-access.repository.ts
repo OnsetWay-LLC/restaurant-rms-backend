@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { Knex } from 'knex';
 
 import { DatabaseService } from '../../database/database.service';
+import { tryHardDelete } from '../../common/database/hard-delete';
 
 import type {
   CreateSecurityUserRecord,
@@ -52,6 +53,7 @@ const USER_PROFILE_COLUMNS = [
   'locked_until',
   'deactivated_at',
   'deactivated_reason',
+  'archived_at',
   'created_at',
   'updated_at',
 ] as const;
@@ -147,6 +149,215 @@ export class SecurityAccessRepository {
       .orderBy('p.code');
 
     return rows as RolePermissionRecord[];
+  }
+
+  /*
+   * Pending_Changes F — owner-made roles: edit, clone, delete.
+   */
+  async updateRoleDetails(
+    roleId: string,
+    data: {
+      name?: string;
+      description?: string | null;
+      requires_mfa?: boolean;
+    },
+    actorUserId: string,
+  ): Promise<void> {
+    await this.databaseService
+      .getConnection()('sec_roles')
+      .withSchema(APP_SCHEMA)
+      .where({ id: roleId })
+      .update({
+        ...data,
+        updated_by: actorUserId,
+        updated_at: new Date(),
+      });
+  }
+
+  async findRoleByName(name: string): Promise<SecurityRoleRecord | undefined> {
+    return this.databaseService
+      .getConnection()<SecurityRoleRecord>('sec_roles')
+      .withSchema(APP_SCHEMA)
+      .whereRaw('lower(name) = lower(?)', [name])
+      .first();
+  }
+
+  cloneRole(
+    sourceRoleId: string,
+    data: {
+      code: string;
+      name: string;
+      description: string | null;
+      requires_mfa: boolean;
+      parent_role_id: string | null;
+    },
+    actorUserId: string,
+  ): Promise<string> {
+    return this.databaseService.getConnection().transaction(async (trx) => {
+      const inserted: unknown = await trx('sec_roles')
+        .withSchema(APP_SCHEMA)
+        .insert({
+          ...data,
+          is_system_role: false,
+          is_active: true,
+          created_by: actorUserId,
+        })
+        .returning(['id']);
+
+      const roleId = (inserted as { id: string }[])[0].id;
+
+      await trx.raw(
+        `
+        INSERT INTO ${APP_SCHEMA}.sec_role_permissions
+          (role_id, permission_id, effect, created_by)
+        SELECT ?, permission_id, effect, ?
+        FROM ${APP_SCHEMA}.sec_role_permissions
+        WHERE role_id = ?
+        `,
+        [roleId, actorUserId, sourceRoleId],
+      );
+
+      return roleId;
+    });
+  }
+
+  async countRoleUsage(roleId: string): Promise<{
+    active_assignments: number;
+    all_assignments: number;
+    child_roles: number;
+  }> {
+    const knex = this.databaseService.getConnection();
+
+    const [active, all, children]: unknown[] = await Promise.all([
+      knex('sec_user_scope_assignments')
+        .withSchema(APP_SCHEMA)
+        .where({ role_id: roleId })
+        .whereNull('effective_to')
+        .count('* as count'),
+      knex('sec_user_scope_assignments')
+        .withSchema(APP_SCHEMA)
+        .where({ role_id: roleId })
+        .count('* as count'),
+      knex('sec_roles')
+        .withSchema(APP_SCHEMA)
+        .where({ parent_role_id: roleId, is_active: true })
+        .count('* as count'),
+    ]);
+
+    const toNumber = (rows: unknown): number =>
+      Number((rows as { count: string }[])[0]?.count ?? 0);
+
+    return {
+      active_assignments: toNumber(active),
+      all_assignments: toNumber(all),
+      child_roles: toNumber(children),
+    };
+  }
+
+  /*
+   * A role never assigned is deleted (its permission rows go with it);
+   * one with assignment history is archived (inactive, hidden).
+   */
+  deleteOrArchiveRole(
+    roleId: string,
+    hasHistory: boolean,
+    actorUserId: string,
+  ): Promise<boolean> {
+    return this.databaseService.getConnection().transaction(async (trx) => {
+      if (!hasHistory && (await tryHardDelete(trx, 'sec_roles', roleId))) {
+        return true;
+      }
+
+      await trx('sec_roles')
+        .withSchema(APP_SCHEMA)
+        .where({ id: roleId })
+        .update({
+          is_active: false,
+          archived_at: trx.fn.now(),
+          updated_by: actorUserId,
+          updated_at: trx.fn.now(),
+        });
+
+      return false;
+    });
+  }
+
+  /*
+   * A3 — other active users holding the OWNER role.
+   */
+  async countOtherActiveOwners(userId: string): Promise<number> {
+    const rows: unknown = await this.databaseService
+      .getConnection()('sec_user_scope_assignments as a')
+      .withSchema(APP_SCHEMA)
+      .innerJoin('sec_roles as r', 'r.id', 'a.role_id')
+      .innerJoin('sec_users as u', 'u.id', 'a.user_id')
+      .where('r.code', 'OWNER')
+      .whereNull('a.effective_to')
+      .where('u.status', 'active')
+      .whereNull('u.archived_at')
+      .whereNot('u.id', userId)
+      .countDistinct('u.id as count');
+
+    return Number((rows as { count: string }[])[0]?.count ?? 0);
+  }
+
+  async userHasActiveRole(userId: string, roleCode: string): Promise<boolean> {
+    const row: unknown = await this.databaseService
+      .getConnection()('sec_user_scope_assignments as a')
+      .withSchema(APP_SCHEMA)
+      .innerJoin('sec_roles as r', 'r.id', 'a.role_id')
+      .select('a.id')
+      .where('a.user_id', userId)
+      .where('r.code', roleCode)
+      .whereNull('a.effective_to')
+      .first();
+
+    return row !== undefined;
+  }
+
+  async findUserArchiveInfo(
+    userId: string,
+  ): Promise<
+    | { id: string; last_login_at: Date | null; archived_at: Date | null }
+    | undefined
+  > {
+    const row: unknown = await this.databaseService
+      .getConnection()('sec_users')
+      .withSchema(APP_SCHEMA)
+      .select('id', 'last_login_at', 'archived_at')
+      .where({ id: userId })
+      .first();
+
+    return row as
+      | { id: string; last_login_at: Date | null; archived_at: Date | null }
+      | undefined;
+  }
+
+  tryDeleteUser(trx: Knex.Transaction, userId: string): Promise<boolean> {
+    return tryHardDelete(trx, 'sec_users', userId);
+  }
+
+  async archiveUser(
+    trx: Knex.Transaction,
+    userId: string,
+    actorUserId: string,
+  ): Promise<void> {
+    const now = new Date();
+
+    await trx('sec_user_scope_assignments')
+      .withSchema(APP_SCHEMA)
+      .where({ user_id: userId })
+      .whereNull('effective_to')
+      .update({ effective_to: now, updated_by: actorUserId, updated_at: now });
+
+    await trx('sec_users').withSchema(APP_SCHEMA).where({ id: userId }).update({
+      status: 'terminated',
+      deactivated_at: now,
+      deactivated_reason: 'archived',
+      archived_at: now,
+      updated_by: actorUserId,
+      updated_at: now,
+    });
   }
 
   async findRoleByCode(code: string): Promise<SecurityRoleRecord | undefined> {
@@ -456,6 +667,8 @@ export class SecurityAccessRepository {
     query: Knex.QueryBuilder,
     filters: Pick<SecurityUserListFilters, 'search' | 'status'>,
   ): void {
+    query.whereNull('archived_at');
+
     if (filters.status !== undefined) {
       query.where('status', filters.status);
     }

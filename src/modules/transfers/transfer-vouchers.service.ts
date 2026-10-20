@@ -8,6 +8,7 @@ import Decimal from 'decimal.js';
 import type { Knex } from 'knex';
 
 import { assertBranchInScope } from '../../auth/authorization/data-scope';
+import { normalizePhone } from '../../common/validation/phone';
 import type { DataScope } from '../../auth/authorization/data-scope';
 import { StockMovementsService } from '../inventory/stock-movements/stock-movements.service';
 import type { StockMovement } from '../inventory/stock-movements/stock-movements.types';
@@ -396,7 +397,13 @@ export class TransferVouchersService {
     actorUserId: string,
     scope: DataScope,
   ): Promise<TransferDetail> {
-    await this.transfersService.getVisibleTransfer(id, scope);
+    const current = await this.transfersService.getVisibleTransfer(id, scope);
+
+    /*
+     * Pending_Changes D11 — returns and variance classification are
+     * done by the destination branch (the one that received).
+     */
+    assertBranchInScope(scope, current.destination_branch_id);
 
     await this.transfersRepository.transaction(async (trx) => {
       const transfer = await this.transfersService.lockInStatus(trx, id, [
@@ -477,7 +484,13 @@ export class TransferVouchersService {
     actorUserId: string,
     scope: DataScope,
   ): Promise<TransferDetail> {
-    await this.transfersService.getVisibleTransfer(id, scope);
+    const current = await this.transfersService.getVisibleTransfer(id, scope);
+
+    /*
+     * Pending_Changes D11 — returns and variance classification are
+     * done by the destination branch (the one that received).
+     */
+    assertBranchInScope(scope, current.destination_branch_id);
 
     await this.transfersRepository.transaction(async (trx) => {
       const transfer = await this.transfersService.lockInStatus(trx, id, [
@@ -948,6 +961,10 @@ export class TransferVouchersService {
 
     if (!dto) {
       return changes;
+    }
+
+    if (dto.driver_phone !== undefined) {
+      dto.driver_phone = normalizePhone(dto.driver_phone, 'driver_phone');
     }
 
     for (const field of [

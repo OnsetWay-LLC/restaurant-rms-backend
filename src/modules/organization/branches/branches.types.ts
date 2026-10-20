@@ -30,6 +30,8 @@ export interface Branch {
 
   status: BranchStatus;
 
+  archived_at: Date | null;
+
   created_at: Date;
 
   updated_at: Date;

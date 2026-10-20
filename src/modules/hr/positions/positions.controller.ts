@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -100,6 +101,23 @@ export class PositionsController {
       dto,
       currentUser.claims.sub,
     );
+  }
+
+  /*
+   * Pending_Changes A — { deleted: true } or { archived: true }.
+   */
+  @Delete('positions/:id')
+  @RequirePermission('hr.position.update', {
+    scope: 'tenant',
+  })
+  deletePosition(
+    @Param('id', ParseUUIDPipe)
+    id: string,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+  ) {
+    return this.positionsService.deletePosition(id, currentUser.claims.sub);
   }
 
   /*

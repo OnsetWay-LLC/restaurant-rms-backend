@@ -12,6 +12,8 @@ import { RestaurantModule } from '../../organization/restaurant/restaurant.modul
 
 import { NotificationsCoreModule } from '../../notifications/notifications-core.module';
 
+import { SupplyLinksCoreModule } from '../warehouse-supply-links/supply-links-core.module';
+
 import { WarehousesController } from './warehouses.controller';
 
 import { WarehousesRepository } from './warehouses.repository';
@@ -31,6 +33,8 @@ import { WarehousesService } from './warehouses.service';
     AuthModule,
 
     NotificationsCoreModule,
+
+    SupplyLinksCoreModule,
   ],
 
   controllers: [WarehousesController],

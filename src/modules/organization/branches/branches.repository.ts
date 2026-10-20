@@ -52,6 +52,7 @@ export class BranchesRepository {
       .where({
         restaurant_profile_id: restaurantProfileId,
       })
+      .whereNull('archived_at')
       .count<{ count: string }[]>('* as count');
 
     return Number(result[0]?.count ?? 0);
@@ -65,6 +66,7 @@ export class BranchesRepository {
       .where({
         restaurant_profile_id: restaurantProfileId,
       })
+      .whereNull('archived_at')
       .orderBy('level_no', 'asc')
       .orderBy('code', 'asc');
   }
@@ -120,6 +122,58 @@ export class BranchesRepository {
         is_head_office: true,
       })
       .first();
+  }
+
+  /*
+   * Pending_Changes A — what still lives in the branch.
+   */
+  async countDependents(id: string): Promise<{
+    child_branches: number;
+    warehouses: number;
+    active_employees: number;
+  }> {
+    const knex = this.databaseService.getConnection();
+
+    const count = async (query: Knex.QueryBuilder): Promise<number> => {
+      const rows: unknown = await query.count('* as count');
+
+      return Number((rows as { count: string }[])[0]?.count ?? 0);
+    };
+
+    const [childBranches, warehouses, activeEmployees] = await Promise.all([
+      count(
+        knex('branches')
+          .withSchema('app')
+          .where({ parent_branch_id: id })
+          .whereNull('archived_at'),
+      ),
+      count(
+        knex('warehouses')
+          .withSchema('app')
+          .where({ branch_id: id })
+          .whereNull('archived_at'),
+      ),
+      count(
+        knex('hr_employees')
+          .withSchema('app')
+          .where({ branch_id: id })
+          .whereNot({ employment_status: 'terminated' }),
+      ),
+    ]);
+
+    return {
+      child_branches: childBranches,
+      warehouses,
+      active_employees: activeEmployees,
+    };
+  }
+
+  async archive(trx: Knex.Transaction, id: string): Promise<void> {
+    await trx('branches').withSchema('app').where({ id }).update({
+      status: 'inactive',
+      archived_at: trx.fn.now(),
+      updated_at: trx.fn.now(),
+    });
   }
 
   async create(

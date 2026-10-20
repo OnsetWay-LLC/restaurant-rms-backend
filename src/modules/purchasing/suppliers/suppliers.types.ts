@@ -14,6 +14,7 @@ export interface Supplier {
   status: SupplierStatus;
   blacklist_reason: string | null;
   payable_account_id: string | null;
+  archived_at: Date | null;
   created_at: Date;
   created_by: string | null;
   updated_at: Date | null;

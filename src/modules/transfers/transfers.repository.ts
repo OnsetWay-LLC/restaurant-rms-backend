@@ -203,6 +203,7 @@ export class TransfersRepository {
         'status',
         'is_system',
         'storage_kind',
+        'archived_at',
       )
       .where({ id })
       .first();

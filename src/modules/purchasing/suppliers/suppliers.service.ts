@@ -6,6 +6,9 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 
+import { tryHardDelete } from '../../../common/database/hard-delete';
+import type { DeleteOutcome } from '../../../common/database/hard-delete';
+import { normalizePhone } from '../../../common/validation/phone';
 import { SupplierAccountsService } from '../../accounting/inventory-posting/supplier-accounts.service';
 
 import type { CreateSupplierDto } from './dto/create-supplier.dto';
@@ -88,7 +91,7 @@ export class SuppliersService {
             code: await this.suppliersRepository.nextCode(trx),
             name: dto.name.trim(),
             tax_registration_no: clean(dto.tax_registration_no),
-            phone: clean(dto.phone),
+            phone: normalizePhone(dto.phone) ?? null,
             email: clean(dto.email),
             payment_terms_days: dto.payment_terms_days ?? 0,
             category: clean(dto.category),
@@ -116,12 +119,23 @@ export class SuppliersService {
     dto: UpdateSupplierDto,
     actorUserId: string,
   ): Promise<SupplierView> {
+    if (dto.phone !== undefined) {
+      dto.phone = normalizePhone(dto.phone);
+    }
+
     try {
       await this.suppliersRepository.transaction(async (trx) => {
         const supplier = await this.suppliersRepository.lockById(trx, id);
 
         if (!supplier) {
           throw this.supplierNotFound();
+        }
+
+        if (supplier.archived_at) {
+          throw new ConflictException({
+            code: 'SUPPLIER_ARCHIVED',
+            message: 'This supplier is archived.',
+          });
         }
 
         const changes: Record<string, unknown> = {};
@@ -205,6 +219,45 @@ export class SuppliersService {
     }
 
     return this.getSupplier(id);
+  }
+
+  /*
+   * Pending_Changes A — DELETE /purchasing/suppliers/:id.
+   * Never used → deleted (with its unused payable sub-account and its
+   * supply links); has receipts / vouchers → archived (status inactive,
+   * hidden from lists, its supply links removed).
+   */
+  deleteSupplier(id: string, actorUserId: string): Promise<DeleteOutcome> {
+    return this.suppliersRepository.transaction(async (trx) => {
+      const supplier = await this.suppliersRepository.lockById(trx, id);
+
+      if (!supplier) {
+        throw this.supplierNotFound();
+      }
+
+      if (supplier.archived_at) {
+        return { archived: true as const };
+      }
+
+      if (await tryHardDelete(trx, 'pur_suppliers', id)) {
+        if (supplier.payable_account_id) {
+          await tryHardDelete(trx, 'acc_accounts', supplier.payable_account_id);
+        }
+
+        return { deleted: true as const };
+      }
+
+      await this.suppliersRepository.update(trx, id, {
+        status: 'inactive',
+        archived_at: trx.fn.now(),
+        updated_at: trx.fn.now(),
+        updated_by: actorUserId,
+      });
+
+      await this.suppliersRepository.deleteSupplyLinks(trx, id);
+
+      return { archived: true as const };
+    });
   }
 
   private mapUniqueError(error: unknown): unknown {

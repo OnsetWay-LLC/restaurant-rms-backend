@@ -12,6 +12,8 @@ import {
   isBranchInScope,
 } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
+import { tryHardDelete } from '../../../common/database/hard-delete';
+import type { DeleteOutcome } from '../../../common/database/hard-delete';
 
 import type { CreateLocationDto } from './dto/create-location.dto';
 import type { LocationBalancesQueryDto } from './dto/location-balances-query.dto';
@@ -114,6 +116,13 @@ export class LocationsService {
           throw this.locationNotFound();
         }
 
+        if (location.archived_at) {
+          throw new ConflictException({
+            code: 'LOCATION_ARCHIVED',
+            message: 'This shelf is archived.',
+          });
+        }
+
         const changes: Record<string, unknown> = {};
 
         if (dto.code !== undefined) {
@@ -171,6 +180,66 @@ export class LocationsService {
 
       throw error;
     }
+  }
+
+  /*
+   * Pending_Changes A — DELETE /inventory/locations/:id.
+   * Empty shelf only. Never used → deleted; has movements / counts →
+   * archived (hidden, no longer a default shelf).
+   */
+  async deleteLocation(
+    id: string,
+    actorUserId: string,
+    scope: DataScope,
+  ): Promise<DeleteOutcome> {
+    const current = await this.locationsRepository.findById(id);
+
+    if (!current) {
+      throw this.locationNotFound();
+    }
+
+    const warehouse = await this.getWarehouse(current.warehouse_id, scope);
+
+    this.assertNotSystem(warehouse);
+
+    if (current.archived_at) {
+      return { archived: true };
+    }
+
+    return this.locationsRepository.transaction(async (trx) => {
+      const location = await this.locationsRepository.lockById(trx, id);
+
+      if (!location) {
+        throw this.locationNotFound();
+      }
+
+      const qty = new Decimal(
+        await this.locationsRepository.sumAtLocation(trx, id),
+      );
+
+      if (!qty.isZero()) {
+        throw new ConflictException({
+          code: 'LOCATION_HAS_STOCK',
+          message: 'Move the stock to another shelf first.',
+          qty_on_hand: qty.toFixed(4),
+        });
+      }
+
+      await this.locationsRepository.deleteDefaultsOfLocation(trx, id);
+
+      if (await tryHardDelete(trx, 'whs_locations', id)) {
+        return { deleted: true as const };
+      }
+
+      await this.locationsRepository.update(trx, id, {
+        archived_at: trx.fn.now(),
+        is_active: false,
+        updated_at: trx.fn.now(),
+        updated_by: actorUserId,
+      });
+
+      return { archived: true as const };
+    });
   }
 
   /*

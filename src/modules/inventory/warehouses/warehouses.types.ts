@@ -47,6 +47,8 @@ export interface Warehouse {
 
   is_system: boolean;
 
+  archived_at: Date | null;
+
   created_at: Date;
 
   updated_at: Date;

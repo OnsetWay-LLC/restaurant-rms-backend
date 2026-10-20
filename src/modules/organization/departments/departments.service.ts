@@ -7,6 +7,8 @@ import {
 
 import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
+import { tryHardDelete } from '../../../common/database/hard-delete';
+import type { DeleteOutcome } from '../../../common/database/hard-delete';
 
 import { CreateDepartmentDto } from './dto/create-department.dto';
 import { ListDepartmentsQueryDto } from './dto/list-departments-query.dto';
@@ -223,10 +225,50 @@ export class DepartmentsService {
     return view;
   }
 
+  /*
+   * Pending_Changes A — DELETE /org/departments/:id.
+   * Its sub-departments and positions must go first. Never used →
+   * deleted; has history → archived.
+   */
+  async deleteDepartment(id: string): Promise<DeleteOutcome> {
+    const department = await this.departmentsRepository.findById(id);
+
+    if (!department) {
+      throw new NotFoundException({
+        code: 'DEPARTMENT_NOT_FOUND',
+        message: 'Department was not found.',
+      });
+    }
+
+    if (department.archived_at) {
+      return { archived: true };
+    }
+
+    const inUse = await this.departmentsRepository.countInUse(id);
+
+    if (inUse.sub_departments > 0 || inUse.positions > 0) {
+      throw new ConflictException({
+        code: 'DEPARTMENT_IN_USE',
+        message: 'Delete or move its sub-departments and positions first.',
+        ...inUse,
+      });
+    }
+
+    return this.departmentsRepository.transaction(async (trx) => {
+      if (await tryHardDelete(trx, 'org_departments', id)) {
+        return { deleted: true as const };
+      }
+
+      await this.departmentsRepository.archive(trx, id);
+
+      return { archived: true as const };
+    });
+  }
+
   private async getParent(parentId: string): Promise<OrgDepartment> {
     const parent = await this.departmentsRepository.findById(parentId);
 
-    if (!parent) {
+    if (!parent || parent.archived_at) {
       throw new UnprocessableEntityException({
         code: 'PARENT_DEPARTMENT_NOT_FOUND',
         message: 'Parent department was not found.',

@@ -67,6 +67,7 @@ export class LocationsRepository {
         'l.id',
       )
       .where('l.warehouse_id', warehouseId)
+      .whereNull('l.archived_at')
       .select('l.*')
       .select(
         this.knex.raw('COALESCE(SUM(m.qty_signed), 0)::text AS qty_on_hand'),

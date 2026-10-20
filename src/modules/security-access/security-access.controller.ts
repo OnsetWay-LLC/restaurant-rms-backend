@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Headers,
   HttpCode,
@@ -24,10 +25,12 @@ import { PermissionGuard } from '../../auth/guards/permission.guard';
 
 import { AssignUserRoleDto } from './dto/assign-user-role.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { CloneRoleDto } from './dto/clone-role.dto';
 import { CreateRoleDto } from './dto/create-role.dto';
 import { CreateSecurityUserDto } from './dto/create-security-user.dto';
 import { ListSecurityUsersQueryDto } from './dto/list-security-users-query.dto';
 import { ListUserRolesQueryDto } from './dto/list-user-roles-query.dto';
+import { UpdateRoleDto } from './dto/update-role.dto';
 import { UpdateRoleParentDto } from './dto/update-role-parent.dto';
 import { UpdateRolePermissionsDto } from './dto/update-role-permissions.dto';
 import { UpdateSecurityUserDto } from './dto/update-security-user.dto';
@@ -75,6 +78,73 @@ export class SecurityAccessController {
     dto: CreateRoleDto,
   ) {
     return this.securityAccessService.createRole(dto);
+  }
+
+  /*
+   * Pending_Changes F — owner-made roles only (403 SYSTEM_ROLE_READONLY).
+   */
+  @Patch('roles/:id')
+  @RequirePermission('sec.role.update', {
+    scope: 'tenant',
+  })
+  updateRole(
+    @Param('id', ParseUUIDPipe)
+    id: string,
+
+    @Body()
+    dto: UpdateRoleDto,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+  ) {
+    return this.securityAccessService.updateRole(
+      id,
+      dto,
+      currentUser.claims.sub,
+    );
+  }
+
+  /*
+   * Pending_Changes F2 — "similar role": copy any role into a new
+   * editable one.
+   */
+  @Post('roles/:id/clone')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermission('sec.role.create', {
+    scope: 'tenant',
+  })
+  cloneRole(
+    @Param('id', ParseUUIDPipe)
+    id: string,
+
+    @Body()
+    dto: CloneRoleDto,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+  ) {
+    return this.securityAccessService.cloneRole(
+      id,
+      dto,
+      currentUser.claims.sub,
+    );
+  }
+
+  /*
+   * Pending_Changes A / F3 — { deleted: true } or { archived: true }.
+   */
+  @Delete('roles/:id')
+  @RequirePermission('sec.role.update', {
+    scope: 'tenant',
+  })
+  deleteRole(
+    @Param('id', ParseUUIDPipe)
+    id: string,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+  ) {
+    return this.securityAccessService.deleteRole(id, currentUser.claims.sub);
   }
 
   @Put('roles/:id/permissions')
@@ -175,6 +245,26 @@ export class SecurityAccessController {
       userId,
       dto,
       idempotencyKey,
+      currentUser.claims.sub,
+    );
+  }
+
+  /*
+   * Pending_Changes A — { deleted: true } or { archived: true }.
+   */
+  @Delete('users/:id')
+  @RequirePermission('sec.user.update', {
+    scope: 'tenant',
+  })
+  deleteUser(
+    @Param('id', ParseUUIDPipe)
+    userId: string,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+  ) {
+    return this.securityAccessService.deleteUser(
+      userId,
       currentUser.claims.sub,
     );
   }

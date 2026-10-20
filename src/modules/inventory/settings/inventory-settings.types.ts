@@ -16,6 +16,12 @@ export interface InventorySettings {
    */
   near_expiry_alert_days: number;
 
+  /*
+   * Pending_Changes D1 — changed with PUT
+   * /inventory/warehouse-supply-links/mode.
+   */
+  supply_link_mode: 'automatic' | 'manual';
+
   updated_at: Date | null;
   updated_by: string | null;
 }

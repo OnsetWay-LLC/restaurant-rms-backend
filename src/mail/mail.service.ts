@@ -6,9 +6,19 @@ import {
 
 import { ConfigService } from '@nestjs/config';
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import * as nodemailer from 'nodemailer';
 
 import type { Transporter } from 'nodemailer';
+
+import { DatabaseService } from '../database/database.service';
+
+import { LOGO_CID, renderMailLayout } from './mail-layout';
+import type { MailLayoutInput } from './mail-layout';
+
+const LOGO_PATH = join(process.cwd(), 'assets', 'email', 'onset-way-logo.png');
 
 @Injectable()
 export class MailService {
@@ -35,7 +45,78 @@ export class MailService {
     );
   }
 
-  constructor(private readonly configService: ConfigService) {}
+  private logo: Buffer | null | undefined;
+
+  constructor(
+    private readonly configService: ConfigService,
+    private readonly databaseService: DatabaseService,
+  ) {}
+
+  /*
+   * The logo file ships with the backend (assets/email). Read once;
+   * a missing file only drops the image (text brand instead).
+   */
+  private getLogo(): Buffer | null {
+    if (this.logo === undefined) {
+      try {
+        this.logo = readFileSync(LOGO_PATH);
+      } catch {
+        this.logger.warn(`Email logo not found at ${LOGO_PATH}`);
+        this.logo = null;
+      }
+    }
+
+    return this.logo;
+  }
+
+  private async getRestaurantName(): Promise<string> {
+    try {
+      const row: unknown = await this.databaseService
+        .getConnection()('restaurant_profile')
+        .withSchema('app')
+        .select('name')
+        .first();
+
+      const name = (row as { name?: string } | undefined)?.name?.trim();
+
+      return name || 'Onset Way';
+    } catch {
+      return 'Onset Way';
+    }
+  }
+
+  /*
+   * One branded layout for every email (Pending_Changes C).
+   */
+  private async send(
+    to: string,
+    subject: string,
+    text: string,
+    layout: Omit<MailLayoutInput, 'restaurantName'>,
+  ): Promise<void> {
+    const transporter = this.createTransporter();
+    const from = this.getFromAddress();
+    const restaurantName = await this.getRestaurantName();
+    const logo = this.getLogo();
+
+    await transporter.sendMail({
+      from,
+      to,
+      subject: `${restaurantName} - ${subject}`,
+      text,
+      html: renderMailLayout({ ...layout, restaurantName }, logo !== null),
+      attachments: logo
+        ? [
+            {
+              filename: 'onset-way-logo.png',
+              content: logo,
+              cid: LOGO_CID,
+              contentType: 'image/png',
+            },
+          ]
+        : [],
+    });
+  }
 
   private createTransporter(): Transporter {
     const host = this.configService.get<string>('SMTP_HOST');
@@ -88,48 +169,20 @@ export class MailService {
     expiresInMinutes: number,
   ): Promise<void> {
     try {
-      const transporter = this.createTransporter();
-
-      await transporter.sendMail({
-        from: this.getFromAddress(),
-
-        to: email,
-
-        subject: 'Onset Way - Verification Code',
-
-        text:
-          `Your verification code is ${code}. ` +
+      await this.send(
+        email,
+        'Verification Code',
+        `Your verification code is ${code}. ` +
           `It expires in ${expiresInMinutes} minutes.`,
-
-        html: `
-          <div style="font-family: Arial, sans-serif;">
-            <h2>Onset Way Restaurant</h2>
-
-            <p>Your verification code is:</p>
-
-            <div
-              style="
-                font-size: 32px;
-                font-weight: bold;
-                letter-spacing: 8px;
-                margin: 24px 0;
-              "
-            >
-              ${code}
-            </div>
-
-            <p>
-              This code expires in
-              ${expiresInMinutes} minutes.
-            </p>
-
-            <p>
-              If you did not attempt to sign in,
-              ignore this email.
-            </p>
-          </div>
-        `,
-      });
+        {
+          title: 'Your verification code',
+          intro: 'Use this code to finish signing in:',
+          code,
+          note:
+            `This code expires in ${expiresInMinutes} minutes. ` +
+            'If you did not try to sign in, ignore this email and consider changing your password.',
+        },
+      );
     } catch (error) {
       this.logDeliveryError('SMTP', error);
 
@@ -151,48 +204,21 @@ export class MailService {
     expiresInHours: number,
   ): Promise<void> {
     try {
-      const transporter = this.createTransporter();
-
-      await transporter.sendMail({
-        from: this.getFromAddress(),
-
-        to: email,
-
-        subject: 'Onset Way - Verify Your Email',
-
-        text:
-          `Verify your email using this link: ${verifyUrl}. ` +
+      await this.send(
+        email,
+        'Verify Your Email',
+        `Verify your email using this link: ${verifyUrl}. ` +
           `It expires in ${expiresInHours} hours.`,
-
-        html: `
-          <div style="font-family: Arial, sans-serif;">
-            <h2>Onset Way Restaurant</h2>
-
-            <p>
-              An account was created for you. Please verify your email
-              address to activate sign-in.
-            </p>
-
-            <p>
-              <a
-                href="${verifyUrl}"
-                style="
-                  display: inline-block;
-                  padding: 12px 20px;
-                  background: #B45309;
-                  color: #ffffff;
-                  text-decoration: none;
-                  border-radius: 6px;
-                "
-              >
-                Verify Email
-              </a>
-            </p>
-
-            <p>This link expires in ${expiresInHours} hours.</p>
-          </div>
-        `,
-      });
+        {
+          title: 'Verify your email',
+          intro:
+            'An account was created for you. Please verify your email address to activate sign-in.',
+          button: { label: 'Verify Email', url: verifyUrl },
+          note: `This link expires in ${expiresInHours} hours.`,
+          footerNote:
+            'If you were not expecting this account, you can ignore this email.',
+        },
+      );
     } catch (error) {
       this.logDeliveryError('SMTP', error);
 
@@ -210,55 +236,20 @@ export class MailService {
     expiresInMinutes: number,
   ): Promise<void> {
     try {
-      const transporter = this.createTransporter();
-
-      await transporter.sendMail({
-        from: this.getFromAddress(),
-
-        to: email,
-
-        subject: 'Onset Way - Reset Your Password',
-
-        text:
-          `Reset your password using this link: ${resetUrl}. ` +
+      await this.send(
+        email,
+        'Reset Your Password',
+        `Reset your password using this link: ${resetUrl}. ` +
           `It expires in ${expiresInMinutes} minutes.`,
-
-        html: `
-          <div style="font-family: Arial, sans-serif;">
-            <h2>Onset Way Restaurant</h2>
-
-            <p>
-              We received a request to reset your password.
-            </p>
-
-            <p>
-              <a
-                href="${resetUrl}"
-                style="
-                  display: inline-block;
-                  padding: 12px 20px;
-                  background: #B45309;
-                  color: #ffffff;
-                  text-decoration: none;
-                  border-radius: 6px;
-                "
-              >
-                Reset Password
-              </a>
-            </p>
-
-            <p>
-              This link expires in
-              ${expiresInMinutes} minutes.
-            </p>
-
-            <p>
-              If you did not request this,
-              ignore this email.
-            </p>
-          </div>
-        `,
-      });
+        {
+          title: 'Reset your password',
+          intro: 'We received a request to reset your password.',
+          button: { label: 'Reset Password', url: resetUrl },
+          note:
+            `This link expires in ${expiresInMinutes} minutes. ` +
+            'If you did not request this, ignore this email; your password stays the same.',
+        },
+      );
     } catch (error) {
       this.logDeliveryError('SMTP', error);
 

@@ -4,6 +4,7 @@ export interface OrgDepartment {
   name: string;
   parent_department_id: string | null;
   manager_employee_id: string | null;
+  archived_at: Date | null;
   created_at: Date;
   updated_at: Date | null;
 }

@@ -309,6 +309,21 @@ export interface MovementWarehouseRow {
   branch_id: string | null;
   is_system: boolean;
   status: 'active' | 'frozen';
+  archived_at: Date | null;
+}
+
+/*
+ * Pending_Changes E1 — a warehouse that holds the item.
+ */
+export interface ItemStockWarehouse {
+  warehouse_id: string;
+  code: string;
+  name: string;
+  warehouse_type: string;
+  branch_id: string | null;
+  branch_name: string | null;
+  status: string;
+  qty_on_hand: string;
 }
 
 /*

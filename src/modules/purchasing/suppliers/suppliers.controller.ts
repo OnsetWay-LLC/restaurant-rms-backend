@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -22,6 +23,7 @@ import { ListSuppliersQueryDto } from './dto/list-suppliers-query.dto';
 import { UpdateSupplierDto } from './dto/update-supplier.dto';
 
 import { SuppliersService } from './suppliers.service';
+import type { DeleteOutcome } from '../../../common/database/hard-delete';
 
 import type { PaginatedSuppliers, SupplierView } from './suppliers.types';
 
@@ -69,5 +71,17 @@ export class SuppliersController {
       dto,
       currentUser.claims.sub,
     );
+  }
+
+  /*
+   * Pending_Changes A — { deleted: true } or { archived: true }.
+   */
+  @Delete(':id')
+  @RequirePermission('pur.supplier.update', { scope: 'tenant' })
+  deleteSupplier(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() currentUser: AuthenticatedUserContext,
+  ): Promise<DeleteOutcome> {
+    return this.suppliersService.deleteSupplier(id, currentUser.claims.sub);
   }
 }

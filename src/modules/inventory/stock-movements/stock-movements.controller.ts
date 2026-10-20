@@ -134,6 +134,24 @@ export class StockMovementsController {
   }
 
   /*
+   * Pending_Changes E1 — warehouses that hold this item (qty > 0, in
+   * the user's scope) with the balance, for the movement dropdown.
+   */
+  @Get('items/:id/warehouses')
+  @RequirePermission('inv.movement.view', {
+    scope: 'any',
+  })
+  getItemStockWarehouses(
+    @Param('id', ParseUUIDPipe)
+    itemId: string,
+
+    @CurrentDataScope()
+    scope: DataScope,
+  ) {
+    return this.stockMovementsService.getItemStockWarehouses(itemId, scope);
+  }
+
+  /*
    * FR-INV-002 — current balance of one item.
    */
   @Get('items/:id/balance')

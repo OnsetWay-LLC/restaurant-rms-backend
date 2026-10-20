@@ -4,6 +4,7 @@ export interface WarehouseLocation {
   code: string;
   name: string;
   is_active: boolean;
+  archived_at: Date | null;
   created_at: Date;
   created_by: string | null;
   updated_at: Date | null;

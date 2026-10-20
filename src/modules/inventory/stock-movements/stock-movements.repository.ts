@@ -12,6 +12,7 @@ import type {
   BatchCostRow,
   BatchRemainingRow,
   CreateStockMovementRecord,
+  ItemStockWarehouse,
   ItemWarehouseBalance,
   LockedItemRow,
   MovementBatchRow,
@@ -114,7 +115,7 @@ export class StockMovementsRepository {
   ): Promise<MovementWarehouseRow | undefined> {
     return trx<MovementWarehouseRow>('warehouses')
       .withSchema(APP_SCHEMA)
-      .select('id', 'branch_id', 'status', 'is_system')
+      .select('id', 'branch_id', 'status', 'is_system', 'archived_at')
       .where({ id: warehouseId })
       .first();
   }
@@ -638,6 +639,52 @@ export class StockMovementsRepository {
       .count<CountRow[]>('* as count');
 
     return Number(rows[0]?.count ?? 0);
+  }
+
+  /*
+   * Pending_Changes E1 — warehouses (in scope) where the item has stock,
+   * for the movement screen dropdown.
+   */
+  async findItemStockWarehouses(
+    itemId: string,
+    scope: DataScope,
+  ): Promise<ItemStockWarehouse[]> {
+    const query = this.databaseService
+      .getConnection()(`${TABLE_NAME} as m`)
+      .withSchema(APP_SCHEMA)
+      .innerJoin('warehouses as w', 'w.id', 'm.warehouse_id')
+      .leftJoin('branches as b', 'b.id', 'w.branch_id')
+      .select(
+        'w.id as warehouse_id',
+        'w.code',
+        'w.name',
+        'w.warehouse_type',
+        'w.branch_id',
+        'b.name as branch_name',
+        'w.status',
+      )
+      .sum('m.qty_signed as qty_on_hand')
+      .where('m.item_id', itemId)
+      .where('w.is_system', false)
+      .whereNull('w.archived_at');
+
+    applyBranchScope(query, 'w.branch_id', scope);
+
+    const rows: unknown = await query
+      .groupBy(
+        'w.id',
+        'w.code',
+        'w.name',
+        'w.warehouse_type',
+        'w.branch_id',
+        'b.name',
+        'w.status',
+      )
+      .havingRaw('SUM(m.qty_signed) > 0')
+      .orderBy('w.warehouse_type', 'asc')
+      .orderBy('w.code', 'asc');
+
+    return rows as ItemStockWarehouse[];
   }
 
   async findItemWarehouseBalances(

@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -26,6 +27,8 @@ import { CreateBranchDto } from './dto/create-branch.dto';
 import { UpdateBranchDto } from './dto/update-branch.dto';
 
 import type { AccessibleBranch, Branch } from './branches.types';
+
+import type { DeleteOutcome } from '../../../common/database/hard-delete';
 
 @Controller('organization/branches')
 @UseGuards(JwtAuthGuard, PermissionGuard)
@@ -115,5 +118,19 @@ export class BranchesController {
     updateBranchDto: UpdateBranchDto,
   ): Promise<Branch> {
     return this.branchesService.updateBranch(id, updateBranchDto);
+  }
+
+  /*
+   * Pending_Changes A — { deleted: true } or { archived: true }.
+   */
+  @Delete(':id')
+  @RequirePermission('org.branch.update', {
+    scope: 'tenant',
+  })
+  deleteBranch(
+    @Param('id', new ParseUUIDPipe())
+    id: string,
+  ): Promise<DeleteOutcome> {
+    return this.branchesService.deleteBranch(id);
   }
 }

@@ -29,6 +29,8 @@ import { LocationBalancesQueryDto } from './dto/location-balances-query.dto';
 import { SetDefaultLocationDto } from './dto/set-default-location.dto';
 import { UpdateLocationDto } from './dto/update-location.dto';
 
+import type { DeleteOutcome } from '../../../common/database/hard-delete';
+
 import { LocationsService } from './locations.service';
 
 import type {
@@ -88,6 +90,23 @@ export class LocationsController {
     return this.locationsService.updateLocation(
       id,
       dto,
+      currentUser.claims.sub,
+      scope,
+    );
+  }
+
+  /*
+   * Pending_Changes A — { deleted: true } or { archived: true }.
+   */
+  @Delete('locations/:id')
+  @RequirePermission('inv.warehouse.update', { scope: 'any' })
+  deleteLocation(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() currentUser: AuthenticatedUserContext,
+    @CurrentDataScope() scope: DataScope,
+  ): Promise<DeleteOutcome> {
+    return this.locationsService.deleteLocation(
+      id,
       currentUser.claims.sub,
       scope,
     );

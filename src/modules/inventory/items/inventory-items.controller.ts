@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -20,6 +21,7 @@ import { UpdateCostingMethodDto } from './dto/update-costing-method.dto';
 import { UpdateInventoryItemDto } from './dto/update-inventory-item.dto';
 
 import { InventoryItemsService } from './inventory-items.service';
+import type { DeleteOutcome } from '../../../common/database/hard-delete';
 
 import type {
   InventoryItem,
@@ -79,5 +81,18 @@ export class InventoryItemsController {
     @Body() dto: UpdateCostingMethodDto,
   ): Promise<InventoryItem> {
     return this.inventoryItemsService.updateCostingMethod(id, dto);
+  }
+
+  /*
+   * Pending_Changes A — { deleted: true } or { archived: true }.
+   */
+  @Delete(':id')
+  @RequirePermission('inv.item.configure', {
+    scope: 'tenant',
+  })
+  deleteItem(
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ): Promise<DeleteOutcome> {
+    return this.inventoryItemsService.deleteItem(id);
   }
 }
