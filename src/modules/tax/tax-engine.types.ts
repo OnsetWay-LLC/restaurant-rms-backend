@@ -5,7 +5,13 @@ import type { TaxBasis, TaxChannel, TaxTreatment } from './tax.types';
  * the order totals are rounded once (ROUND_HALF_UP, 2 decimals).
  */
 export type TaxGroupSource =
-  'line' | 'channel' | 'item_channel' | 'item' | 'combo' | 'category';
+  | 'line'
+  | 'channel'
+  | 'item_channel'
+  | 'item'
+  | 'combo_channel'
+  | 'combo'
+  | 'category';
 
 export interface ComputedLine {
   line_no: number;

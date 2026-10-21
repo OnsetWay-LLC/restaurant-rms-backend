@@ -506,6 +506,11 @@ export class TaxEngineService {
         row.tax_group_code,
       ]),
     );
+    const comboChannel = new Map(
+      (await this.repository.comboChannelGroups(comboIds, channel)).map(
+        (row) => [row.combo_id, row.tax_group_code],
+      ),
+    );
     const categories = new Map(
       (await this.repository.categories()).map((row) => [row.id, row]),
     );
@@ -560,8 +565,11 @@ export class TaxEngineService {
         }
 
         const category = fromCategory(combo.category_id);
+        const ownChannel = comboChannel.get(combo.id);
 
-        if (combo.default_tax_group_code)
+        if (ownChannel)
+          resolved = { code: ownChannel, source: 'combo_channel' };
+        else if (combo.default_tax_group_code)
           resolved = { code: combo.default_tax_group_code, source: 'combo' };
         else if (category) resolved = { code: category, source: 'category' };
       }

@@ -20,6 +20,14 @@ export interface CountRow {
   count: string;
 }
 
+function archivedFilter(
+  query: Knex.QueryBuilder,
+  status: 'active' | 'archived' | 'all',
+): void {
+  if (status === 'archived') void query.whereNotNull('archived_at');
+  else if (status !== 'all') void query.whereNull('archived_at');
+}
+
 @Injectable()
 export class PositionsRepository {
   constructor(private readonly databaseService: DatabaseService) {}
@@ -112,6 +120,17 @@ export class PositionsRepository {
     });
   }
 
+  async restore(id: string, actorUserId: string): Promise<void> {
+    const knex = this.databaseService.getConnection();
+
+    await knex(TABLE_NAME).withSchema(APP_SCHEMA).where({ id }).update({
+      archived_at: null,
+      active: true,
+      updated_at: knex.fn.now(),
+      updated_by: actorUserId,
+    });
+  }
+
   async getUsage(positionId: string): Promise<PositionUsage> {
     const knex = this.databaseService.getConnection();
 
@@ -137,12 +156,14 @@ export class PositionsRepository {
     search: string | undefined,
     limit: number,
     offset: number,
+    status: 'active' | 'archived' | 'all' = 'active',
   ): Promise<HrPosition[]> {
     const query = this.databaseService
       .getConnection()(TABLE_NAME)
       .withSchema(APP_SCHEMA)
-      .select('*')
-      .whereNull('archived_at');
+      .select('*');
+
+    archivedFilter(query, status);
 
     if (search) {
       query.whereILike('title', `%${search.replace(/[%_\\]/g, '\\$&')}%`);
@@ -154,11 +175,15 @@ export class PositionsRepository {
       .offset(offset)) as HrPosition[];
   }
 
-  async count(search: string | undefined): Promise<number> {
+  async count(
+    search: string | undefined,
+    status: 'active' | 'archived' | 'all' = 'active',
+  ): Promise<number> {
     const query = this.databaseService
       .getConnection()(TABLE_NAME)
-      .withSchema(APP_SCHEMA)
-      .whereNull('archived_at');
+      .withSchema(APP_SCHEMA);
+
+    archivedFilter(query, status);
 
     if (search) {
       query.whereILike('title', `%${search.replace(/[%_\\]/g, '\\$&')}%`);

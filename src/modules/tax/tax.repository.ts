@@ -351,7 +351,31 @@ export class TaxRepository {
         .where({ tax_group_id: id }),
     );
 
-    return { menu_items: items?.n ?? 0, channels: channels?.n ?? 0 };
+    /*
+     * Combos (default group or per channel) count as menu use too.
+     */
+    const combos = await first<{ n: number }>(
+      this.knex
+        .from(`${S}.mnu_combos as c`)
+        .select(this.knex.raw('count(*)::int as n'))
+        .whereNot('c.status', 'archived')
+        .andWhere((builder) => {
+          void builder
+            .where('c.default_tax_group_code', code)
+            .orWhereExists(
+              this.knex
+                .from(`${S}.mnu_combo_tax_groups as t`)
+                .select(this.knex.raw('1'))
+                .whereRaw('t.combo_id = c.id')
+                .andWhere('t.tax_group_code', code),
+            );
+        }),
+    );
+
+    return {
+      menu_items: (items?.n ?? 0) + (combos?.n ?? 0),
+      channels: channels?.n ?? 0,
+    };
   }
 
   /* ------------------------------ head office rates --------------- */
@@ -706,6 +730,14 @@ export class TaxRepository {
         .select('default_tax_group_code as tax_group_code')
         .where({ status: 'active' }),
     );
+    /*
+     * Combo groups per channel (menu v2) are checked like the others.
+     */
+    const comboChannels = await many<{ tax_group_code: string | null }>(
+      this.knex.from(`${S}.mnu_combo_tax_groups`).select('tax_group_code'),
+    );
+
+    combos.push(...comboChannels);
 
     return { categories, items, channels, combos };
   }

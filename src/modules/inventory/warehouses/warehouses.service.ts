@@ -202,6 +202,7 @@ export class WarehousesService {
       branch_id?: string;
       warehouse_type?: string;
       include_system?: boolean;
+      status?: 'active' | 'archived' | 'all';
     },
   ): Promise<Warehouse[]> {
     const restaurant = await this.restaurantService.getProfile();
@@ -289,6 +290,75 @@ export class WarehousesService {
 
       return deleted ? { deleted: true as const } : { archived: true as const };
     });
+  }
+
+  /*
+   * POST /inventory/warehouses/:id/restore — an archived warehouse comes
+   * back (active) with the shelves archived with it. Supply links are
+   * re-created in automatic mode; in manual mode they are added again
+   * by hand. Counts toward the warehouse limit.
+   */
+  async restoreWarehouse(
+    id: string,
+    currentUser: AuthenticatedUserContext,
+  ): Promise<Warehouse> {
+    const warehouse = await this.findWarehouseOrThrow(id);
+
+    this.assertPermission(
+      currentUser,
+      'inv.warehouse.update',
+      warehouse.branch_id,
+    );
+
+    if (!warehouse.archived_at) {
+      throw new ConflictException({
+        code: 'WAREHOUSE_NOT_ARCHIVED',
+        message: 'The warehouse is not archived.',
+      });
+    }
+
+    if (warehouse.branch_id) {
+      const branch = await this.branchesService.getBranchById(
+        warehouse.branch_id,
+      );
+
+      if ((branch as { archived_at?: Date | null }).archived_at) {
+        throw new ConflictException({
+          code: 'BRANCH_ARCHIVED',
+          message: 'Restore the branch of this warehouse first.',
+        });
+      }
+    }
+
+    const restaurant = await this.restaurantService.getProfile();
+    const archivedAt = warehouse.archived_at;
+
+    await this.databaseService.getConnection().transaction(async (trx) => {
+      const limits =
+        await this.instanceLimitsRepository.findByRestaurantProfileIdForUpdate(
+          restaurant.id,
+          trx,
+        );
+
+      if (
+        limits &&
+        (await this.warehousesRepository.countByRestaurant(
+          restaurant.id,
+          trx,
+        )) >= limits.warehouses_limit
+      ) {
+        throw new ForbiddenException({
+          code: 'ENTITLEMENT_EXCEEDED',
+          message: 'Warehouse limit has been reached',
+          limit: limits.warehouses_limit,
+        });
+      }
+
+      await this.warehousesRepository.restore(trx, id, archivedAt);
+      await this.supplyLinks.syncIfAutomatic(trx);
+    });
+
+    return this.findWarehouseOrThrow(id);
   }
 
   async getWarehouseById(

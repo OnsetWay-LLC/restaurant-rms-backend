@@ -1,5 +1,6 @@
 import { Type } from 'class-transformer';
 import {
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -26,4 +27,11 @@ export class ListPositionsQueryDto {
   @IsString()
   @MaxLength(100)
   search?: string;
+
+  /*
+   * active (default, not archived) | archived | all
+   */
+  @IsOptional()
+  @IsIn(['active', 'archived', 'all'])
+  status?: 'active' | 'archived' | 'all';
 }

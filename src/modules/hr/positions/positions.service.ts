@@ -162,9 +162,15 @@ export class PositionsService {
     const limit = query.limit ?? 20;
     const search = query.search?.trim() || undefined;
 
+    const status = query.status ?? 'active';
     const [items, total] = await Promise.all([
-      this.positionsRepository.findPage(search, limit, (page - 1) * limit),
-      this.positionsRepository.count(search),
+      this.positionsRepository.findPage(
+        search,
+        limit,
+        (page - 1) * limit,
+        status,
+      ),
+      this.positionsRepository.count(search, status),
     ]);
 
     return { items, total, page, limit };
@@ -246,6 +252,44 @@ export class PositionsService {
 
       return { archived: true as const };
     });
+  }
+
+  /*
+   * POST /hr/positions/:id/restore — an archived position comes back
+   * active. Its reports-to position must be active (restore it first).
+   */
+  async restorePosition(id: string, actorUserId: string): Promise<HrPosition> {
+    const position = await this.positionsRepository.findById(id);
+
+    if (!position) {
+      throw this.positionNotFound();
+    }
+
+    if (!position.archived_at) {
+      throw new ConflictException({
+        code: 'POSITION_NOT_ARCHIVED',
+        message: 'The position is not archived.',
+      });
+    }
+
+    if (position.reports_to_position_id) {
+      const parent = await this.positionsRepository.findById(
+        position.reports_to_position_id,
+      );
+
+      if (!parent || !parent.active) {
+        throw new ConflictException({
+          code: 'PARENT_POSITION_ARCHIVED',
+          message:
+            'The position it reports to is archived or inactive; restore it first or change reports_to_position_id.',
+          reports_to_position_id: position.reports_to_position_id,
+        });
+      }
+    }
+
+    await this.positionsRepository.restore(id, actorUserId);
+
+    return this.getPosition(id);
   }
 
   private positionNotFound(): NotFoundException {

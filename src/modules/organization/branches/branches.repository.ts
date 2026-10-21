@@ -58,6 +58,20 @@ export class BranchesRepository {
     return Number(result[0]?.count ?? 0);
   }
 
+  /*
+   * ACC-FX — a branch with journal lines keeps its currency.
+   */
+  async hasJournalLines(branchId: string): Promise<boolean> {
+    const row: unknown = await this.databaseService
+      .getConnection()
+      .from('app.acc_journal_lines')
+      .select('id')
+      .where('branch_id', branchId)
+      .first();
+
+    return Boolean(row);
+  }
+
   async findAll(restaurantProfileId: string): Promise<Branch[]> {
     const knex = this.databaseService.getConnection();
 

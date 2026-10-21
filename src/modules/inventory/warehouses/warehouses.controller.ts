@@ -123,6 +123,21 @@ export class WarehousesController {
     return this.warehousesService.deleteWarehouse(id, currentUser);
   }
 
+  /*
+   * Brings back an archived warehouse (?status=archived on the list).
+   */
+  @Post(':id/restore')
+  @HttpCode(HttpStatus.OK)
+  restoreWarehouse(
+    @Param('id', ParseUUIDPipe)
+    id: string,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+  ): Promise<Warehouse> {
+    return this.warehousesService.restoreWarehouse(id, currentUser);
+  }
+
   @Post(':id/freeze')
   @HttpCode(HttpStatus.OK)
   freezeWarehouse(

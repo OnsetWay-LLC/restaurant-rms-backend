@@ -19,4 +19,11 @@ export class ListWarehousesQueryDto {
   )
   @IsBoolean()
   include_system?: boolean;
+
+  /*
+   * active (default) | archived | all
+   */
+  @IsOptional()
+  @IsIn(['active', 'archived', 'all'])
+  status?: 'active' | 'archived' | 'all';
 }

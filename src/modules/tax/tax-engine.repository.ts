@@ -113,6 +113,24 @@ export class TaxEngineRepository {
     );
   }
 
+  /*
+   * Combo tax group per channel (menu v2, frontend issue 2.15).
+   */
+  comboChannelGroups(
+    ids: string[],
+    channel: string,
+  ): Promise<{ combo_id: string; tax_group_code: string }[]> {
+    if (ids.length === 0) return Promise.resolve([]);
+
+    return many(
+      this.knex
+        .from(`${S}.mnu_combo_tax_groups`)
+        .select('combo_id', 'tax_group_code')
+        .whereIn('combo_id', ids)
+        .andWhere({ channel }),
+    );
+  }
+
   categories(): Promise<
     {
       id: string;

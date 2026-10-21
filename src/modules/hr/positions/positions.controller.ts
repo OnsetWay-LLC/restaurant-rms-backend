@@ -104,6 +104,24 @@ export class PositionsController {
   }
 
   /*
+   * Brings back an archived position (?status=archived on the list).
+   */
+  @Post('positions/:id/restore')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('hr.position.update', {
+    scope: 'tenant',
+  })
+  restorePosition(
+    @Param('id', ParseUUIDPipe)
+    id: string,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+  ) {
+    return this.positionsService.restorePosition(id, currentUser.claims.sub);
+  }
+
+  /*
    * Pending_Changes A — { deleted: true } or { archived: true }.
    */
   @Delete('positions/:id')

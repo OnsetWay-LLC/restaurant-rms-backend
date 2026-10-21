@@ -69,16 +69,17 @@ export class WarehousesRepository {
       branch_id?: string;
       warehouse_type?: string;
       include_system?: boolean;
+      status?: 'active' | 'archived' | 'all';
     },
   ): Promise<Warehouse[]> {
     const knex = this.databaseService.getConnection();
 
-    const query = knex('warehouses')
-      .withSchema('app')
-      .where({
-        restaurant_profile_id: restaurantProfileId,
-      })
-      .whereNull('archived_at');
+    const query = knex('warehouses').withSchema('app').where({
+      restaurant_profile_id: restaurantProfileId,
+    });
+
+    if (filters.status === 'archived') query.whereNotNull('archived_at');
+    else if (filters.status !== 'all') query.whereNull('archived_at');
 
     if (filters.branch_id) {
       query.where('branch_id', filters.branch_id);
@@ -191,6 +192,31 @@ export class WarehousesRepository {
       .withSchema('app')
       .where({ id })
       .update({ archived_at: now, is_active: false, updated_at: now });
+  }
+
+  /*
+   * Brings back an archived warehouse with the shelves archived with it.
+   */
+  async restore(
+    trx: Knex.Transaction,
+    id: string,
+    archivedAt: Date,
+  ): Promise<void> {
+    const now = new Date();
+
+    await trx('whs_locations')
+      .withSchema('app')
+      .where({ warehouse_id: id, archived_at: archivedAt })
+      .update({ archived_at: null, is_active: true, updated_at: now });
+
+    await trx('warehouses')
+      .withSchema('app')
+      .where({ id })
+      .update({
+        archived_at: null,
+        is_active: trx.raw('frozen_at IS NULL'),
+        updated_at: now,
+      });
   }
 
   async create(

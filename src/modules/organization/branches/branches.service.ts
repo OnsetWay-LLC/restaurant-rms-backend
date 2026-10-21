@@ -353,6 +353,22 @@ export class BranchesService {
       updateData.currency_code = updateBranchDto.currency_code
         .trim()
         .toUpperCase();
+
+      /*
+       * ACC-FX (2026-10-21) — the branch's entries and stock costs are
+       * in its currency: it cannot change after the first journal line.
+       */
+      if (
+        updateData.currency_code !==
+          existingBranch.currency_code.toUpperCase() &&
+        (await this.branchesRepository.hasJournalLines(id))
+      ) {
+        throw new ConflictException({
+          code: 'BRANCH_CURRENCY_LOCKED',
+          message:
+            'The branch currency cannot change after journal entries were posted for it.',
+        });
+      }
     }
 
     if (updateBranchDto.timezone_code !== undefined) {
