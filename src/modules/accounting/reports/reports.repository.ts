@@ -162,6 +162,11 @@ export class ReportsRepository {
                   b.name              AS branch_name,
                   l.debit::text       AS debit,
                   l.credit::text      AS credit,
+                  l.currency_code,
+                  l.original_debit::text  AS original_debit,
+                  l.original_credit::text AS original_credit,
+                  l.fx_rate::text     AS fx_rate,
+                  e.fx_is_stale,
                   SUM(l.debit - l.credit) OVER (
                     ORDER BY e.entry_date, e.entry_number, l.line_no
                     ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW

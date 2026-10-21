@@ -1001,6 +1001,8 @@ export class PayrollService {
         description: `Payroll ${period}`,
         source_module: 'HRM',
         source_event_id: run.id,
+        /* ACC-FX: salaries are in the branch currency */
+        amounts_in: 'branch_currency',
         lines: entryLines,
       },
       actorUserId,

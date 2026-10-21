@@ -50,6 +50,15 @@ export class ListJournalEntriesQueryDto {
   @IsUUID()
   branch_id?: string;
 
+  /* ACC-FX: entries with a line in another currency / with an old rate */
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  has_fx?: 'true' | 'false';
+
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  fx_stale?: 'true' | 'false';
+
   /*
    * Range on entry_date (YYYY-MM-DD).
    */

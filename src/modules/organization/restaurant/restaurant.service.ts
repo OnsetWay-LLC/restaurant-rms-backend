@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -94,6 +95,22 @@ export class RestaurantService {
       updateData.currency_code = updateRestaurantDto.currency_code
         .trim()
         .toUpperCase();
+
+      /*
+       * BR-GEN-06 — the ledger currency cannot change after the first
+       * posted journal entry.
+       */
+      if (
+        existingRestaurant.currency_code.toUpperCase() !==
+          updateData.currency_code &&
+        (await this.restaurantRepository.hasPostedJournalEntries())
+      ) {
+        throw new ConflictException({
+          code: 'BASE_CURRENCY_LOCKED',
+          message:
+            'The restaurant currency cannot change after journal entries were posted.',
+        });
+      }
     }
 
     if (updateRestaurantDto.timezone !== undefined) {

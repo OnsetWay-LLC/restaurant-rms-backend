@@ -47,6 +47,9 @@ export interface JournalEntry {
   reversed_at: Date | null;
   reversed_by: string | null;
   reversal_reason: string | null;
+  /* ACC-FX: a line is in another currency / an old rate was used */
+  has_fx: boolean;
+  fx_is_stale: boolean;
   /*
    * 4.8 — the ledger is kept in the restaurant currency (added to the
    * API responses).
@@ -63,6 +66,16 @@ export interface JournalLine {
   debit: string;
   credit: string;
   description: string | null;
+  /*
+   * ACC-FX — debit / credit are in the restaurant currency; a line in
+   * another currency keeps its own amount, currency and rate (NULL =
+   * restaurant currency).
+   */
+  currency_code: string | null;
+  original_debit: string | null;
+  original_credit: string | null;
+  fx_rate: string | null;
+  fx_snapshot_id: string | null;
 }
 
 export interface JournalLineView extends JournalLine {
@@ -86,6 +99,12 @@ export interface PostingLineInput {
   debit?: string | number;
   credit?: string | number;
   description?: string | null;
+  /* reversal (precomputed_fx): the FX columns of the original line */
+  currency_code?: string | null;
+  original_debit?: string | null;
+  original_credit?: string | null;
+  fx_rate?: string | null;
+  fx_snapshot_id?: string | null;
 }
 
 export interface ValidatedLine {
@@ -95,6 +114,11 @@ export interface ValidatedLine {
   debit: string;
   credit: string;
   description: string | null;
+  currency_code?: string | null;
+  original_debit?: string | null;
+  original_credit?: string | null;
+  fx_rate?: string | null;
+  fx_snapshot_id?: string | null;
 }
 
 export interface ValidatedLines {
@@ -113,6 +137,14 @@ export interface PostEntryInput {
   source_event_id?: string | null;
   reverses_entry_id?: string | null;
   lines: PostingLineInput[];
+  /*
+   * ACC-FX — 'branch_currency': each line amount is in the currency of
+   * its branch and is converted to the restaurant currency at the rate
+   * of entry_date (automatic postings). Default 'base' (manual entries).
+   */
+  amounts_in?: 'base' | 'branch_currency';
+  /* reversal: the lines already carry both amounts and the rate */
+  precomputed_fx?: { has_fx: boolean; fx_is_stale: boolean };
 }
 
 export interface PostingAccountRow {
@@ -136,6 +168,8 @@ export interface JournalEntryListFilters {
   entry_type?: JournalEntryType;
   account_id?: string;
   branch_id?: string;
+  has_fx?: boolean;
+  fx_stale?: boolean;
   from?: string;
   to?: string;
   search?: string;

@@ -37,6 +37,20 @@ export class RestaurantRepository {
   }
 
   /*
+   * BR-GEN-06 — the base currency is locked after the first posting.
+   */
+  async hasPostedJournalEntries(): Promise<boolean> {
+    const row: unknown = await this.databaseService
+      .getConnection()
+      .from('app.acc_journal_entries')
+      .select('id')
+      .whereIn('status', ['posted', 'reversed'])
+      .first();
+
+    return Boolean(row);
+  }
+
+  /*
    * 0.1 — the display name follows the new first menu language.
    */
   syncMenuPrimaryLanguage(primary: string): Promise<void> {

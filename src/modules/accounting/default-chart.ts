@@ -54,6 +54,7 @@ export const TEMPLATE_ACCOUNTS: DefaultAccount[] = [
   { code: '52', name: 'الهدر والفروقات', type: 'expense', parent: '5' },
   { code: '5201', name: 'مصروف هدر', type: 'expense', parent: '52' },
   { code: '5202', name: 'فروقات المخزون', type: 'expense', parent: '52' },
+  { code: '5203', name: 'فروقات أسعار الصرف', type: 'expense', parent: '52' },
   { code: '53', name: 'المصاريف التشغيلية', type: 'expense', parent: '5' },
   { code: '5301', name: 'رواتب', type: 'expense', parent: '53' },
   { code: '5302', name: 'إيجار', type: 'expense', parent: '53' },
@@ -72,4 +73,5 @@ export const TEMPLATE_MAPPINGS: Record<MappingKey, string> = {
   salaries_payable: '2103',
   social_security_payable: '2104',
   employee_advances: '1105',
+  fx_gain_loss: '5203',
 };

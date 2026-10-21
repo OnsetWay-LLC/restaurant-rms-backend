@@ -3,6 +3,9 @@ import Decimal from 'decimal.js';
 import type { Knex } from 'knex';
 
 import { FiscalService } from '../fiscal/fiscal.service';
+import { FxRatesService } from '../fx/fx-rates.service';
+import { FxRepository } from '../fx/fx.repository';
+import { MappingsService } from '../mappings/mappings.service';
 
 import { JournalEntriesRepository } from './journal-entries.repository';
 
@@ -10,6 +13,7 @@ import type {
   JournalEntry,
   PostEntryInput,
   PostingLineInput,
+  ValidatedLine,
   ValidatedLines,
 } from './journal-entries.types';
 
@@ -66,6 +70,9 @@ export class PostingService {
   constructor(
     private readonly journalEntriesRepository: JournalEntriesRepository,
     private readonly fiscalService: FiscalService,
+    private readonly fxRates: FxRatesService,
+    private readonly fxRepository: FxRepository,
+    private readonly mappingsService: MappingsService,
   ) {}
 
   /*
@@ -95,6 +102,7 @@ export class PostingService {
       trx,
       input.entry_date,
     );
+    const fx = await this.applyFx(trx, input, validated);
 
     const entry = await this.journalEntriesRepository.insertEntry(trx, {
       entry_number: await this.journalEntriesRepository.nextEntryNumber(trx),
@@ -108,6 +116,8 @@ export class PostingService {
       reverses_entry_id: input.reverses_entry_id ?? null,
       total_debit: validated.total,
       total_credit: validated.total,
+      has_fx: fx.has_fx,
+      fx_is_stale: fx.fx_is_stale,
       created_by: actorUserId,
       posted_at: trx.fn.now(),
       posted_by: actorUserId,
@@ -184,8 +194,164 @@ export class PostingService {
         debit: debit.toFixed(MAX_DECIMALS),
         credit: credit.toFixed(MAX_DECIMALS),
         description: line.description?.trim() || null,
+        currency_code: line.currency_code ?? null,
+        original_debit: line.original_debit ?? null,
+        original_credit: line.original_credit ?? null,
+        fx_rate: line.fx_rate ?? null,
+        fx_snapshot_id: line.fx_snapshot_id ?? null,
       })),
     };
+  }
+
+  /*
+   * ACC-FX — amounts in a branch currency are converted to the
+   * restaurant currency at the rate of entry_date (a snapshot is kept
+   * per currency). Rounding: the difference goes to the largest
+   * converted line; a real difference (mixed currencies, e.g. a
+   * transfer between countries) goes to the fx_gain_loss account.
+   * Mutates `validated` (lines and total).
+   */
+  private async applyFx(
+    trx: Knex.Transaction,
+    input: PostEntryInput,
+    validated: ValidatedLines,
+  ): Promise<{ has_fx: boolean; fx_is_stale: boolean }> {
+    if (input.precomputed_fx) return input.precomputed_fx;
+
+    if (input.amounts_in !== 'branch_currency') {
+      return { has_fx: false, fx_is_stale: false };
+    }
+
+    const base = await this.fxRepository.baseCurrency(trx);
+    const currencies = await this.fxRepository.branchCurrencyMap(trx, [
+      ...new Set(
+        validated.lines.flatMap((line) =>
+          line.branch_id ? [line.branch_id] : [],
+        ),
+      ),
+    ]);
+    const snapshots = new Map<
+      string,
+      { id: string; rate: string; is_stale: boolean }
+    >();
+    const converted: ValidatedLine[] = [];
+    let stale = false;
+
+    for (const line of validated.lines) {
+      const currency = line.branch_id
+        ? currencies.get(line.branch_id)
+        : undefined;
+
+      if (!currency || currency === base) continue;
+
+      let snapshot = snapshots.get(currency);
+
+      if (!snapshot) {
+        snapshot = await this.fxRates.snapshot(
+          trx,
+          currency,
+          base,
+          input.entry_date,
+        );
+        snapshots.set(currency, snapshot);
+      }
+
+      stale = stale || snapshot.is_stale;
+
+      const toBase = (value: string) =>
+        new Decimal(value)
+          .mul(snapshot.rate)
+          .toDecimalPlaces(MAX_DECIMALS, Decimal.ROUND_HALF_UP);
+
+      line.currency_code = currency;
+      line.original_debit = line.debit;
+      line.original_credit = line.credit;
+      line.fx_rate = snapshot.rate;
+      line.fx_snapshot_id = snapshot.id;
+      line.debit = toBase(line.debit).toFixed(MAX_DECIMALS);
+      line.credit = toBase(line.credit).toFixed(MAX_DECIMALS);
+      converted.push(line);
+    }
+
+    if (converted.length === 0) return { has_fx: false, fx_is_stale: false };
+
+    const sum = (key: 'debit' | 'credit') =>
+      validated.lines.reduce(
+        (total, line) => total.plus(line[key]),
+        new Decimal(0),
+      );
+    const difference = sum('debit').minus(sum('credit'));
+
+    if (!difference.isZero()) {
+      /* half a unit of the 4th decimal per converted line at most */
+      const rounding = new Decimal('0.00005').mul(converted.length).mul(2);
+
+      if (difference.abs().lessThanOrEqualTo(rounding)) {
+        this.absorbRounding(converted, difference);
+      } else {
+        validated.lines.push({
+          line_no: validated.lines.length + 1,
+          account_id: await this.mappingsService.resolveAccountId(
+            'fx_gain_loss',
+            null,
+            trx,
+          ),
+          branch_id: null,
+          debit: difference.isNegative()
+            ? difference.abs().toFixed(MAX_DECIMALS)
+            : '0.0000',
+          credit: difference.isPositive()
+            ? difference.toFixed(MAX_DECIMALS)
+            : '0.0000',
+          description: 'Exchange rate difference',
+          currency_code: null,
+          original_debit: null,
+          original_credit: null,
+          fx_rate: null,
+          fx_snapshot_id: null,
+        });
+      }
+    }
+
+    validated.total = sum('debit').toFixed(MAX_DECIMALS);
+
+    return { has_fx: true, fx_is_stale: stale };
+  }
+
+  /*
+   * debit > credit by `difference` (or the opposite): lower the largest
+   * converted line on the larger side.
+   */
+  private absorbRounding(lines: ValidatedLine[], difference: Decimal): void {
+    const side: 'debit' | 'credit' = difference.isPositive()
+      ? 'debit'
+      : 'credit';
+    const candidates = lines.filter((line) =>
+      new Decimal(line[side]).greaterThan(0),
+    );
+    const target = candidates.sort((a, b) =>
+      new Decimal(b[side]).comparedTo(a[side]),
+    )[0];
+
+    if (target) {
+      target[side] = new Decimal(target[side])
+        .minus(difference.abs())
+        .toFixed(MAX_DECIMALS);
+
+      return;
+    }
+
+    /* no converted line on that side: raise one on the other side */
+    const other: 'debit' | 'credit' = side === 'debit' ? 'credit' : 'debit';
+    const fallback = lines
+      .filter((line) => new Decimal(line[other]).greaterThan(0))
+      .sort((a, b) => new Decimal(b[other]).comparedTo(a[other]))[0];
+
+    if (fallback) {
+      fallback[other] = new Decimal(fallback[other])
+        .plus(difference.abs())
+        .toFixed(MAX_DECIMALS);
+    }
   }
 
   private async assertAccounts(

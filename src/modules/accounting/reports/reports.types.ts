@@ -42,6 +42,12 @@ export interface LedgerLineRow {
   branch_name: string | null;
   debit: string;
   credit: string;
+  /* ACC-FX: the line in its own currency (null = restaurant currency) */
+  currency_code: string | null;
+  original_debit: string | null;
+  original_credit: string | null;
+  fx_rate: string | null;
+  fx_is_stale: boolean;
   cumulative_net: string;
 }
 
@@ -62,6 +68,12 @@ export interface LedgerLineView {
   branch_name: string | null;
   debit: string;
   credit: string;
+  /* ACC-FX: the line in its own currency (null = restaurant currency) */
+  currency_code: string | null;
+  original_debit: string | null;
+  original_credit: string | null;
+  fx_rate: string | null;
+  fx_is_stale: boolean;
   running_balance: string;
 }
 

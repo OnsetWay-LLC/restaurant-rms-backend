@@ -200,6 +200,7 @@ const SYSTEM_ROLES: SystemRole[] = [
       'org.branch.view',
       'org.department.manage',
       'org.department.view',
+      'org.fx_rate.view',
       'org.restaurant.view',
       'pur.supplier.create',
       'pur.supplier.update',
@@ -595,6 +596,8 @@ const SYSTEM_ROLES: SystemRole[] = [
       'inv.valuation.view',
       'inv.voucher.view',
       'org.branch.view',
+      'org.fx_rate.manage',
+      'org.fx_rate.view',
       'org.restaurant.view',
       'pur.supplier.create',
       'pur.supplier.update',
@@ -641,6 +644,8 @@ const SYSTEM_ROLES: SystemRole[] = [
       'inv.valuation.view',
       'inv.voucher.view',
       'org.branch.view',
+      'org.fx_rate.manage',
+      'org.fx_rate.view',
       'pur.supplier.view',
       'tax.calculation_log.view',
       'tax.compute.preview',
@@ -693,6 +698,7 @@ const SYSTEM_ROLES: SystemRole[] = [
       'mnu.item.view',
       'org.branch.view',
       'org.department.view',
+      'org.fx_rate.view',
       'org.restaurant.view',
       'pur.supplier.view',
       'rcp.production.view',
@@ -1109,6 +1115,19 @@ const NEW_PERMISSIONS = [
     description: 'Import the platform catalog and map / void platform items.',
     owner_module: 'DLV',
   },
+  {
+    code: 'org.fx_rate.view',
+    name: 'View Exchange Rates',
+    description: 'Read exchange rates, their status and resolve a rate.',
+    owner_module: 'ACC',
+  },
+  {
+    code: 'org.fx_rate.manage',
+    name: 'Manage Exchange Rates',
+    description:
+      'Enter rates, fetch them from the API and change the FX settings.',
+    owner_module: 'ACC',
+  },
 ];
 
 /*
@@ -1160,6 +1179,8 @@ const TENANT_ONLY = [
   'ntf.settings.configure',
   'org.branch.create',
   'org.department.manage',
+  'org.fx_rate.manage',
+  'org.fx_rate.view',
   'org.restaurant.update',
   'pur.supplier.create',
   'pur.supplier.update',

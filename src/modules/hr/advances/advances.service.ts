@@ -476,6 +476,7 @@ export class AdvancesService {
           entry_type: 'advance',
           description: `Employee advance ${request.request_number}`,
           source_module: 'ADV',
+          amounts_in: 'branch_currency',
           source_event_id: request.id,
           lines: [
             {
@@ -581,6 +582,7 @@ export class AdvancesService {
           entry_type: 'advance',
           description: `Advance repayment ${request.request_number}`,
           source_module: 'ADV',
+          amounts_in: 'branch_currency',
           source_event_id: transactionId,
           lines: [
             {

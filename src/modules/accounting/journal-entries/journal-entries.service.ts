@@ -57,6 +57,9 @@ export class JournalEntriesService {
       entry_type: query.entry_type,
       account_id: query.account_id,
       branch_id: query.branch_id,
+      has_fx: query.has_fx === undefined ? undefined : query.has_fx === 'true',
+      fx_stale:
+        query.fx_stale === undefined ? undefined : query.fx_stale === 'true',
       from: query.from,
       to: query.to,
       search: query.search?.trim() || undefined,
@@ -437,12 +440,22 @@ export class JournalEntriesService {
             entry_type: 'reversal',
             description: `Reversal of ${entry.entry_number}: ${reason}`,
             reverses_entry_id: entry.id,
+            /* ACC-FX: the same rate as the original entry */
+            precomputed_fx: {
+              has_fx: entry.has_fx,
+              fx_is_stale: entry.fx_is_stale,
+            },
             lines: lines.map((line) => ({
               account_id: line.account_id,
               branch_id: line.branch_id,
               debit: line.credit,
               credit: line.debit,
               description: line.description,
+              currency_code: line.currency_code,
+              original_debit: line.original_credit,
+              original_credit: line.original_debit,
+              fx_rate: line.fx_rate,
+              fx_snapshot_id: line.fx_snapshot_id,
             })),
           },
           actorUserId,

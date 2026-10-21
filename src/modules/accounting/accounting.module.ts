@@ -15,6 +15,11 @@ import { FiscalRepository } from './fiscal/fiscal.repository';
 import { FiscalService } from './fiscal/fiscal.service';
 import { PeriodsController } from './fiscal/periods.controller';
 
+import { FxJobsService } from './fx/fx-jobs.service';
+import { FxRatesController } from './fx/fx-rates.controller';
+import { FxRatesService } from './fx/fx-rates.service';
+import { FxRepository } from './fx/fx.repository';
+
 import { InventoryPostingService } from './inventory-posting/inventory-posting.service';
 import { SupplierAccountsService } from './inventory-posting/supplier-accounts.service';
 
@@ -35,7 +40,8 @@ import { ReportsService } from './reports/reports.service';
  * ACC — accounting core: chart, mappings (FR-ACC-001..003), journal
  * entries + posting (FR-ACC-004/007/008/009), fiscal periods (FR-ACC-025),
  * general ledger and trial balance (FR-ACC-011/012), automatic inventory
- * postings and supplier payable accounts (phase 3d).
+ * postings and supplier payable accounts (phase 3d), exchange rates
+ * and multi-currency posting (ACC-FX).
  */
 @Module({
   imports: [
@@ -52,6 +58,7 @@ import { ReportsService } from './reports/reports.service';
     PeriodsController,
     JournalEntriesController,
     ReportsController,
+    FxRatesController,
   ],
 
   providers: [
@@ -68,6 +75,9 @@ import { ReportsService } from './reports/reports.service';
     ReportsRepository,
     InventoryPostingService,
     SupplierAccountsService,
+    FxRepository,
+    FxRatesService,
+    FxJobsService,
   ],
 
   exports: [
@@ -77,6 +87,7 @@ import { ReportsService } from './reports/reports.service';
     PostingService,
     InventoryPostingService,
     SupplierAccountsService,
+    FxRatesService,
   ],
 })
 export class AccountingModule {}

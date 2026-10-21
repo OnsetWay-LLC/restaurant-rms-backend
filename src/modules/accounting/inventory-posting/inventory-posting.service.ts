@@ -152,6 +152,8 @@ export class InventoryPostingService {
           `${item ? ` — ${item.sku} ${item.name}` : ''}`,
         source_module: SOURCE_MODULE,
         source_event_id: first.movement_group_id,
+        /* ACC-FX: stock costs are in the branch currency */
+        amounts_in: 'branch_currency',
         lines: [
           { account_id: debitAccount, branch_id: branchId, debit: value },
           { account_id: creditAccount, branch_id: branchId, credit: value },
@@ -258,6 +260,8 @@ export class InventoryPostingService {
           `${item ? ` — ${item.sku} ${item.name}` : ''}`,
         source_module: SOURCE_MODULE,
         source_event_id: first.movement_group_id,
+        /* ACC-FX: stock costs are in the branch currency */
+        amounts_in: 'branch_currency',
         lines,
       },
       actorUserId,

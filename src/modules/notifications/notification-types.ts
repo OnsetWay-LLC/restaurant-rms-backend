@@ -129,6 +129,8 @@ export const NOTIFICATION_TYPES: Record<string, TypeDef> = {
   'accounting.period_closing': t('accounting', 'info'),
   'accounting.period_closed': t('accounting', 'info'),
   'accounting.mapping_missing': t('accounting', 'urgent'),
+  'accounting.fx_fetch_failed': t('accounting', 'urgent'),
+  'accounting.fx_rate_missing': t('accounting', 'action'),
   /* administration and security (owner) */
   'security.account_locked': t('security', 'urgent'),
   'security.user_created': t('security', 'info'),

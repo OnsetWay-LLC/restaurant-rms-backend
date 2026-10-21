@@ -53,6 +53,8 @@ export const MAPPING_KEYS = [
   'salaries_payable',
   'social_security_payable',
   'employee_advances',
+  /* ACC-FX: exchange differences (and conversion of mixed-currency entries) */
+  'fx_gain_loss',
 ] as const;
 
 export type MappingKey = (typeof MAPPING_KEYS)[number];
@@ -70,4 +72,5 @@ export const MAPPING_KEY_LABELS: Record<MappingKey, string> = {
   salaries_payable: 'Salaries payable',
   social_security_payable: 'Social security payable',
   employee_advances: 'Employee advances (receivable)',
+  fx_gain_loss: 'Exchange rate differences',
 };

@@ -227,6 +227,14 @@ export class JournalEntriesRepository {
       query.where('status', filters.status);
     }
 
+    if (filters.has_fx !== undefined) {
+      query.where('has_fx', filters.has_fx);
+    }
+
+    if (filters.fx_stale !== undefined) {
+      query.where('fx_is_stale', filters.fx_stale);
+    }
+
     if (filters.entry_type) {
       query.where('entry_type', filters.entry_type);
     }
