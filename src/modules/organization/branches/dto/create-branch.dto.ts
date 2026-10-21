@@ -4,13 +4,17 @@ import {
   IsArray,
   IsBoolean,
   IsIn,
+  IsNumber,
   IsNotEmpty,
   IsOptional,
   IsString,
   IsUUID,
   Length,
+  Max,
   MaxLength,
+  Min,
   MinLength,
+  ValidateIf,
 } from 'class-validator';
 
 import { SALES_CHANNELS } from '../../../menu/menu-config.types';
@@ -63,4 +67,21 @@ export class CreateBranchDto {
   @ArrayUnique()
   @IsIn(SALES_CHANNELS, { each: true })
   sales_channels?: SalesChannel[];
+
+  /*
+   * Branch location (both or neither) — delivery radius zones.
+   */
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsNumber({ maxDecimalPlaces: 6 })
+  @Min(-90)
+  @Max(90)
+  latitude?: number | null;
+
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsNumber({ maxDecimalPlaces: 6 })
+  @Min(-180)
+  @Max(180)
+  longitude?: number | null;
 }

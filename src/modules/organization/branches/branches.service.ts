@@ -219,6 +219,11 @@ export class BranchesService {
             ? { sales_channels: createBranchDto.sales_channels }
             : {}),
 
+          ...this.coordinates(
+            createBranchDto.latitude,
+            createBranchDto.longitude,
+          ),
+
           status: 'active',
         },
         trx,
@@ -368,6 +373,11 @@ export class BranchesService {
       updateData.status = updateBranchDto.status;
     }
 
+    Object.assign(
+      updateData,
+      this.coordinates(updateBranchDto.latitude, updateBranchDto.longitude),
+    );
+
     if (Object.keys(updateData).length === 0) {
       throw new BadRequestException({
         code: 'BRANCH_UPDATE_EMPTY',
@@ -410,5 +420,31 @@ export class BranchesService {
     }
 
     return updatedBranch;
+  }
+
+  /*
+   * DLV — the branch location: both coordinates or neither
+   * (null + null clears it).
+   */
+  private coordinates(
+    latitude: number | null | undefined,
+    longitude: number | null | undefined,
+  ): { latitude?: string | null; longitude?: string | null } {
+    if (latitude === undefined && longitude === undefined) return {};
+
+    const hasLatitude = latitude !== undefined && latitude !== null;
+    const hasLongitude = longitude !== undefined && longitude !== null;
+
+    if (hasLatitude !== hasLongitude) {
+      throw new UnprocessableEntityException({
+        code: 'BRANCH_COORDINATES_PAIR',
+        message: 'Give both latitude and longitude, or neither.',
+      });
+    }
+
+    return {
+      latitude: hasLatitude ? latitude.toFixed(6) : null,
+      longitude: hasLongitude ? longitude.toFixed(6) : null,
+    };
   }
 }

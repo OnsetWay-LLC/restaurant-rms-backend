@@ -99,6 +99,8 @@ export class BranchesRepository {
         'timezone_code',
         'country_code',
         'sales_channels',
+        'latitude',
+        'longitude',
         'status',
       ])
       .whereIn('id', branchIds)

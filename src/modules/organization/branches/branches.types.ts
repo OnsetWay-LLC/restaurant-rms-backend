@@ -30,6 +30,11 @@ export interface Branch {
 
   sales_channels: string[];
 
+  /* DLV radius zones measure from here (decimal degrees) */
+  latitude: string | null;
+
+  longitude: string | null;
+
   status: BranchStatus;
 
   archived_at: Date | null;
@@ -66,6 +71,10 @@ export interface CreateBranchRecord {
 
   sales_channels?: string[];
 
+  latitude?: string | null;
+
+  longitude?: string | null;
+
   status: BranchStatus;
 }
 
@@ -83,6 +92,10 @@ export interface UpdateBranchRecord {
   country_code?: string;
 
   sales_channels?: string[];
+
+  latitude?: string | null;
+
+  longitude?: string | null;
 
   status?: BranchStatus;
 
@@ -111,6 +124,10 @@ export interface AccessibleBranch {
   country_code: string;
 
   sales_channels: string[];
+
+  latitude: string | null;
+
+  longitude: string | null;
 
   status: BranchStatus;
 }

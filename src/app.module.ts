@@ -33,6 +33,7 @@ import { HrPerformanceModule } from './modules/hr/performance/performance.module
 import { MenuModule } from './modules/menu/menu.module';
 import { RecipesModule } from './modules/recipes/recipes.module';
 import { TaxModule } from './modules/tax/tax.module';
+import { DeliveryModule } from './modules/delivery/delivery.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 @Module({
   imports: [
@@ -70,6 +71,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
     MenuModule,
     RecipesModule,
     TaxModule,
+    DeliveryModule,
     NotificationsModule,
   ],
   controllers: [AppController],
