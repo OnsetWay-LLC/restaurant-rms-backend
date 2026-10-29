@@ -8,6 +8,8 @@ import {
   MaxLength,
 } from 'class-validator';
 
+import { ACCOUNTING_CLASSES } from '../../../accounting/accounting.constants';
+
 import type { InventoryCostingMethod } from '../inventory-items.types';
 
 export class CreateInventoryItemDto {
@@ -46,4 +48,11 @@ export class CreateInventoryItemDto {
   @IsOptional()
   @IsIn(['fifo', 'weighted_average'])
   costing_method?: InventoryCostingMethod;
+
+  /*
+   * ACC-ENT — the stock / cost accounts of the item (default food).
+   */
+  @IsOptional()
+  @IsIn([...ACCOUNTING_CLASSES])
+  accounting_class?: (typeof ACCOUNTING_CLASSES)[number];
 }

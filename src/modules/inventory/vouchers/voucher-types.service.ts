@@ -63,6 +63,9 @@ export class VoucherTypesService {
         direction: dto.direction,
         base_effect: dto.base_effect,
         sort_order: dto.sort_order ?? 100,
+        number_prefix: dto.number_prefix
+          ? dto.number_prefix.trim().toUpperCase()
+          : null,
         is_system: false,
         is_active: true,
         created_by: actorUserId,
@@ -94,6 +97,12 @@ export class VoucherTypesService {
 
     if (dto.sort_order !== undefined) {
       changes.sort_order = dto.sort_order;
+    }
+
+    if (dto.number_prefix !== undefined) {
+      changes.number_prefix = dto.number_prefix
+        ? dto.number_prefix.trim().toUpperCase()
+        : null;
     }
 
     if (dto.base_effect !== undefined && dto.base_effect !== type.base_effect) {

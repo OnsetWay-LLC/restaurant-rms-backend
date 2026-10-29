@@ -61,6 +61,10 @@ export class VouchersRepository {
     return this.databaseService.getConnection();
   }
 
+  get db(): Knex {
+    return this.databaseService.getConnection();
+  }
+
   transaction<T>(handler: (trx: Knex.Transaction) => Promise<T>): Promise<T> {
     return this.knex.transaction(handler);
   }
@@ -193,15 +197,17 @@ export class VouchersRepository {
   }
 
   /*
-   * Gapless number per direction and branch (rolled back with the
-   * transaction). IN-HQ-000001 / OUT-BR01-000001.
+   * Gapless number per prefix and branch (rolled back with the
+   * transaction). IN-HQ-000001 / OUT-BR01-000001 by default, or the
+   * voucher type's own prefix when it has one set (checklist #2).
    */
   async nextNumber(
     trx: Knex.Transaction,
-    direction: VoucherDirection,
+    type: Pick<VoucherType, 'direction' | 'number_prefix'>,
     branchId: string | null,
   ): Promise<string> {
-    const prefix = direction === 'in' ? 'IN' : 'OUT';
+    const prefix =
+      type.number_prefix ?? (type.direction === 'in' ? 'IN' : 'OUT');
 
     const result = await trx.raw<{ rows: SequenceRow[] }>(
       `

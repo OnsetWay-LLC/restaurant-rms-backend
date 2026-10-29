@@ -33,6 +33,13 @@ import type {
   TaxTreatment,
 } from '../tax.types';
 
+/*
+ * Optional, but null is rejected (400) instead of reaching the database
+ * (a NOT NULL column or a .length on null gave a 500).
+ */
+const NotNullIfSent = () =>
+  ValidateIf((_object: unknown, value: unknown) => value !== undefined);
+
 const upper = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim().toUpperCase() : value;
 
@@ -49,7 +56,7 @@ export class UpdateTaxSettingsDto {
   @IsIn(TAX_BASES)
   tax_basis?: TaxBasis | null;
 
-  @IsOptional()
+  @NotNullIfSent()
   @IsBoolean()
   price_includes_tax?: boolean;
 
@@ -57,11 +64,11 @@ export class UpdateTaxSettingsDto {
    * Required (true) when price_includes_tax changes after it was set:
    * it changes what the customer pays.
    */
-  @IsOptional()
+  @NotNullIfSent()
   @IsBoolean()
   confirm_price_mode_change?: boolean;
 
-  @IsOptional()
+  @NotNullIfSent()
   @IsBoolean()
   service_charge_enabled?: boolean;
 
@@ -82,7 +89,7 @@ export class UpdateTaxSettingsDto {
   @IsIn(SERVICE_CHARGE_TREATMENTS)
   service_charge_treatment?: ServiceChargeTreatment | null;
 
-  @IsOptional()
+  @NotNullIfSent()
   @IsArray()
   @ArrayUnique()
   @IsIn(TAX_CHANNELS, { each: true })
@@ -130,7 +137,7 @@ export class CreateTaxGroupDto {
 }
 
 export class UpdateTaxGroupDto {
-  @IsOptional()
+  @NotNullIfSent()
   @IsString()
   @IsNotEmpty()
   @MaxLength(120)
@@ -142,7 +149,7 @@ export class UpdateTaxGroupDto {
   @MaxLength(300)
   description?: string | null;
 
-  @IsOptional()
+  @NotNullIfSent()
   @IsBoolean()
   is_active?: boolean;
 }

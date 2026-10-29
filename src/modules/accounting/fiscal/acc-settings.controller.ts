@@ -22,7 +22,7 @@ export class AccSettingsController {
   constructor(private readonly fiscalService: FiscalService) {}
 
   @Get()
-  @RequirePermission('acc.period.view', { scope: 'tenant' })
+  @RequirePermission('acc.period.view', { scope: 'any' })
   getSettings(): Promise<AccSettingsView> {
     return this.fiscalService.getSettings();
   }

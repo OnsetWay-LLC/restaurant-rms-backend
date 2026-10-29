@@ -230,6 +230,45 @@ export class MailService {
     }
   }
 
+  async sendRfqInvitation(
+    email: string,
+    input: {
+      rfqNumber: string;
+      supplierName: string;
+      link: string;
+      deadline: string | null;
+      expiresOn: string;
+    },
+  ): Promise<void> {
+    const deadline = input.deadline
+      ? ` Please answer by ${input.deadline}.`
+      : '';
+
+    try {
+      await this.send(
+        email,
+        `Request for quotation ${input.rfqNumber}`,
+        `Dear ${input.supplierName}, you are invited to quote on ${input.rfqNumber}.` +
+          `${deadline} Open ${input.link} (valid until ${input.expiresOn}).`,
+        {
+          title: `Request for quotation ${input.rfqNumber}`,
+          intro:
+            `Dear ${input.supplierName}, we invite you to submit your prices.` +
+            deadline,
+          button: { label: 'View and answer', url: input.link },
+          note: `This personal link is valid until ${input.expiresOn}. Do not forward it.`,
+        },
+      );
+    } catch (error) {
+      this.logDeliveryError('SMTP', error);
+
+      throw new ServiceUnavailableException({
+        code: 'EMAIL_DELIVERY_FAILED',
+        message: 'Unable to send the quotation request email.',
+      });
+    }
+  }
+
   async sendPasswordReset(
     email: string,
     resetUrl: string,

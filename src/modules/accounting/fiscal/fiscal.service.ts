@@ -29,6 +29,7 @@ import type {
   AccSettings,
   AccSettingsView,
   FiscalYearView,
+  PostableOptions,
   UpdateAccSettingsRecord,
 } from './fiscal.types';
 
@@ -41,6 +42,54 @@ export class FiscalService {
 
   today(trx?: Knex.Transaction): Promise<string> {
     return fetchRestaurantToday(trx ?? this.fiscalRepository.connection());
+  }
+
+  /*
+   * First day of the fiscal year a date falls in; null while the owner
+   * has not set the start month yet.
+   */
+  async fiscalYearStart(
+    date: string,
+    trx?: Knex.Transaction,
+  ): Promise<string | null> {
+    const settings = await this.fiscalRepository.getSettings(trx);
+    const startMonth = settings.fiscal_year_start_month;
+
+    if (!startMonth) return null;
+
+    const { fiscal_year: fiscalYear } = periodForDate(date, startMonth);
+
+    return fiscalYearPeriods(fiscalYear, startMonth)[0].start_date;
+  }
+
+  /*
+   * One date policy for every accounting report (FR-ACC-012): a report
+   * never looks past today in the restaurant timezone. No `to` → today;
+   * a future `to` → today (`clamped`), so posted entries dated ahead of
+   * today only appear once their date arrives. Entries are never blocked
+   * from being dated in the future; only the reports stop at today.
+   * `from` after the effective end is rejected.
+   */
+  async reportEnd(
+    requested: string | undefined,
+    from?: string,
+    trx?: Knex.Transaction,
+  ): Promise<{ to: string; requested_to: string | null; clamped: boolean }> {
+    const today = await this.today(trx);
+    const clamped = requested !== undefined && requested > today;
+    const to = requested === undefined || clamped ? today : requested;
+
+    if (from && from > to) {
+      throw new UnprocessableEntityException({
+        code: 'INVALID_DATE_RANGE',
+        message: '`from` must be on or before the report end date.',
+        from,
+        to,
+        today,
+      });
+    }
+
+    return { to, requested_to: requested ?? null, clamped };
   }
 
   /*
@@ -90,6 +139,20 @@ export class FiscalService {
         dto.allow_self_approval !== settings.allow_self_approval
       ) {
         changes.allow_self_approval = dto.allow_self_approval;
+      }
+
+      if (
+        dto.payroll_posting_mode !== undefined &&
+        dto.payroll_posting_mode !== settings.payroll_posting_mode
+      ) {
+        changes.payroll_posting_mode = dto.payroll_posting_mode;
+      }
+
+      if (
+        dto.protect_current_accounts !== undefined &&
+        dto.protect_current_accounts !== settings.protect_current_accounts
+      ) {
+        changes.protect_current_accounts = dto.protect_current_accounts;
       }
 
       if (Object.keys(changes).length === 0) {
@@ -249,6 +312,21 @@ export class FiscalService {
         });
       }
 
+      const frozenYear = await this.fiscalRepository.findFrozenYearClose(
+        trx,
+        current.fiscal_year,
+      );
+
+      if (frozenYear) {
+        throw new ConflictException({
+          code: 'FISCAL_YEAR_CLOSED',
+          message:
+            'The fiscal year of this period is closed. Reopen the year formally instead of the period.',
+          fiscal_year: current.fiscal_year,
+          year_close_id: frozenYear.id,
+        });
+      }
+
       const until = editableUntil(
         current.end_date,
         settings.posting_grace_months,
@@ -281,6 +359,7 @@ export class FiscalService {
   async assertDatePostable(
     trx: Knex.Transaction,
     entryDate: string,
+    options: PostableOptions = {},
   ): Promise<AccPeriod> {
     const settings = await this.fiscalRepository.getSettings(trx);
     const startMonth = this.requireStartMonth(settings);
@@ -298,6 +377,64 @@ export class FiscalService {
 
     if (!period) {
       throw new Error(`Period starting ${range.start_date} is missing.`);
+    }
+
+    /*
+     * The closing entry of a year: allowed only while the year-close
+     * service holds the request, on the last day of that year. It does
+     * not depend on the period being open or on the grace window.
+     */
+    if (options.officialClose) {
+      await this.assertOfficialClose(
+        trx,
+        options.officialClose.closeId,
+        options.officialClose.action,
+        range.fiscal_year,
+        String(entryDate).slice(0, 10),
+        String(period.end_date).slice(0, 10),
+      );
+
+      return period;
+    }
+
+    /*
+     * A closed year is frozen for every book it was closed for. A
+     * reopened year (formal correction window) accepts postings even
+     * when its periods are closed or past the grace window, until it
+     * is closed again.
+     */
+    let yearReopened = false;
+
+    if (options.bookIds && options.bookIds.length > 0) {
+      const closes = await this.fiscalRepository.findYearClosesForBooks(
+        trx,
+        options.bookIds,
+        range.fiscal_year,
+      );
+      const frozen = closes.find(
+        (row) => row.status === 'closed' || row.status === 'reopen_requested',
+      );
+
+      if (frozen) {
+        throw new ConflictException({
+          code: 'FISCAL_YEAR_CLOSED',
+          message:
+            'This fiscal year is closed for the book. Corrections need a formal reopen of the year.',
+          fiscal_year: range.fiscal_year,
+          book_branch_id: frozen.book_branch_id,
+          year_close_id: frozen.id,
+        });
+      }
+
+      yearReopened = options.bookIds.every((bookId) =>
+        closes.some(
+          (row) => row.book_branch_id === bookId && row.status === 'reopened',
+        ),
+      );
+    }
+
+    if (yearReopened) {
+      return period;
     }
 
     if (period.status === 'closed') {
@@ -320,6 +457,98 @@ export class FiscalService {
     }
 
     return period;
+  }
+
+  /*
+   * A closed year of the book (used to protect reversals of its entries).
+   */
+  async assertYearNotClosed(
+    trx: Knex.Transaction,
+    bookId: string,
+    entryDate: string,
+  ): Promise<void> {
+    const settings = await this.fiscalRepository.getSettings(trx);
+    const startMonth = this.requireStartMonth(settings);
+    const { fiscal_year: fiscalYear } = periodForDate(entryDate, startMonth);
+    const closes = await this.fiscalRepository.findYearClosesForBooks(
+      trx,
+      [bookId],
+      fiscalYear,
+    );
+    const frozen = closes.find(
+      (row) => row.status === 'closed' || row.status === 'reopen_requested',
+    );
+
+    if (frozen) {
+      throw new ConflictException({
+        code: 'FISCAL_YEAR_CLOSED',
+        message:
+          'This entry belongs to a closed fiscal year. Reopen the year formally to correct it.',
+        fiscal_year: fiscalYear,
+        book_branch_id: bookId,
+        year_close_id: frozen.id,
+      });
+    }
+  }
+
+  private async assertOfficialClose(
+    trx: Knex.Transaction,
+    closeId: string,
+    action: 'close' | 'reopen',
+    fiscalYear: number,
+    entryDate: string,
+    periodEnd: string,
+  ): Promise<void> {
+    const [row] = await this.fiscalRepository.findYearClosesByIdForShare(
+      trx,
+      closeId,
+    );
+
+    const periods = fiscalYearPeriods(
+      fiscalYear,
+      (await this.fiscalRepository.getSettings(trx))
+        .fiscal_year_start_month as number,
+    );
+    const yearEnd = periods[11].end_date;
+
+    if (
+      !row ||
+      row.status !== (action === 'close' ? 'requested' : 'reopen_requested') ||
+      row.fiscal_year !== fiscalYear ||
+      entryDate !== yearEnd ||
+      periodEnd !== yearEnd
+    ) {
+      throw new ConflictException({
+        code: 'CLOSING_ENTRY_NOT_AUTHORIZED',
+        message:
+          'A closing entry (or its reversal) can be posted only by the approval of a year-close (or reopen) request, dated the last day of that year.',
+      });
+    }
+  }
+
+  /*
+   * Reversing a posted entry (never adding or editing): allowed for any
+   * period of a fiscal year until `posting_grace_months` after that
+   * year ends. After that, corrections wait for the adjustments module.
+   */
+  async assertReversalWindow(
+    trx: Knex.Transaction,
+    entryDate: string,
+  ): Promise<void> {
+    const settings = await this.fiscalRepository.getSettings(trx);
+    const startMonth = this.requireStartMonth(settings);
+    const { fiscal_year: fiscalYear } = periodForDate(entryDate, startMonth);
+    const yearEnd = fiscalYearPeriods(fiscalYear, startMonth)[11].end_date;
+    const until = editableUntil(yearEnd, settings.posting_grace_months);
+
+    if ((await this.today(trx)) > until) {
+      throw new ConflictException({
+        code: 'REVERSAL_WINDOW_ENDED',
+        message: 'The reversal window of the entry fiscal year has ended.',
+        fiscal_year: fiscalYear,
+        editable_until: until,
+      });
+    }
   }
 
   getSettingsRow(trx?: Knex.Transaction): Promise<AccSettings> {
@@ -346,6 +575,8 @@ export class FiscalService {
       fiscal_year_start_month: settings.fiscal_year_start_month,
       posting_grace_months: settings.posting_grace_months,
       allow_self_approval: settings.allow_self_approval,
+      payroll_posting_mode: settings.payroll_posting_mode,
+      protect_current_accounts: settings.protect_current_accounts,
       current_fiscal_year:
         settings.fiscal_year_start_month === null
           ? null

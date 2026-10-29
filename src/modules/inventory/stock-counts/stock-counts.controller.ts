@@ -28,6 +28,11 @@ import { CreateStockCountDto } from './dto/create-stock-count.dto';
 import { ListStockCountsQueryDto } from './dto/list-stock-counts-query.dto';
 import { UpdateCountLineDto } from './dto/update-count-line.dto';
 
+import { ApprovalsService } from '../../approvals/approvals.service';
+import {
+  ApprovalNoteDto,
+  ApprovalReasonDto,
+} from '../../approvals/dto/approval-policy.dto';
 import { StockCountsService } from './stock-counts.service';
 
 import type {
@@ -127,18 +132,53 @@ export class StockCountsController {
     );
   }
 
-  @Post(':id/actions/approve')
+  /*
+   * APR — with an approval policy: submit, then each level approves.
+   */
+  @Post(':id/actions/submit')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission('inv.count.approve', { scope: 'any' })
-  approveCount(
+  @RequirePermission('inv.count.update', { scope: 'any' })
+  submitCount(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() currentUser: AuthenticatedUserContext,
     @CurrentDataScope() scope: DataScope,
   ): Promise<StockCountDetail> {
-    return this.stockCountsService.approveCount(
+    return this.stockCountsService.submitCount(
       id,
       currentUser.claims.sub,
       scope,
+    );
+  }
+
+  /*
+   * APR — no route permission: the policy names who signs; without a
+   * policy inv.count.approve on the count's branch is checked inside.
+   */
+  @Post(':id/actions/approve')
+  @HttpCode(HttpStatus.OK)
+  approveCount(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ApprovalNoteDto,
+    @CurrentUser() currentUser: AuthenticatedUserContext,
+  ): Promise<StockCountDetail> {
+    return this.stockCountsService.approveCount(
+      id,
+      ApprovalsService.actorFrom(currentUser),
+      dto.note ?? null,
+    );
+  }
+
+  @Post(':id/actions/reject')
+  @HttpCode(HttpStatus.OK)
+  rejectCount(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ApprovalReasonDto,
+    @CurrentUser() currentUser: AuthenticatedUserContext,
+  ): Promise<StockCountDetail> {
+    return this.stockCountsService.rejectCount(
+      id,
+      ApprovalsService.actorFrom(currentUser),
+      dto.reason,
     );
   }
 

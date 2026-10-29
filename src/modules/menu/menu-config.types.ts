@@ -143,6 +143,11 @@ export interface ItemAvailability {
     | 'other_branch'
     | 'suspended'
     | 'outside_schedule'
+    /*
+     * Checklist item #16 (2026-10-26) — a combo with a required slot
+     * (min_select >= 1) whose items are all unavailable.
+     */
+    | 'component_unavailable'
     | null;
   local_time: string;
   local_day_of_week: number;

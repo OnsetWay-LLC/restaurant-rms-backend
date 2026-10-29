@@ -3,6 +3,7 @@ import type { Knex } from 'knex';
 
 import type { DataScope } from '../../auth/authorization/data-scope';
 import { DatabaseService } from '../../database/database.service';
+import { fetchRestaurantToday } from '../inventory/batches/batch-status';
 
 import type {
   BatchTraceRow,
@@ -19,6 +20,7 @@ import type {
   TrfBatchRow,
   TrfItemRow,
   TrfLocationRow,
+  SourceStockItem,
   TrfWarehouseRow,
   Voucher,
   VoucherLineView,
@@ -144,6 +146,10 @@ export class TransfersRepository {
   constructor(private readonly databaseService: DatabaseService) {}
 
   private get knex(): Knex {
+    return this.databaseService.getConnection();
+  }
+
+  get db(): Knex {
     return this.databaseService.getConnection();
   }
 
@@ -365,6 +371,63 @@ export class TransfersRepository {
       .sum<SumRow[]>('l.reserved_qty as qty');
 
     return rows[0]?.qty ?? '0';
+  }
+
+  /*
+   * Source-stock picker: active items with usable stock (as in
+   * sumUsableStock) minus the reservations of open transfers, > 0.
+   */
+  async sourceStock(
+    warehouseId: string,
+    search: string | null,
+    limit: number,
+  ): Promise<SourceStockItem[]> {
+    const knex = this.databaseService.getConnection();
+    const today = await fetchRestaurantToday(knex);
+    const term = search ? `%${search.replace(/[%_\\]/g, '\\$&')}%` : null;
+    const result = await knex.raw<{ rows: SourceStockItem[] }>(
+      `
+      WITH usable AS (
+        SELECT m.item_id, SUM(m.qty_signed) AS qty
+          FROM ${APP_SCHEMA}.inv_stock_movements m
+          LEFT JOIN ${APP_SCHEMA}.inv_batches b ON b.id = m.batch_id
+         WHERE m.warehouse_id = ?
+           AND (m.batch_id IS NULL
+                OR (b.is_blocked = false AND b.expiry_date >= ?))
+         GROUP BY m.item_id
+      ),
+      reserved AS (
+        SELECT l.item_id, SUM(l.reserved_qty) AS qty
+          FROM ${APP_SCHEMA}.${LINES} l
+          JOIN ${APP_SCHEMA}.${TRANSFERS} t ON t.id = l.transfer_id
+         WHERE t.source_warehouse_id = ?
+           AND t.status IN ('pending_approval', 'approved')
+         GROUP BY l.item_id
+      )
+      SELECT i.id AS item_id,
+             i.sku,
+             i.name,
+             i.base_uom_id,
+             u.code AS base_uom_code,
+             u.name AS base_uom_name,
+             to_char(u_q.available, 'FM999999999999990.0000') AS qty_available
+        FROM usable
+        JOIN ${APP_SCHEMA}.inv_items i ON i.id = usable.item_id
+        JOIN ${APP_SCHEMA}.uom_units u ON u.id = i.base_uom_id
+        LEFT JOIN reserved r ON r.item_id = usable.item_id
+        CROSS JOIN LATERAL (
+          SELECT usable.qty - COALESCE(r.qty, 0) AS available
+        ) u_q
+       WHERE i.status = 'active'
+         AND u_q.available > 0
+         AND (?::text IS NULL OR i.name ILIKE ? OR i.sku ILIKE ?)
+       ORDER BY i.name
+       LIMIT ?
+      `,
+      [warehouseId, today, warehouseId, term, term, term, limit],
+    );
+
+    return result.rows;
   }
 
   /*

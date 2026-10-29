@@ -21,6 +21,11 @@ import type {
 } from '../journal-entries.types';
 
 export class ListJournalEntriesQueryDto {
+  /* ACC-ENT: one book (branch); empty = every book the user may see */
+  @IsOptional()
+  @IsUUID()
+  book_branch_id?: string;
+
   @IsOptional()
   @Type(() => Number)
   @IsInt()

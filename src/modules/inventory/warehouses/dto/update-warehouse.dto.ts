@@ -2,8 +2,10 @@ import {
   IsIn,
   IsOptional,
   IsString,
+  IsUUID,
   MaxLength,
   MinLength,
+  ValidateIf,
 } from 'class-validator';
 
 import type { StorageKind, WarehouseCostingMethod } from '../warehouses.types';
@@ -33,4 +35,15 @@ export class UpdateWarehouseDto {
   @IsOptional()
   @IsIn([...USER_STORAGE_KINDS])
   storage_kind?: Exclude<StorageKind, 'in_transit' | 'scrap'>;
+
+  /*
+   * Checklist item #1 (2026-10-26) — setup decision: if this
+   * warehouse still has stock when it is archived, move it here
+   * automatically instead of blocking the archive. Send null to
+   * clear it (archiving with stock left is then blocked again).
+   */
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsUUID()
+  relocation_warehouse_id?: string | null;
 }

@@ -43,4 +43,13 @@ export class CreateWarehouseDto {
   @IsOptional()
   @IsIn([...USER_STORAGE_KINDS])
   storage_kind?: Exclude<StorageKind, 'in_transit' | 'scrap'>;
+
+  /*
+   * Checklist item #1 (2026-10-26) — setup decision: if this
+   * warehouse still has stock when it is archived, move it here
+   * automatically instead of blocking the archive.
+   */
+  @IsOptional()
+  @IsUUID()
+  relocation_warehouse_id?: string;
 }

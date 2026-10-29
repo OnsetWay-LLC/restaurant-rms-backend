@@ -16,6 +16,9 @@ import { normalizePhone } from '../../../common/validation/phone';
 
 import { fetchRestaurantToday } from '../../inventory/batches/batch-status';
 
+import { DeliveryAccountsService } from '../../accounting/delivery-accounts/delivery-accounts.service';
+import type { DeliveryBranchAccounts } from '../../accounting/delivery-accounts/delivery-accounts.types';
+
 import { findBranches } from '../delivery.db';
 import {
   dayBefore,
@@ -27,6 +30,7 @@ import {
 import {
   CreateProviderDto,
   ListProvidersQueryDto,
+  ProviderBranchAccountsDto,
   ProviderBranchesDto,
   ProviderContactDto,
   ProviderCredentialsDto,
@@ -47,7 +51,10 @@ import type {
  */
 @Injectable()
 export class ProvidersService {
-  constructor(private readonly repository: ProvidersRepository) {}
+  constructor(
+    private readonly repository: ProvidersRepository,
+    private readonly deliveryAccounts: DeliveryAccountsService,
+  ) {}
 
   async list(
     query: ListProvidersQueryDto,
@@ -93,11 +100,6 @@ export class ProvidersService {
     scope: DataScope,
     actorUserId: string,
   ): Promise<ProviderView> {
-    await this.assertAccounts(
-      dto.receivable_account_id ?? null,
-      dto.commission_expense_account_id ?? null,
-    );
-
     const id = await this.save(() =>
       this.repository.insert(this.repository.knex, {
         code: dto.code.trim(),
@@ -106,9 +108,6 @@ export class ProvidersService {
         integration_mode: dto.integration_mode ?? 'manual',
         tax_number: dto.tax_number?.trim() || null,
         contact: JSON.stringify(this.contact({}, dto.contact)),
-        receivable_account_id: dto.receivable_account_id ?? null,
-        commission_expense_account_id:
-          dto.commission_expense_account_id ?? null,
         notes: dto.notes?.trim() || null,
         created_by: actorUserId,
       }),
@@ -126,10 +125,6 @@ export class ProvidersService {
     const provider = await this.load(id);
 
     this.assertNotArchived(provider);
-    await this.assertAccounts(
-      dto.receivable_account_id ?? null,
-      dto.commission_expense_account_id ?? null,
-    );
 
     const data: Record<string, unknown> = { updated_by: actorUserId };
 
@@ -144,18 +139,27 @@ export class ProvidersService {
       data.contact = JSON.stringify(
         this.contact(provider.contact, dto.contact),
       );
-    if (dto.receivable_account_id !== undefined)
-      data.receivable_account_id = dto.receivable_account_id;
-    if (dto.commission_expense_account_id !== undefined)
-      data.commission_expense_account_id = dto.commission_expense_account_id;
     if (dto.notes !== undefined) data.notes = dto.notes?.trim() || null;
     if (dto.is_active !== undefined) data.is_active = dto.is_active;
 
-    await this.save(async () => {
-      await this.repository.update(this.repository.knex, id, data);
+    await this.save(() =>
+      this.repository.knex.transaction(async (trx) => {
+        await this.repository.update(trx, id, data);
 
-      return id;
-    });
+        /* ACC-ENT: its accounts in the branch charts follow the name */
+        if (dto.name !== undefined && dto.name.trim() !== provider.name) {
+          await this.deliveryAccounts.renameForProvider(
+            trx,
+            id,
+            provider.name,
+            dto.name.trim(),
+            actorUserId,
+          );
+        }
+
+        return id;
+      }),
+    );
 
     return this.get(id, scope);
   }
@@ -253,9 +257,45 @@ export class ProvidersService {
         })),
       );
       await this.repository.update(trx, id, { updated_by: actorUserId });
+
+      /*
+       * ACC-ENT — the company's accounts in each branch chart (a branch
+       * whose chart is not set up yet gets them on the first posting).
+       */
+      for (const row of dto.branches) {
+        await this.deliveryAccounts.ensureForBranch(
+          trx,
+          { id: provider.id, name: provider.name },
+          row.branch_id,
+          actorUserId,
+        );
+      }
     });
 
     return this.get(id, scope);
+  }
+
+  /*
+   * ACC-ENT — GET /delivery/providers/:id/accounts
+   */
+  async accounts(id: string): Promise<DeliveryBranchAccounts[]> {
+    await this.load(id);
+
+    return this.deliveryAccounts.listForProvider(id);
+  }
+
+  /*
+   * ACC-ENT — PUT /delivery/providers/:id/accounts/:branchId
+   */
+  async setAccounts(
+    id: string,
+    branchId: string,
+    dto: ProviderBranchAccountsDto,
+    actorUserId: string,
+  ): Promise<DeliveryBranchAccounts[]> {
+    this.assertNotArchived(await this.load(id));
+
+    return this.deliveryAccounts.setForBranch(id, branchId, dto, actorUserId);
   }
 
   /* ------------------------------ terms ----------------------------- */
@@ -430,34 +470,6 @@ export class ProvidersService {
       result.email = sent.email?.trim().toLowerCase() || null;
 
     return result;
-  }
-
-  private async assertAccounts(
-    receivable: string | null,
-    expense: string | null,
-  ): Promise<void> {
-    for (const [field, accountId, type] of [
-      ['receivable_account_id', receivable, 'asset'],
-      ['commission_expense_account_id', expense, 'expense'],
-    ] as const) {
-      if (!accountId) continue;
-
-      const account = await this.repository.account(accountId);
-
-      if (
-        !account ||
-        !account.is_active ||
-        !account.is_postable ||
-        account.account_type !== type
-      ) {
-        throw new UnprocessableEntityException({
-          code: 'DLV_INVALID_ACCOUNT',
-          message: `${field} must be an active postable ${type} account.`,
-          field,
-          expected_type: type,
-        });
-      }
-    }
   }
 
   private async views(

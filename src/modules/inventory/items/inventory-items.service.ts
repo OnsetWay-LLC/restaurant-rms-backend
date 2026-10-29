@@ -162,6 +162,8 @@ export class InventoryItemsService {
 
       costing_method: dto.costing_method ?? 'weighted_average',
 
+      accounting_class: dto.accounting_class ?? null,
+
       moving_avg_cost: 0,
 
       reorder_level: null,
@@ -296,6 +298,13 @@ export class InventoryItemsService {
       dto.allow_negative_stock !== item.allow_negative_stock
     ) {
       changes.allow_negative_stock = dto.allow_negative_stock;
+    }
+
+    if (
+      dto.accounting_class !== undefined &&
+      dto.accounting_class !== item.accounting_class
+    ) {
+      changes.accounting_class = dto.accounting_class;
     }
 
     if (Object.keys(changes).length === 0) {

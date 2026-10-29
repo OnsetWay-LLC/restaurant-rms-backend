@@ -35,6 +35,10 @@ interface CountRow {
 export class StockCountsRepository {
   constructor(private readonly databaseService: DatabaseService) {}
 
+  get db(): Knex {
+    return this.databaseService.getConnection();
+  }
+
   private get knex(): Knex {
     return this.databaseService.getConnection();
   }
@@ -215,7 +219,8 @@ export class StockCountsRepository {
   ): Promise<StockCount | undefined> {
     return trx<StockCount>(COUNTS)
       .withSchema(APP_SCHEMA)
-      .where({ warehouse_id: warehouseId, status: 'open' })
+      .where({ warehouse_id: warehouseId })
+      .whereIn('status', ['open', 'pending_approval'])
       .first();
   }
 

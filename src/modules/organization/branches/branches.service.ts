@@ -179,6 +179,39 @@ export class BranchesService {
         }
       }
 
+      const taxNumber = createBranchDto.tax_registration_number.trim();
+
+      const commercialNumber =
+        createBranchDto.commercial_registration_number.trim();
+
+      if (
+        await this.branchesRepository.findRegistrationOwner(
+          'tax_registration_number',
+          taxNumber,
+          trx,
+        )
+      ) {
+        throw new ConflictException({
+          code: 'TAX_REGISTRATION_ALREADY_USED',
+
+          message: 'Another branch already uses this tax number.',
+        });
+      }
+
+      if (
+        await this.branchesRepository.findRegistrationOwner(
+          'commercial_registration_number',
+          commercialNumber,
+          trx,
+        )
+      ) {
+        throw new ConflictException({
+          code: 'COMMERCIAL_REGISTRATION_ALREADY_USED',
+
+          message: 'Another branch already uses this commercial registration.',
+        });
+      }
+
       const branchId = randomUUID();
 
       const branchPathLabel = `b_${branchId.replace(/-/g, '')}`;
@@ -189,7 +222,7 @@ export class BranchesService {
         ? `${parentBranch.hierarchy_path}.${branchPathLabel}`
         : branchPathLabel;
 
-      return this.branchesRepository.create(
+      const created = await this.branchesRepository.create(
         {
           id: branchId,
 
@@ -228,6 +261,15 @@ export class BranchesService {
         },
         trx,
       );
+
+      await this.branchesRepository.insertTaxRegistration(
+        created.id,
+        taxNumber,
+        commercialNumber,
+        trx,
+      );
+
+      return created;
     });
   }
 

@@ -122,6 +122,13 @@ export const NOTIFICATION_TYPES: Record<string, TypeDef> = {
   'recipe.rejected': t('my_requests', 'info'),
   'recipe.substitute_approved': t('my_requests', 'info'),
   'recipe.substitute_rejected': t('my_requests', 'info'),
+  /* APR — configurable approvals (2026-10-26) */
+  'inventory.voucher_rejected': t('my_requests', 'info'),
+  'inventory.count_rejected': t('my_requests', 'info'),
+  /* PUR — purchasing (2026-10-27): every status change of a document */
+  'pur.approval_needed': t('approvals', 'action'),
+  'pur.document_status': t('my_requests', 'info'),
+  'pur.invoice_blocked': t('accounting', 'action'),
   /* menu (frontend issue 2.8) */
   'menu.item_suspended': t('menu', 'action'),
   'menu.item_resumed': t('menu', 'info'),

@@ -258,6 +258,33 @@ export class MenuCombosRepository {
     return many(db.from(`${S}.mnu_items`).select('*').whereIn('id', ids));
   }
 
+  /*
+   * Checklist item #16 — every slot of these combos with its required
+   * flag (min_select >= 1) and the items that can fill it, so the
+   * caller can tell whether a combo can still be completed.
+   */
+  listSlotItemsForCombos(
+    db: Db,
+    comboIds: string[],
+  ): Promise<
+    { combo_id: string; slot_id: string; required: boolean; item_id: string }[]
+  > {
+    if (comboIds.length === 0) return Promise.resolve([]);
+
+    return many(
+      db
+        .from(`${S}.mnu_combo_slots as s`)
+        .join(`${S}.mnu_combo_slot_items as si`, 'si.combo_slot_id', 's.id')
+        .select(
+          's.combo_id',
+          's.id as slot_id',
+          this.knex.raw('s.min_select >= 1 as required'),
+          'si.item_id',
+        )
+        .whereIn('s.combo_id', comboIds),
+    );
+  }
+
   /* ------------------------------ branch menu --------------------- */
 
   /*

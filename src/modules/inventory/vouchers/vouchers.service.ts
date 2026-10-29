@@ -12,6 +12,11 @@ import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 import type { AuthorizationAssignment } from '../../../auth/authorization/authorization.types';
 
+import { ApprovalsService } from '../../approvals/approvals.service';
+import type {
+  ApprovalActor,
+  ApprovalDocument,
+} from '../../approvals/approvals.types';
 import { NotificationsService } from '../../notifications/notifications.service';
 import type { CreateStockMovementDto } from '../stock-movements/dto/create-stock-movement.dto';
 import { StockMovementsService } from '../stock-movements/stock-movements.service';
@@ -68,6 +73,7 @@ export class VouchersService {
     private readonly stockMovementsService: StockMovementsService,
     private readonly notifications: NotificationsService,
     private readonly supplyLinks: SupplyLinksPolicyService,
+    private readonly approvals: ApprovalsService,
   ) {}
 
   async createVoucher(
@@ -85,7 +91,7 @@ export class VouchersService {
     const id = await this.vouchersRepository.transaction(async (trx) => {
       const number = await this.vouchersRepository.nextNumber(
         trx,
-        type.direction,
+        type,
         warehouse.branch_id,
       );
 
@@ -114,8 +120,13 @@ export class VouchersService {
 
       /*
        * NTF — a draft waits for whoever can post it (closed on post /
-       * cancel).
+       * cancel). With an approval policy the approvers are told on
+       * submit instead.
        */
+      if (await this.approvals.requiresApproval(trx, 'inv_voucher', type.id)) {
+        return voucher.id;
+      }
+
       await this.notifications.notify(trx, {
         type: 'inventory.voucher_pending',
         params: {
@@ -281,47 +292,298 @@ export class VouchersService {
         throw this.typeInactive();
       }
 
+      /*
+       * APR — the owner's policy: submit, then the last approver's
+       * signature posts the voucher.
+       */
+      if (await this.approvals.requiresApproval(trx, 'inv_voucher', type.id)) {
+        throw new UnprocessableEntityException({
+          code: 'APPROVAL_REQUIRED',
+          message:
+            'This voucher type needs approval: submit it, the last approval posts it.',
+        });
+      }
+
+      await this.postInTrx(trx, voucher, type, actorUserId, scope, assignments);
+    });
+
+    return this.getDetail(id);
+  }
+
+  /*
+   * APR — draft → pending_approval; the approvers of level 1 are told.
+   */
+  async submitVoucher(
+    id: string,
+    actorUserId: string,
+    scope: DataScope,
+  ): Promise<InventoryVoucherDetail> {
+    await this.getScopedVoucher(id, scope);
+
+    await this.vouchersRepository.transaction(async (trx) => {
+      const voucher = await this.lockInStatus(trx, id, ['draft']);
+      const type = await this.voucherTypesService.getType(
+        voucher.voucher_type_id,
+      );
+
+      if (!type.is_active) {
+        throw this.typeInactive();
+      }
+
+      if (
+        !(await this.approvals.requiresApproval(trx, 'inv_voucher', type.id))
+      ) {
+        throw new UnprocessableEntityException({
+          code: 'APPROVAL_NOT_REQUIRED',
+          message: 'This voucher type needs no approval: post it directly.',
+        });
+      }
+
       const lines = await this.vouchersRepository.findLines(trx, voucher.id);
 
-      for (const line of lines) {
-        const movementDto = this.toMovementDto(voucher, type, line);
-        let rows: StockMovement[];
-
-        try {
-          rows = await this.stockMovementsService.postDocumentMovement(
-            trx,
-            movementDto,
-            actorUserId,
-            scope,
-            assignments,
-          );
-        } catch (error) {
-          throw this.withLineNo(error, line.line_no);
-        }
-
-        const totalCost = rows
-          .reduce((sum, row) => sum.plus(row.total_cost ?? 0), new Decimal(0))
-          .abs();
-
-        await this.vouchersRepository.updateLine(trx, line.id, {
-          movement_group_id: rows[0]?.movement_group_id ?? null,
-          total_cost: totalCost.toFixed(4),
+      if (lines.length === 0) {
+        throw new UnprocessableEntityException({
+          code: 'VOUCHER_HAS_NO_LINES',
+          message: 'Add at least one line before submitting.',
         });
       }
 
       await this.vouchersRepository.updateVoucher(trx, voucher.id, {
-        status: 'posted',
-        posted_at: new Date(),
-        posted_by: actorUserId,
+        status: 'pending_approval',
+        submitted_at: new Date(),
+        submitted_by: actorUserId,
       });
 
-      await this.notifications.resolve(trx, {
+      await this.notifyApprovers(
+        trx,
+        { ...voucher, submitted_by: actorUserId },
+        type,
+        actorUserId,
+      );
+    });
+
+    return this.getDetail(id);
+  }
+
+  /*
+   * APR — the click is the signature. Not the last level → the next
+   * level is told; the last level → the voucher is posted now, by the
+   * last approver.
+   */
+  async approveVoucher(
+    id: string,
+    actor: ApprovalActor,
+    note: string | null,
+  ): Promise<InventoryVoucherDetail> {
+    await this.vouchersRepository.transaction(async (trx) => {
+      const voucher = await this.lockInStatus(trx, id, ['pending_approval']);
+      const type = await this.voucherTypesService.getType(
+        voucher.voucher_type_id,
+      );
+
+      const result = await this.approvals.sign(
+        trx,
+        this.approvalDocument(voucher),
+        actor,
+        'approved',
+        note,
+        { forbidSelfInPermissionMode: false },
+      );
+
+      if (!result.is_final) {
+        await this.notifyApprovers(trx, voucher, type, actor.userId);
+        return;
+      }
+
+      if (!type.is_active) {
+        throw this.typeInactive();
+      }
+
+      await this.postInTrx(
+        trx,
+        voucher,
+        type,
+        actor.userId,
+        this.documentScope(voucher.branch_id),
+        actor.assignments,
+      );
+    });
+
+    return this.getDetail(id);
+  }
+
+  /*
+   * APR — back to draft with the reason (a new round starts on the
+   * next submit); the creator is told.
+   */
+  async rejectVoucher(
+    id: string,
+    actor: ApprovalActor,
+    reason: string,
+  ): Promise<InventoryVoucherDetail> {
+    await this.vouchersRepository.transaction(async (trx) => {
+      const voucher = await this.lockInStatus(trx, id, ['pending_approval']);
+
+      await this.approvals.sign(
+        trx,
+        this.approvalDocument(voucher),
+        actor,
+        'rejected',
+        reason,
+        { forbidSelfInPermissionMode: false },
+      );
+
+      await this.vouchersRepository.updateVoucher(trx, voucher.id, {
+        status: 'draft',
+        rejected_at: new Date(),
+        rejected_by: actor.userId,
+        rejection_reason: reason.trim(),
+        submitted_at: null,
+        submitted_by: null,
+      });
+
+      const entity = {
         kind: 'inventory_voucher',
         id: voucher.id,
+        label: voucher.voucher_number,
+      };
+
+      await this.notifications.resolve(trx, entity);
+      await this.notifications.notify(trx, {
+        type: 'inventory.voucher_rejected',
+        params: {
+          voucher_number: voucher.voucher_number,
+          reason: reason.trim(),
+        },
+        entity,
+        branchId: voucher.branch_id,
+        actorUserId: actor.userId,
+        recipients: {
+          userIds: [voucher.created_by, voucher.submitted_by],
+        },
       });
     });
 
     return this.getDetail(id);
+  }
+
+  /*
+   * Every line to stock + accounting, inside the caller's transaction.
+   */
+  private async postInTrx(
+    trx: Knex.Transaction,
+    voucher: InventoryVoucher,
+    type: VoucherType,
+    actorUserId: string,
+    scope: DataScope,
+    assignments: AuthorizationAssignment[],
+  ): Promise<void> {
+    const lines = await this.vouchersRepository.findLines(trx, voucher.id);
+
+    for (const line of lines) {
+      const movementDto = this.toMovementDto(voucher, type, line);
+      let rows: StockMovement[];
+
+      try {
+        rows = await this.stockMovementsService.postDocumentMovement(
+          trx,
+          movementDto,
+          actorUserId,
+          scope,
+          assignments,
+        );
+      } catch (error) {
+        throw this.withLineNo(error, line.line_no);
+      }
+
+      const totalCost = rows
+        .reduce((sum, row) => sum.plus(row.total_cost ?? 0), new Decimal(0))
+        .abs();
+
+      await this.vouchersRepository.updateLine(trx, line.id, {
+        movement_group_id: rows[0]?.movement_group_id ?? null,
+        total_cost: totalCost.toFixed(4),
+      });
+    }
+
+    await this.vouchersRepository.updateVoucher(trx, voucher.id, {
+      status: 'posted',
+      posted_at: new Date(),
+      posted_by: actorUserId,
+    });
+
+    await this.notifications.resolve(trx, {
+      kind: 'inventory_voucher',
+      id: voucher.id,
+    });
+  }
+
+  /*
+   * APR — the users who can sign the level now waiting (or, without a
+   * policy, whoever can post).
+   */
+  private async notifyApprovers(
+    trx: Knex.Transaction,
+    voucher: InventoryVoucher,
+    type: VoucherType,
+    actorUserId: string,
+  ): Promise<void> {
+    const doc = this.approvalDocument(voucher);
+    const userIds = await this.approvals.currentApprovers(trx, doc);
+    const entity = {
+      kind: 'inventory_voucher',
+      id: voucher.id,
+      label: voucher.voucher_number,
+    };
+
+    await this.notifications.resolve(trx, entity, [
+      'inventory.voucher_pending',
+    ]);
+
+    await this.notifications.notify(trx, {
+      type: 'inventory.voucher_pending',
+      params: {
+        voucher_number: voucher.voucher_number,
+        direction: type.direction,
+        voucher_type_name: type.name,
+        warehouse_name: await this.notifications.warehouseName(
+          trx,
+          voucher.warehouse_id,
+        ),
+      },
+      entity,
+      branchId: voucher.branch_id,
+      actorUserId,
+      recipients: userIds
+        ? { userIds }
+        : {
+            permissions: [
+              { code: 'inv.voucher.post', branchId: voucher.branch_id },
+            ],
+          },
+      groupKey: `inventory.voucher_pending:${voucher.branch_id ?? '-'}`,
+    });
+  }
+
+  private approvalDocument(voucher: InventoryVoucher): ApprovalDocument {
+    return {
+      type: 'inv_voucher',
+      id: voucher.id,
+      number: voucher.voucher_number,
+      branchId: voucher.branch_id,
+      voucherTypeId: voucher.voucher_type_id,
+      requesterIds: [voucher.created_by, voucher.submitted_by],
+    };
+  }
+
+  /*
+   * The approver is authorised by the policy, so the posting runs in
+   * the document's own branch.
+   */
+  private documentScope(branchId: string | null): DataScope {
+    return branchId
+      ? { all_branches: false, branch_ids: [branchId], excluded_branch_ids: [] }
+      : { all_branches: true, branch_ids: [], excluded_branch_ids: [] };
   }
 
   async cancelVoucher(
@@ -333,7 +595,10 @@ export class VouchersService {
     await this.getScopedVoucher(id, scope);
 
     await this.vouchersRepository.transaction(async (trx) => {
-      const voucher = await this.lockInStatus(trx, id, ['draft']);
+      const voucher = await this.lockInStatus(trx, id, [
+        'draft',
+        'pending_approval',
+      ]);
 
       await this.vouchersRepository.updateVoucher(trx, voucher.id, {
         status: 'cancelled',
@@ -691,8 +956,15 @@ export class VouchersService {
       ]),
     );
 
+    const approval = await this.approvals.describe(
+      this.vouchersRepository.db,
+      this.approvalDocument(view),
+      view.status === 'pending_approval',
+    );
+
     return {
       ...view,
+      approval,
       lines: lines.map((line) => ({
         ...line,
         journal_entry: line.movement_group_id

@@ -57,6 +57,22 @@ export class CreateBranchDto {
   @IsString()
   @Length(2, 2)
   country_code!: string;
+
+  /*
+   * Every branch is its own taxpayer: its own tax number and commercial
+   * registration, unique across branches (two branches can never share
+   * one). Stored in tax_branch_config.
+   */
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(50)
+  tax_registration_number!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(50)
+  commercial_registration_number!: string;
+
   /*
    * Frontend issue 2.9 — the channels this branch sells on (default:
    * all). The branch menu refuses the others (422 CHANNEL_NOT_ENABLED).

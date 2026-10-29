@@ -14,6 +14,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 
+import type { DeliveryBranchAccounts } from '../../accounting/delivery-accounts/delivery-accounts.types';
 import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 import type { DeleteOutcome } from '../../../common/database/hard-delete';
@@ -27,6 +28,7 @@ import { PermissionGuard } from '../../../auth/guards/permission.guard';
 import {
   CreateProviderDto,
   ListProvidersQueryDto,
+  ProviderBranchAccountsDto,
   ProviderBranchesDto,
   ProviderCredentialsDto,
   ProviderTermsDto,
@@ -114,6 +116,28 @@ export class ProvidersController {
     @CurrentUser() user: AuthenticatedUserContext,
   ): Promise<ProviderView> {
     return this.service.setBranches(id, dto, TENANT_SCOPE, user.claims.sub);
+  }
+
+  /*
+   * ACC-ENT — the company's accounts in each branch chart.
+   */
+  @Get(':id/accounts')
+  @RequirePermission('delivery.provider.view', { scope: 'any' })
+  accounts(
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<DeliveryBranchAccounts[]> {
+    return this.service.accounts(id);
+  }
+
+  @Put(':id/accounts/:branchId')
+  @RequirePermission('delivery.provider.manage', { scope: 'tenant' })
+  setAccounts(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('branchId', ParseUUIDPipe) branchId: string,
+    @Body() dto: ProviderBranchAccountsDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<DeliveryBranchAccounts[]> {
+    return this.service.setAccounts(id, branchId, dto, user.claims.sub);
   }
 
   @Get(':id/terms')

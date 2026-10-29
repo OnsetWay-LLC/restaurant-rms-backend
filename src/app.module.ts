@@ -35,6 +35,7 @@ import { RecipesModule } from './modules/recipes/recipes.module';
 import { TaxModule } from './modules/tax/tax.module';
 import { DeliveryModule } from './modules/delivery/delivery.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
+import { ApprovalsModule } from './modules/approvals/approvals.module';
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -73,6 +74,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
     TaxModule,
     DeliveryModule,
     NotificationsModule,
+    ApprovalsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

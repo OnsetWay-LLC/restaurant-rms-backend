@@ -14,6 +14,8 @@ import { NotificationsCoreModule } from '../../notifications/notifications-core.
 
 import { SupplyLinksCoreModule } from '../warehouse-supply-links/supply-links-core.module';
 
+import { StockMovementsModule } from '../stock-movements/stock-movements.module';
+
 import { WarehousesController } from './warehouses.controller';
 
 import { WarehousesRepository } from './warehouses.repository';
@@ -35,6 +37,8 @@ import { WarehousesService } from './warehouses.service';
     NotificationsCoreModule,
 
     SupplyLinksCoreModule,
+
+    StockMovementsModule,
   ],
 
   controllers: [WarehousesController],

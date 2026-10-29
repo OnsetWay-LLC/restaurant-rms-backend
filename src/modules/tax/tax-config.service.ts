@@ -302,6 +302,45 @@ export class TaxConfigService {
       });
     }
 
+    /*
+     * Each branch is its own taxpayer: the numbers can never be cleared
+     * and can never be shared with another branch.
+     */
+    const registrationFields = [
+      'tax_registration_number',
+      'commercial_registration_number',
+    ] as const;
+
+    for (const field of registrationFields) {
+      const raw = dto[field];
+
+      if (raw === undefined) continue;
+
+      if (raw === null) {
+        throw new UnprocessableEntityException({
+          code: 'REGISTRATION_REQUIRED',
+          message: `${field} is required and cannot be cleared.`,
+        });
+      }
+
+      const owner = await this.repository.findRegistrationOwner(
+        field,
+        raw.trim(),
+        branchId,
+      );
+
+      if (owner) {
+        throw new ConflictException({
+          code:
+            field === 'tax_registration_number'
+              ? 'TAX_REGISTRATION_ALREADY_USED'
+              : 'COMMERCIAL_REGISTRATION_ALREADY_USED',
+          message: 'Another branch already uses this number.',
+          branch_id: owner.branch_id,
+        });
+      }
+    }
+
     await this.repository.knex.transaction(async (trx) => {
       const current: Partial<BranchTaxConfig> =
         (await this.repository.findBranchConfig(branchId)) ?? {};
@@ -421,7 +460,7 @@ export class TaxConfigService {
     for (const branch of branches) {
       if (!branch.tax_registration_number) {
         issues.push({
-          severity: 'warning',
+          severity: 'error',
           code: 'TAX_REGISTRATION_MISSING',
           message: `Branch ${branch.name} has no tax registration number.`,
           branch_id: branch.id,

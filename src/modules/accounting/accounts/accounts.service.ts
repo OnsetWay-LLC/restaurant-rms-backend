@@ -1,28 +1,26 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-
+import Decimal from 'decimal.js';
 import type { Knex } from 'knex';
 
-import {
-  CODE_PREFIX_BY_TYPE,
-  MAPPING_KEYS,
-  MAX_ACCOUNT_LEVEL,
-  NORMAL_BALANCE_BY_TYPE,
-} from '../accounting.constants';
-import {
-  ROOT_ACCOUNTS,
-  TEMPLATE_ACCOUNTS,
-  TEMPLATE_MAPPINGS,
-} from '../default-chart';
-import type { DefaultAccount } from '../default-chart';
+import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
+
+import { BookAccessService } from '../books/book-access.service';
+import { BooksService } from '../books/books.service';
+import type { AccBook } from '../books/books.types';
+import { nextChildCode } from '../books/chart-codes';
+import type { CodeRange } from '../books/chart-codes';
+import { normalizeNames } from '../chart-names.i18n';
+import type { AccountNames } from '../chart-names.i18n';
+import { FiscalService } from '../fiscal/fiscal.service';
 
 import type { CreateAccountDto } from './dto/create-account.dto';
-import type { InitializeChartDto } from './dto/initialize-chart.dto';
 import type { ListAccountsQueryDto } from './dto/list-accounts-query.dto';
 import type { UpdateAccountDto } from './dto/update-account.dto';
 
@@ -31,210 +29,198 @@ import { AccountsRepository } from './accounts.repository';
 import type {
   Account,
   AccountTreeNode,
-  ChartStatus,
+  BookTree,
+  CreateAccountRecord,
   UpdateAccountRecord,
 } from './accounts.types';
 
-function hasPostgresCode(error: unknown, code: string): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    error.code === code
-  );
-}
+const VIEW = 'acc.chart-of-accounts.view';
+const MANAGE = 'acc.chart-of-accounts.configure';
+const DEACTIVATE = 'acc.chart-of-accounts.deactivate';
 
+/*
+ * FR-ACC-001 / 002 + ACC-ENT — the chart of every entity.
+ * Mode rules (ERP design 2026-10-22):
+ * - auto: nothing can be added or changed.
+ * - semi: accounts can be added (next free number) and renamed;
+ *   system accounts keep their type and nature.
+ * - scratch: the user builds the level-4 accounts under the fixed
+ *   types; a linked copy cannot change the mother's accounts and adds
+ *   its own in the 500–998 range.
+ */
 @Injectable()
 export class AccountsService {
-  constructor(private readonly accountsRepository: AccountsRepository) {}
+  constructor(
+    private readonly accountsRepository: AccountsRepository,
+    private readonly booksService: BooksService,
+    private readonly access: BookAccessService,
+    private readonly fiscalService: FiscalService,
+  ) {}
 
   /*
-   * GET /accounting/accounts — flat list (by code) or tree.
+   * GET /accounting/accounts
    */
   async getAccounts(
     query: ListAccountsQueryDto,
-  ): Promise<Account[] | AccountTreeNode[]> {
+    user: AuthenticatedUserContext,
+  ): Promise<Account[] | AccountTreeNode[] | BookTree[]> {
+    const visible = (await this.booksService.listAll()).filter(
+      (book) =>
+        book.initialized &&
+        this.access.canRead(user, VIEW, book.branch_id, book.is_mother),
+    );
+
+    if (query.book_branch_id) {
+      await this.access.assertRead(user, VIEW, query.book_branch_id);
+    }
+
+    const bookIds = query.book_branch_id
+      ? [query.book_branch_id]
+      : visible.map((book) => book.branch_id);
+
+    const filtered = Boolean(
+      query.search ||
+      query.account_type ||
+      query.is_active !== undefined ||
+      query.is_postable !== undefined ||
+      query.level !== undefined,
+    );
+
     const accounts = await this.accountsRepository.findAll({
+      book_branch_ids: bookIds,
       search: query.search?.trim() || undefined,
       account_type: query.account_type,
       is_active: query.is_active,
       is_postable: query.is_postable,
+      level: query.level,
     });
 
-    if (!query.tree) {
-      return accounts;
+    if (!query.tree) return accounts;
+
+    /* a filtered tree would lose its parents: whole books only */
+    const all = filtered
+      ? await this.accountsRepository.findAll({ book_branch_ids: bookIds })
+      : accounts;
+    const balances = query.with_balances
+      ? await this.balancesOf(bookIds)
+      : undefined;
+
+    if (query.book_branch_id) {
+      return this.buildTree(all, balances);
     }
 
-    return this.buildTree(accounts);
+    return visible.map((book) => ({
+      branch_id: book.branch_id,
+      branch_name: book.branch_name,
+      is_mother: book.is_mother,
+      mode: book.mode as string,
+      linked_to_mother: book.linked_to_mother,
+      accounts: this.buildTree(
+        all.filter((account) => account.book_branch_id === book.branch_id),
+        balances,
+      ),
+    }));
   }
 
-  /*
-   * GET /accounting/accounts/status — has the owner set up the chart?
-   */
-  async getChartStatus(): Promise<ChartStatus> {
-    const [count, mapped] = await Promise.all([
-      this.accountsRepository.countAll(),
-      this.accountsRepository.findMappedKeys(),
-    ]);
-
-    return {
-      initialized: count > 0,
-      accounts_count: count,
-      unmapped_keys: MAPPING_KEYS.filter((key) => !mapped.includes(key)),
-    };
-  }
-
-  /*
-   * POST /accounting/accounts/initialize — one time only.
-   * Project decision (team lead): the owner chooses the ready template
-   * or builds the chart; either way it stays editable.
-   */
-  async initializeChart(
-    dto: InitializeChartDto,
-    actorUserId: string,
-  ): Promise<ChartStatus> {
-    await this.accountsRepository.transaction(async (trx) => {
-      await this.accountsRepository.lockChart(trx);
-
-      if ((await this.accountsRepository.countAll(trx)) > 0) {
-        throw new ConflictException({
-          code: 'CHART_ALREADY_INITIALIZED',
-          message: 'The chart of accounts is already set up.',
-        });
-      }
-
-      const accounts =
-        dto.mode === 'template'
-          ? [...ROOT_ACCOUNTS, ...TEMPLATE_ACCOUNTS]
-          : ROOT_ACCOUNTS;
-
-      const parentCodes = new Set(
-        accounts
-          .map((account) => account.parent)
-          .filter((code): code is string => code !== null),
-      );
-
-      const idByCode = new Map<string, Account>();
-
-      for (const account of accounts) {
-        const created = await this.insertTemplateAccount(
-          trx,
-          account,
-          idByCode,
-          parentCodes,
-          actorUserId,
-        );
-
-        idByCode.set(account.code, created);
-      }
-
-      if (dto.mode === 'template') {
-        for (const key of MAPPING_KEYS) {
-          const account = idByCode.get(TEMPLATE_MAPPINGS[key]);
-
-          if (account) {
-            await this.accountsRepository.insertMapping(
-              trx,
-              key,
-              account.id,
-              actorUserId,
-            );
-          }
-        }
-      }
-    });
-
-    return this.getChartStatus();
-  }
-
-  private insertTemplateAccount(
-    trx: Knex.Transaction,
-    account: DefaultAccount,
-    idByCode: Map<string, Account>,
-    parentCodes: Set<string>,
-    actorUserId: string,
+  async getAccount(
+    id: string,
+    user?: AuthenticatedUserContext,
   ): Promise<Account> {
-    const parent = account.parent ? idByCode.get(account.parent) : undefined;
-
-    return this.accountsRepository.insert(trx, {
-      code: account.code,
-      name: account.name,
-      account_type: account.type,
-      normal_balance: NORMAL_BALANCE_BY_TYPE[account.type],
-      parent_account_id: parent?.id ?? null,
-      level: parent ? parent.level + 1 : 1,
-      is_postable: !parentCodes.has(account.code),
-      is_system: parent === undefined,
-      is_active: true,
-      created_by: actorUserId,
-    });
-  }
-
-  async getAccount(id: string): Promise<Account> {
     const account = await this.accountsRepository.findById(id);
 
     if (!account) {
       throw this.accountNotFound();
     }
 
+    if (user) await this.access.assertRead(user, VIEW, account.book_branch_id);
+
     return account;
   }
 
   /*
-   * FR-ACC-002 — GET /accounting/accounts/next-code
+   * GET /accounting/accounts/next-code?parent_account_id=
    */
-  async getNextCode(parentAccountId: string): Promise<{ code: string }> {
+  async getNextCode(
+    parentAccountId: string,
+    user: AuthenticatedUserContext,
+  ): Promise<{ code: string }> {
     const parent = await this.getAccount(parentAccountId);
+    const book = await this.writableBook(user, parent.book_branch_id);
 
-    this.assertCanHaveChild(parent);
+    this.assertCanAdd(book, parent);
 
     const children =
       await this.accountsRepository.findChildCodes(parentAccountId);
 
     return {
-      code: this.nextChildCode(
-        parent,
-        children.map((c) => c.code),
+      code: nextChildCode(
+        parent.code,
+        4,
+        children.map((child) => child.code),
+        await this.rangeOf(book),
       ),
     };
   }
 
   /*
-   * FR-ACC-001 / 002 — POST /accounting/accounts
+   * POST /accounting/accounts
    */
   async createAccount(
     dto: CreateAccountDto,
-    actorUserId: string,
+    user: AuthenticatedUserContext,
   ): Promise<Account> {
-    try {
-      return await this.accountsRepository.transaction((trx) =>
-        this.createInTransaction(trx, dto, actorUserId),
-      );
-    } catch (error) {
-      if (hasPostgresCode(error, '23505')) {
-        throw this.duplicateCode();
-      }
+    const parent = await this.getAccount(dto.parent_account_id);
+    const book = await this.writableBook(user, parent.book_branch_id);
 
-      throw error;
-    }
+    return this.accountsRepository.transaction((trx) =>
+      this.createInTransaction(trx, book, dto, user.claims.sub),
+    );
   }
 
   /*
-   * PATCH /accounting/accounts/:id — rename / (de)activate.
+   * PATCH /accounting/accounts/:id
    */
   async updateAccount(
     id: string,
     dto: UpdateAccountDto,
-    actorUserId: string,
+    user: AuthenticatedUserContext,
   ): Promise<Account> {
     const account = await this.getAccount(id);
+    const book = await this.booksService.getBook(account.book_branch_id);
+    const motherId = await this.booksService.motherBranchIdOrNull();
     const changes: UpdateAccountRecord = {};
+    const actorUserId = user.claims.sub;
 
     if (dto.name !== undefined && dto.name.trim() !== account.name) {
+      this.access.assertWrite(user, MANAGE, book.branch_id, motherId);
+      this.assertEditable(book, account);
       changes.name = dto.name.trim();
     }
 
+    /*
+     * The translations follow the name: a rename without new translations
+     * clears the old ones (they describe the old name); the screen then
+     * falls back to `name`.
+     */
+    if (dto.names !== undefined) {
+      this.access.assertWrite(user, MANAGE, book.branch_id, motherId);
+      this.assertEditable(book, account);
+      changes.names = normalizeNames(dto.names);
+    } else if (changes.name !== undefined) {
+      changes.names = {};
+    }
+
     if (dto.is_active !== undefined && dto.is_active !== account.is_active) {
+      if (!this.access.isRestaurantWide(user, DEACTIVATE)) {
+        throw new ForbiddenException({
+          code: 'FORBIDDEN',
+          message: 'Only the CFO can deactivate accounts.',
+          required_permission: DEACTIVATE,
+        });
+      }
+
+      this.assertEditable(book, account);
+
       if (dto.is_active) {
         await this.assertParentActive(account);
       } else {
@@ -244,6 +230,34 @@ export class AccountsService {
       changes.is_active = dto.is_active;
     }
 
+    if (
+      dto.mother_account_code !== undefined &&
+      dto.mother_account_code !== account.mother_account_code
+    ) {
+      await this.assertMotherLink(user, book, account, dto.mother_account_code);
+      changes.mother_account_code = dto.mother_account_code;
+    }
+
+    if (
+      dto.cash_flow_class !== undefined &&
+      dto.cash_flow_class !== account.cash_flow_class
+    ) {
+      /* reporting metadata: allowed on system / inherited accounts too */
+      this.access.assertWrite(user, MANAGE, book.branch_id, motherId);
+
+      if (
+        dto.cash_flow_class !== null &&
+        account.statement === 'income_statement'
+      ) {
+        throw new UnprocessableEntityException({
+          code: 'CASH_FLOW_CLASS_NOT_APPLICABLE',
+          message: 'Profit and loss accounts are not classified here.',
+        });
+      }
+
+      changes.cash_flow_class = dto.cash_flow_class;
+    }
+
     if (Object.keys(changes).length === 0) {
       throw new BadRequestException({
         code: 'NOTHING_TO_UPDATE',
@@ -251,38 +265,147 @@ export class AccountsService {
       });
     }
 
-    const updated = await this.accountsRepository.update(
-      id,
-      changes,
-      actorUserId,
-    );
+    return this.accountsRepository.transaction(async (trx) => {
+      const updated = await this.accountsRepository.update(
+        id,
+        changes,
+        actorUserId,
+        trx,
+      );
 
-    if (!updated) {
-      throw this.accountNotFound();
-    }
+      if (!updated) {
+        throw this.accountNotFound();
+      }
 
-    return updated;
+      /* linked copies follow the mother (name / active) */
+      if (
+        book.is_mother &&
+        (changes.name || changes.names || changes.is_active !== undefined)
+      ) {
+        const shared: UpdateAccountRecord = {};
+
+        if (changes.name) shared.name = changes.name;
+        if (changes.names) shared.names = changes.names;
+        if (changes.is_active !== undefined)
+          shared.is_active = changes.is_active;
+
+        await this.accountsRepository.updateCopies(
+          trx,
+          await this.booksService.linkedBookIds(trx),
+          account.code,
+          shared,
+          actorUserId,
+        );
+      }
+
+      return updated;
+    });
   }
 
   /*
-   * Used inside another module's transaction (e.g. the supplier's own
-   * payable account). Same rules as POST /accounting/accounts.
+   * DELETE /accounting/accounts/:id — semi / scratch charts only.
+   * Level-4 accounts that are not system accounts and were never used
+   * (no journal line, no mapping, no supplier / delivery company).
+   * Deleting a mother account deletes its linked copies too.
    */
-  createChildAccount(
+  async deleteAccount(
+    id: string,
+    user: AuthenticatedUserContext,
+  ): Promise<void> {
+    const account = await this.getAccount(id);
+    const book = await this.writableBook(user, account.book_branch_id);
+
+    this.assertEditable(book, account);
+
+    if (account.level !== 4 || account.is_system) {
+      throw new ConflictException({
+        code: 'SYSTEM_ACCOUNT_LOCKED',
+        message: 'Types (levels 1–3) and system accounts cannot be deleted.',
+      });
+    }
+
+    await this.accountsRepository.transaction(async (trx) => {
+      const ids = [account.id];
+
+      if (book.is_mother) {
+        for (const linkedId of await this.booksService.linkedBookIds(trx)) {
+          const copy = await this.accountsRepository.findByCode(
+            linkedId,
+            account.code,
+            trx,
+          );
+
+          if (copy?.from_mother) ids.push(copy.id);
+        }
+      }
+
+      for (const accountId of ids) {
+        if (
+          (await this.accountsRepository.countJournalLines(accountId, trx)) > 0
+        ) {
+          throw new ConflictException({
+            code: 'ACCOUNT_HAS_ENTRIES',
+            message:
+              'This account has journal entries: it cannot be deleted, only deactivated (CFO).',
+          });
+        }
+      }
+
+      if ((await this.accountsRepository.countMappings(account.id)) > 0) {
+        throw new ConflictException({
+          code: 'ACCOUNT_IS_MAPPED',
+          message:
+            'Account is used by an account mapping. Change the mapping first.',
+        });
+      }
+
+      if (!(await this.accountsRepository.tryDelete(trx, ids))) {
+        throw new ConflictException({
+          code: 'ACCOUNT_IN_USE',
+          message:
+            'This account is used (supplier, delivery company, advance…): deactivate it instead.',
+        });
+      }
+    });
+  }
+
+  /*
+   * Used inside another module's transaction (the supplier's payable
+   * account): a level-4 account beside `siblingAccountId`.
+   */
+  async createSiblingAccount(
     trx: Knex.Transaction,
-    parentAccountId: string,
+    siblingAccountId: string,
     name: string,
-    actorUserId: string,
+    actorUserId: string | null,
+    names: AccountNames = {},
   ): Promise<Account> {
-    return this.createInTransaction(
+    const sibling = await this.accountsRepository.findById(
+      siblingAccountId,
       trx,
-      { parent_account_id: parentAccountId, name },
-      actorUserId,
     );
+
+    if (!sibling?.parent_account_id) {
+      throw this.accountNotFound();
+    }
+
+    const parent = await this.accountsRepository.lockById(
+      trx,
+      sibling.parent_account_id,
+    );
+    const book = await this.booksService.getBook(sibling.book_branch_id, trx);
+
+    if (!parent) throw this.accountNotFound();
+
+    return this.insertChild(trx, book, parent, name, actorUserId, {
+      system: true,
+      names,
+    });
   }
 
   private async createInTransaction(
     trx: Knex.Transaction,
+    book: AccBook,
     dto: CreateAccountDto,
     actorUserId: string,
   ): Promise<Account> {
@@ -298,140 +421,236 @@ export class AccountsService {
       });
     }
 
-    this.assertCanHaveChild(parent);
+    this.assertCanAdd(book, parent);
 
-    /*
-     * BR-ACC-02 — an account that already has journal lines stays a
-     * leaf (its history would end up on a header account).
-     */
     if (
-      parent.is_postable &&
-      (await this.accountsRepository.countJournalLines(parent.id, trx)) > 0
+      parent.account_type === 'other' &&
+      (!dto.normal_balance || !dto.statement)
     ) {
-      throw new ConflictException({
-        code: 'PARENT_ACCOUNT_HAS_ENTRIES',
-        message:
-          'This account already has journal entries and cannot get child accounts.',
-      });
-    }
-
-    /*
-     * BR-ACC-01 — the type (and normal balance) come from the parent.
-     */
-    if (dto.account_type && dto.account_type !== parent.account_type) {
       throw new UnprocessableEntityException({
-        code: 'ACCOUNT_TYPE_MISMATCH',
-        message: 'An account must have the same type as its parent.',
-        parent_account_type: parent.account_type,
+        code: 'ACC_OTHER_NATURE_REQUIRED',
+        message:
+          'An account under «أخرى» needs its nature (debit / credit) and statement (balance sheet / income).',
       });
     }
 
-    let code: string;
+    const account = await this.insertChild(
+      trx,
+      book,
+      parent,
+      dto.name.trim(),
+      actorUserId,
+      {
+        normal:
+          parent.account_type === 'other' ? dto.normal_balance : undefined,
+        statement: parent.account_type === 'other' ? dto.statement : undefined,
+        names: normalizeNames(dto.names),
+      },
+    );
 
-    if (dto.code !== undefined) {
-      code = dto.code;
+    /* a linked copy receives the mother's new account */
+    if (book.is_mother) {
+      for (const linkedId of await this.booksService.linkedBookIds(trx)) {
+        const copyParent = await this.accountsRepository.findByCode(
+          linkedId,
+          parent.code,
+          trx,
+        );
 
-      /*
-       * FR-ACC-002 — a manual code must stay inside the type range.
-       */
-      if (!code.startsWith(CODE_PREFIX_BY_TYPE[parent.account_type])) {
-        throw new UnprocessableEntityException({
-          code: 'ACCOUNT_CODE_OUT_OF_RANGE',
-          message: `Codes of ${parent.account_type} accounts must start with ${CODE_PREFIX_BY_TYPE[parent.account_type]}.`,
+        if (!copyParent) continue;
+
+        await this.accountsRepository.insert(trx, {
+          ...this.recordOf(account),
+          book_branch_id: linkedId,
+          parent_account_id: copyParent.id,
+          from_mother: true,
+          created_by: actorUserId,
         });
       }
-
-      if (await this.accountsRepository.findByCode(code, trx)) {
-        throw this.duplicateCode();
-      }
-    } else {
-      const children = await this.accountsRepository.findChildCodes(
-        parent.id,
-        trx,
-      );
-
-      code = this.nextChildCode(
-        parent,
-        children.map((child) => child.code),
-      );
     }
 
-    /*
-     * The parent becomes a header account.
-     */
-    if (parent.is_postable) {
-      await this.accountsRepository.markNotPostable(
-        trx,
-        parent.id,
-        actorUserId,
-      );
-    }
+    return account;
+  }
+
+  private async insertChild(
+    trx: Knex.Transaction,
+    book: AccBook,
+    parent: Account,
+    name: string,
+    actorUserId: string | null,
+    options: {
+      normal?: Account['normal_balance'];
+      statement?: Account['statement'];
+      system?: boolean;
+      names?: AccountNames;
+    } = {},
+  ): Promise<Account> {
+    const children = await this.accountsRepository.findChildCodes(
+      parent.id,
+      trx,
+    );
 
     return this.accountsRepository.insert(trx, {
-      code,
-      name: dto.name.trim(),
+      book_branch_id: book.branch_id,
+      code: nextChildCode(
+        parent.code,
+        4,
+        children.map((child) => child.code),
+        await this.rangeOf(book, trx),
+      ),
+      name,
+      names: options.names ?? {},
       account_type: parent.account_type,
-      normal_balance: NORMAL_BALANCE_BY_TYPE[parent.account_type],
+      normal_balance: options.normal ?? parent.normal_balance,
+      statement: options.statement ?? parent.statement,
       parent_account_id: parent.id,
-      level: parent.level + 1,
+      level: 4,
       is_postable: true,
-      is_system: false,
+      is_system: options.system ?? false,
+      type_code: parent.type_code,
+      is_other: false,
       is_active: true,
       created_by: actorUserId,
     });
   }
 
-  private assertCanHaveChild(parent: Account): void {
+  private recordOf(
+    account: Account,
+  ): Omit<
+    CreateAccountRecord,
+    'book_branch_id' | 'parent_account_id' | 'created_by'
+  > {
+    return {
+      code: account.code,
+      name: account.name,
+      names: account.names,
+      account_type: account.account_type,
+      normal_balance: account.normal_balance,
+      statement: account.statement,
+      level: account.level,
+      is_postable: account.is_postable,
+      is_system: account.is_system,
+      system_key: account.system_key,
+      type_code: account.type_code,
+      is_other: account.is_other,
+      is_active: account.is_active,
+    };
+  }
+
+  private async rangeOf(
+    book: AccBook,
+    trx?: Knex.Transaction,
+  ): Promise<CodeRange> {
+    if (book.linked_to_mother) return 'branch';
+
+    if (
+      book.is_mother &&
+      (await this.booksService.linkedBookIds(trx)).length > 0
+    ) {
+      return 'mother';
+    }
+
+    return 'all';
+  }
+
+  private async writableBook(
+    user: AuthenticatedUserContext,
+    branchId: string,
+  ): Promise<AccBook> {
+    const book = await this.booksService.getBook(branchId);
+
+    this.access.assertWrite(
+      user,
+      MANAGE,
+      branchId,
+      await this.booksService.motherBranchIdOrNull(),
+    );
+
+    return book;
+  }
+
+  private assertCanAdd(book: AccBook, parent: Account): void {
+    if (book.mode === 'auto') throw this.bookLocked();
+
+    if (parent.level !== 3) {
+      throw new UnprocessableEntityException({
+        code: 'ACC_PARENT_NOT_CATEGORY',
+        message: 'Accounts are added under a level-3 category.',
+        parent_level: parent.level,
+      });
+    }
+
     if (!parent.is_active) {
       throw new UnprocessableEntityException({
         code: 'PARENT_ACCOUNT_INACTIVE',
         message: 'Parent account is inactive.',
       });
     }
+  }
 
-    if (parent.level >= MAX_ACCOUNT_LEVEL) {
-      throw new UnprocessableEntityException({
-        code: 'MAX_ACCOUNT_LEVEL_EXCEEDED',
-        message: `The chart of accounts allows at most ${MAX_ACCOUNT_LEVEL} levels.`,
+  private assertEditable(book: AccBook, account: Account): void {
+    if (book.mode === 'auto') throw this.bookLocked();
+
+    if (account.from_mother && book.linked_to_mother) {
+      throw new ConflictException({
+        code: 'ACC_ACCOUNT_FROM_MOTHER',
+        message:
+          "This account comes from the mother's chart; it changes in the mother only.",
       });
     }
   }
 
   /*
-   * FR-ACC-002 — child code = parent code + suffix.
-   * Level 2: 1 digit (1 → 11..19). Level 3+: 2 digits (11 → 1101..1199).
+   * Scratch branch (not a copy): the precise mother account of a
+   * level-4 account, inside the same level-3 type.
    */
-  private nextChildCode(parent: Account, childCodes: string[]): string {
-    const suffixLength = parent.level === 1 ? 1 : 2;
-    const max = 10 ** suffixLength - 1;
+  private async assertMotherLink(
+    user: AuthenticatedUserContext,
+    book: AccBook,
+    account: Account,
+    code: string | null,
+  ): Promise<void> {
+    const motherId = await this.booksService.motherBranchId();
 
-    const used = childCodes
-      .filter(
-        (code) =>
-          code.startsWith(parent.code) &&
-          code.length === parent.code.length + suffixLength,
-      )
-      .map((code) => Number(code.slice(parent.code.length)))
-      .filter((value) => Number.isInteger(value));
+    this.access.assertWrite(user, MANAGE, motherId, motherId);
 
-    const next = used.length === 0 ? 1 : Math.max(...used) + 1;
-
-    if (next > max) {
-      throw new ConflictException({
-        code: 'ACCOUNT_CODE_RANGE_EXHAUSTED',
+    if (book.is_mother || book.mode !== 'scratch' || book.linked_to_mother) {
+      throw new UnprocessableEntityException({
+        code: 'ACC_MOTHER_LINK_NOT_NEEDED',
         message:
-          'No free code is left under this parent. Enter a code manually.',
+          'Only the accounts of a branch built from scratch are linked to a mother account; the others match by number.',
       });
     }
 
-    return `${parent.code}${String(next).padStart(suffixLength, '0')}`;
+    if (account.level !== 4) {
+      throw new UnprocessableEntityException({
+        code: 'ACCOUNT_NOT_POSTABLE',
+        message: 'Only level-4 accounts are linked.',
+      });
+    }
+
+    if (code === null) return;
+
+    const target = await this.accountsRepository.findByCode(motherId, code);
+
+    if (
+      !target ||
+      target.level !== 4 ||
+      target.type_code !== account.type_code
+    ) {
+      throw new UnprocessableEntityException({
+        code: 'ACC_MOTHER_ACCOUNT_INVALID',
+        message: 'Choose a level-4 mother account under the same level-3 type.',
+        type_code: account.type_code,
+      });
+    }
   }
 
   private async assertCanDeactivate(account: Account): Promise<void> {
     if (account.is_system) {
       throw new ConflictException({
         code: 'SYSTEM_ACCOUNT_LOCKED',
-        message: 'Root accounts cannot be deactivated.',
+        message: 'System accounts and types cannot be deactivated.',
       });
     }
 
@@ -471,7 +690,27 @@ export class AccountsService {
     }
   }
 
-  private buildTree(accounts: Account[]): AccountTreeNode[] {
+  /*
+   * Net (debit − credit) per account up to today.
+   */
+  private async balancesOf(bookIds: string[]): Promise<Map<string, Decimal>> {
+    const rows = await this.accountsRepository.balances(
+      bookIds,
+      await this.fiscalService.today(),
+    );
+
+    return new Map(
+      rows.map((row) => [
+        row.account_id,
+        new Decimal(row.debit).minus(row.credit),
+      ]),
+    );
+  }
+
+  private buildTree(
+    accounts: Account[],
+    nets?: Map<string, Decimal>,
+  ): AccountTreeNode[] {
     const nodes = new Map<string, AccountTreeNode>();
 
     for (const account of accounts) {
@@ -492,20 +731,37 @@ export class AccountsService {
       }
     }
 
+    if (nets) {
+      const fill = (node: AccountTreeNode): Decimal => {
+        const net = node.children.reduce(
+          (sum, child) => sum.plus(fill(child)),
+          nets.get(node.id) ?? new Decimal(0),
+        );
+
+        node.balance = (
+          node.normal_balance === 'debit' ? net : net.negated()
+        ).toFixed(4);
+
+        return net;
+      };
+
+      roots.forEach(fill);
+    }
+
     return roots;
+  }
+
+  private bookLocked(): ConflictException {
+    return new ConflictException({
+      code: 'ACC_BOOK_LOCKED',
+      message: 'This chart is in automatic mode: it cannot be changed.',
+    });
   }
 
   private accountNotFound(): NotFoundException {
     return new NotFoundException({
       code: 'ACCOUNT_NOT_FOUND',
       message: 'Account was not found.',
-    });
-  }
-
-  private duplicateCode(): ConflictException {
-    return new ConflictException({
-      code: 'ACCOUNT_CODE_DUPLICATE',
-      message: 'An account with this code already exists.',
     });
   }
 }

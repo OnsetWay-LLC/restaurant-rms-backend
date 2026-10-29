@@ -247,21 +247,4 @@ export class ProvidersRepository {
   async delete(db: Db, id: string): Promise<void> {
     await db('dlv_providers').withSchema(S).where({ id }).delete();
   }
-
-  account(id: string): Promise<
-    | {
-        id: string;
-        account_type: string;
-        is_postable: boolean;
-        is_active: boolean;
-      }
-    | undefined
-  > {
-    return first(
-      this.knex
-        .from(`${S}.acc_accounts`)
-        .select('id', 'account_type', 'is_postable', 'is_active')
-        .where({ id }),
-    );
-  }
 }

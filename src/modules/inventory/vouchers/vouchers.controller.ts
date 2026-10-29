@@ -29,6 +29,12 @@ import { UpdateVoucherTypeDto } from './dto/update-voucher-type.dto';
 import { UpdateVoucherDto } from './dto/update-voucher.dto';
 import { VoucherReasonDto } from './dto/voucher-reason.dto';
 
+import { ApprovalsService } from '../../approvals/approvals.service';
+import {
+  ApprovalNoteDto,
+  ApprovalReasonDto,
+} from '../../approvals/dto/approval-policy.dto';
+
 import { VoucherTypesService } from './voucher-types.service';
 import { VouchersService } from './vouchers.service';
 
@@ -140,6 +146,52 @@ export class VouchersController {
       user.claims.sub,
       scope,
       user.authorization.assignments,
+    );
+  }
+
+  /*
+   * APR — when the voucher type has an approval policy.
+   */
+  @Post('vouchers/:id/actions/submit')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('inv.voucher.create', { scope: 'any' })
+  submit(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUserContext,
+    @CurrentDataScope() scope: DataScope,
+  ): Promise<InventoryVoucherDetail> {
+    return this.vouchersService.submitVoucher(id, user.claims.sub, scope);
+  }
+
+  /*
+   * APR — no route permission: the policy names who signs (roles /
+   * users); without a policy inv.voucher.post is checked inside.
+   */
+  @Post('vouchers/:id/actions/approve')
+  @HttpCode(HttpStatus.OK)
+  approve(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ApprovalNoteDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<InventoryVoucherDetail> {
+    return this.vouchersService.approveVoucher(
+      id,
+      ApprovalsService.actorFrom(user),
+      dto.note ?? null,
+    );
+  }
+
+  @Post('vouchers/:id/actions/reject')
+  @HttpCode(HttpStatus.OK)
+  reject(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ApprovalReasonDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<InventoryVoucherDetail> {
+    return this.vouchersService.rejectVoucher(
+      id,
+      ApprovalsService.actorFrom(user),
+      dto.reason,
     );
   }
 

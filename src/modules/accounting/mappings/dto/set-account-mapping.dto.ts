@@ -1,14 +1,14 @@
-import { IsOptional, IsUUID } from 'class-validator';
+import { IsUUID } from 'class-validator';
 
 /*
  * FR-ACC-003 — PUT /accounting/account-mappings/:mappingKey
- * branch_id empty → default mapping; value → branch override.
+ * ACC-ENT: a book built from scratch maps its own accounts (auto /
+ * semi charts use the fixed template accounts).
  */
 export class SetAccountMappingDto {
   @IsUUID()
-  account_id!: string;
+  book_branch_id!: string;
 
-  @IsOptional()
   @IsUUID()
-  branch_id?: string;
+  account_id!: string;
 }

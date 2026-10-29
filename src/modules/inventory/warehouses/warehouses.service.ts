@@ -9,6 +9,9 @@ import {
 
 import { randomUUID } from 'node:crypto';
 
+import Decimal from 'decimal.js';
+import type { Knex } from 'knex';
+
 import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
 import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
@@ -28,6 +31,8 @@ import { WAREHOUSE_FROZEN_RECIPIENTS } from '../../notifications/notification-ty
 import { NotificationsService } from '../../notifications/notifications.service';
 
 import { SupplyLinksPolicyService } from '../warehouse-supply-links/supply-links-policy.service';
+
+import { StockMovementsService } from '../stock-movements/stock-movements.service';
 
 import { CreateWarehouseDto } from './dto/create-warehouse.dto';
 import { UpdateWarehouseDto } from './dto/update-warehouse.dto';
@@ -52,6 +57,8 @@ export class WarehousesService {
     private readonly notifications: NotificationsService,
 
     private readonly supplyLinks: SupplyLinksPolicyService,
+
+    private readonly stockMovements: StockMovementsService,
   ) {}
 
   async createWarehouse(
@@ -105,6 +112,13 @@ export class WarehousesService {
      */
     if (createWarehouseDto.branch_id) {
       await this.branchesService.getBranchById(createWarehouseDto.branch_id);
+    }
+
+    if (createWarehouseDto.relocation_warehouse_id) {
+      await this.assertValidRelocationTarget(
+        createWarehouseDto.relocation_warehouse_id,
+        null,
+      );
     }
 
     const knex = this.databaseService.getConnection();
@@ -179,6 +193,9 @@ export class WarehousesService {
           frozen_reason: null,
 
           frozen_by: null,
+
+          relocation_warehouse_id:
+            createWarehouseDto.relocation_warehouse_id ?? null,
         },
         trx,
       );
@@ -241,12 +258,32 @@ export class WarehousesService {
       return { archived: true };
     }
 
-    if (await this.warehousesRepository.hasStock(id)) {
+    const hasStock = await this.warehousesRepository.hasStock(id);
+
+    if (hasStock && !warehouse.relocation_warehouse_id) {
       throw new ConflictException({
         code: 'WAREHOUSE_HAS_STOCK',
         message:
-          'The warehouse still has stock. Transfer or adjust it to zero first.',
+          'The warehouse still has stock. Set a relocation warehouse in' +
+          ' its settings, or transfer/adjust it to zero first.',
       });
+    }
+
+    let relocationTarget: Warehouse | null = null;
+
+    if (hasStock && warehouse.relocation_warehouse_id) {
+      relocationTarget = await this.findWarehouseOrThrow(
+        warehouse.relocation_warehouse_id,
+      );
+
+      if (relocationTarget.archived_at) {
+        throw new ConflictException({
+          code: 'RELOCATION_WAREHOUSE_ARCHIVED',
+          message:
+            'The configured relocation warehouse is archived. Choose' +
+            ' another one first.',
+        });
+      }
     }
 
     if (await this.warehousesRepository.hasOpenTransfers(id)) {
@@ -267,6 +304,15 @@ export class WarehousesService {
     const knex = this.databaseService.getConnection();
 
     return knex.transaction(async (trx) => {
+      if (hasStock && relocationTarget) {
+        await this.relocateStock(
+          trx,
+          warehouse,
+          relocationTarget,
+          currentUser.claims.sub,
+        );
+      }
+
       let deleted = true;
 
       try {
@@ -409,6 +455,13 @@ export class WarehousesService {
       }
     }
 
+    if (updateWarehouseDto.relocation_warehouse_id) {
+      await this.assertValidRelocationTarget(
+        updateWarehouseDto.relocation_warehouse_id,
+        warehouse.id,
+      );
+    }
+
     const updatedWarehouse = await this.warehousesRepository.update(id, {
       ...updateWarehouseDto,
 
@@ -523,6 +576,87 @@ export class WarehousesService {
     }
 
     return updatedWarehouse;
+  }
+
+  /*
+   * Checklist item #1 — the relocation target: must exist, must not
+   * be the warehouse itself, and must not be archived. Any other
+   * warehouse (including a system one, e.g. scrap) is a valid
+   * destination — that is the owner's call, not ours.
+   */
+  private async assertValidRelocationTarget(
+    relocationWarehouseId: string,
+    ownId: string | null,
+  ): Promise<void> {
+    if (relocationWarehouseId === ownId) {
+      throw new UnprocessableEntityException({
+        code: 'RELOCATION_WAREHOUSE_IS_SELF',
+        message: 'A warehouse cannot relocate stock to itself.',
+      });
+    }
+
+    const target = await this.warehousesRepository.findById(
+      relocationWarehouseId,
+    );
+
+    if (!target) {
+      throw new NotFoundException({
+        code: 'RELOCATION_WAREHOUSE_NOT_FOUND',
+        message: 'Relocation warehouse not found.',
+      });
+    }
+
+    if (target.archived_at) {
+      throw new ConflictException({
+        code: 'RELOCATION_WAREHOUSE_ARCHIVED',
+        message: 'The relocation warehouse is archived.',
+      });
+    }
+  }
+
+  /*
+   * Checklist item #1 — move every item still on hand in `from` to
+   * `to` (FEFO over batches and shelves), inside the caller's
+   * transaction, right before `from` is archived. The source may be
+   * frozen (it usually is, ahead of being retired) — that is exactly
+   * what this move is for, so the freeze does not block it.
+   */
+  private async relocateStock(
+    trx: Knex.Transaction,
+    from: Warehouse,
+    to: Warehouse,
+    actorUserId: string,
+  ): Promise<void> {
+    const balances = await this.warehousesRepository.nonZeroBalances(
+      from.id,
+      trx,
+    );
+
+    const relocationRefId = randomUUID();
+
+    for (const balance of balances) {
+      const qty = new Decimal(balance.qty);
+
+      if (!qty.gt(0)) {
+        continue;
+      }
+
+      await this.stockMovements.postInternalTransfer(
+        trx,
+        {
+          item_id: balance.item_id,
+          from_warehouse_id: from.id,
+          to_warehouse_id: to.id,
+          to_location_id: null,
+          qty: qty.toFixed(4),
+          source_type: 'warehouse_archive_relocation',
+          source_ref_id: relocationRefId,
+          reason: `Archiving ${from.code} — stock moved to ${to.code}`,
+        },
+        actorUserId,
+        { allowFrozenWarehouse: true },
+      );
+    }
   }
 
   /*

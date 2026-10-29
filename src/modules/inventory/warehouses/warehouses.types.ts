@@ -49,6 +49,13 @@ export interface Warehouse {
 
   archived_at: Date | null;
 
+  /*
+   * Checklist item #1 (2026-10-26) — if set, archiving this
+   * warehouse while it still has stock moves that stock here
+   * automatically instead of being blocked.
+   */
+  relocation_warehouse_id: string | null;
+
   created_at: Date;
 
   updated_at: Date;
@@ -80,6 +87,8 @@ export interface CreateWarehouseRecord {
   frozen_reason: string | null;
 
   frozen_by: string | null;
+
+  relocation_warehouse_id: string | null;
 }
 
 export interface UpdateWarehouseRecord {
@@ -90,6 +99,8 @@ export interface UpdateWarehouseRecord {
   costing_method?: WarehouseCostingMethod;
 
   storage_kind?: StorageKind;
+
+  relocation_warehouse_id?: string | null;
 
   updated_at: Date;
 }

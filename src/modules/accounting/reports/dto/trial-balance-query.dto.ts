@@ -1,5 +1,8 @@
 import { Transform } from 'class-transformer';
-import { IsBoolean, IsOptional, IsUUID, Matches } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, IsUUID, Matches } from 'class-validator';
+
+import { CLOSING_MODES } from './closing-mode';
+import type { ClosingMode } from './closing-mode';
 
 const toBoolean = ({ value }: { value: unknown }): unknown =>
   value === 'true' ? true : value === 'false' ? false : value;
@@ -10,6 +13,11 @@ const toBoolean = ({ value }: { value: unknown }): unknown =>
  * `to` defaults to today (restaurant timezone).
  */
 export class TrialBalanceQueryDto {
+  /* ACC-ENT: the book (branch); default = the mother */
+  @IsOptional()
+  @IsUUID()
+  book_branch_id?: string;
+
   @IsOptional()
   @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'from must be YYYY-MM-DD' })
   from?: string;
@@ -21,6 +29,11 @@ export class TrialBalanceQueryDto {
   @IsOptional()
   @IsUUID()
   branch_id?: string;
+
+  /* after_closing (default): the closing entry counts; before_closing: left out */
+  @IsOptional()
+  @IsIn(CLOSING_MODES)
+  closing_mode?: ClosingMode;
 
   /*
    * Hide accounts whose six amounts are all zero.

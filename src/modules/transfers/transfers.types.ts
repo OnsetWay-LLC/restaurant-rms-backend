@@ -1,3 +1,5 @@
+import type { DocumentApprovalState } from '../approvals/approvals.types';
+
 export const TRANSFER_STATUSES = [
   'draft',
   'pending_approval',
@@ -184,6 +186,8 @@ export interface TransferDetail extends TransferView {
   lines: TransferLineView[];
   vouchers: Voucher[];
   events: TransferEvent[];
+  /* APR — levels, who signed, the full signature history */
+  approval: DocumentApprovalState;
 }
 
 export interface TransferListResult {
@@ -203,6 +207,20 @@ export interface TransferListFilters {
   created_by?: string;
   limit: number;
   offset: number;
+}
+
+/*
+ * GET /transfers/source-stock — one item the source can send.
+ */
+export interface SourceStockItem {
+  item_id: string;
+  sku: string;
+  name: string;
+  base_uom_id: string;
+  base_uom_code: string;
+  base_uom_name: string;
+  /* usable stock (no blocked / expired batch) − open transfer reservations */
+  qty_available: string;
 }
 
 export interface TrfWarehouseRow {

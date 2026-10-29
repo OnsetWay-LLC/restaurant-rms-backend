@@ -10,6 +10,8 @@ import type { Knex } from 'knex';
 
 import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
+import { BooksService } from '../../accounting/books/books.service';
+import { FiscalService } from '../../accounting/fiscal/fiscal.service';
 import { PostingService } from '../../accounting/journal-entries/posting.service';
 import { MappingsService } from '../../accounting/mappings/mappings.service';
 import { AdvanceDeductionsService } from '../advances/advance-deductions.service';
@@ -78,10 +80,14 @@ const SOURCE_LABELS: Record<string, string> = {
  *   net        = gross − employee social security − advance installments
  *
  * Journal entry when approved (per employee branch):
- *   Dr salaries_expense         gross + employer SS
+ *   Dr salaries_expense         gross + employer SS (+ penalties)
  *   Cr social_security_payable  employee SS + employer SS
  *   Cr employee_advances        advance installments
  *   Cr salaries_payable         net
+ *   Cr employee_penalty_income  penalties (final decision: a penalty is
+ *                               income; absence deductions still reduce
+ *                               the expense). A book without this
+ *                               mapping keeps the old treatment.
  */
 @Injectable()
 export class PayrollService {
@@ -89,6 +95,8 @@ export class PayrollService {
     private readonly payrollRepository: PayrollRepository,
     private readonly postingService: PostingService,
     private readonly mappingsService: MappingsService,
+    private readonly booksService: BooksService,
+    private readonly fiscalService: FiscalService,
     private readonly advanceDeductions: AdvanceDeductionsService,
     private readonly notifications: NotificationsService,
   ) {}
@@ -900,6 +908,13 @@ export class PayrollService {
 
   /*
    * FR-HRM-016 — one entry per run, lines per employee branch.
+   * ACC-ENT: the payroll is prepared and paid by the mother, so the
+   * payables (net salaries, social security) are in the mother's book;
+   * the advance installments go back to the employee branch's book
+   * (where the advance was paid). The salaries expense goes to the
+   * branch's book or stays in the mother's, as the CFO chose
+   * (acc_settings.payroll_posting_mode). The posting service balances
+   * the books through the current accounts.
    */
   private async postEntry(
     trx: Knex.Transaction,
@@ -909,7 +924,13 @@ export class PayrollService {
   ): Promise<string | null> {
     const byBranch = new Map<
       string,
-      { expense: Decimal; ss: Decimal; advances: Decimal; net: Decimal }
+      {
+        expense: Decimal;
+        ss: Decimal;
+        advances: Decimal;
+        net: Decimal;
+        penalty: Decimal;
+      }
     >();
 
     for (const line of lines) {
@@ -918,6 +939,7 @@ export class PayrollService {
         ss: ZERO,
         advances: ZERO,
         net: ZERO,
+        penalty: ZERO,
       };
 
       byBranch.set(line.branch_id, {
@@ -925,6 +947,7 @@ export class PayrollService {
         ss: totals.ss.plus(line.employee_ss).plus(line.employer_ss),
         advances: totals.advances.plus(line.advance_deduction_amount),
         net: totals.net.plus(line.net_pay),
+        penalty: totals.penalty.plus(line.penalty_amount),
       });
     }
 
@@ -936,17 +959,46 @@ export class PayrollService {
       description: string;
     }[] = [];
     const period = run.period_month.slice(0, 7);
+    const settings = await this.fiscalService.getSettingsRow(trx);
+    const motherId = await this.booksService.motherBranchId(trx);
 
     for (const [branchId, totals] of byBranch) {
-      if (totals.expense.greaterThan(0)) {
+      const expenseBook =
+        settings.payroll_posting_mode === 'mother' ? motherId : branchId;
+
+      /*
+       * Penalties are income: the expense stays at the pre-penalty
+       * amount and the penalty is credited to its own account.
+       */
+      const penaltyAccountId = totals.penalty.greaterThan(0)
+        ? await this.mappingsService.findAccountId(
+            'employee_penalty_income',
+            expenseBook,
+            trx,
+          )
+        : null;
+      const expense = penaltyAccountId
+        ? totals.expense.plus(totals.penalty)
+        : totals.expense;
+
+      if (penaltyAccountId) {
+        entryLines.push({
+          account_id: penaltyAccountId,
+          branch_id: branchId,
+          credit: money(totals.penalty),
+          description: `Employee penalties ${period}`,
+        });
+      }
+
+      if (expense.greaterThan(0)) {
         entryLines.push({
           account_id: await this.mappingsService.resolveAccountId(
             'salaries_expense',
-            branchId,
+            expenseBook,
             trx,
           ),
           branch_id: branchId,
-          debit: money(totals.expense),
+          debit: money(expense),
           description: `Salaries ${period}`,
         });
       }
@@ -955,7 +1007,7 @@ export class PayrollService {
         entryLines.push({
           account_id: await this.mappingsService.resolveAccountId(
             'social_security_payable',
-            branchId,
+            motherId,
             trx,
           ),
           branch_id: branchId,
@@ -981,7 +1033,7 @@ export class PayrollService {
         entryLines.push({
           account_id: await this.mappingsService.resolveAccountId(
             'salaries_payable',
-            branchId,
+            motherId,
             trx,
           ),
           branch_id: branchId,

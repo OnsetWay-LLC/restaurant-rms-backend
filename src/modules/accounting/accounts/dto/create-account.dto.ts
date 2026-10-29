@@ -4,17 +4,26 @@ import {
   IsOptional,
   IsString,
   IsUUID,
-  Matches,
   MaxLength,
 } from 'class-validator';
 
-import { ACCOUNT_TYPES } from '../../accounting.constants';
-import type { AccountType } from '../../accounting.constants';
+import {
+  FINANCIAL_STATEMENTS,
+  NORMAL_BALANCES,
+} from '../../accounting.constants';
+import type {
+  FinancialStatement,
+  NormalBalance,
+} from '../../accounting.constants';
+import type { AccountNames } from '../../chart-names.i18n';
+
+import { IsAccountNames } from './account-names.validator';
 
 /*
- * FR-ACC-001 / 002 — POST /accounting/accounts
- * The type and normal balance come from the parent account.
- * code is optional: without it the next code under the parent is used.
+ * POST /accounting/accounts — a level-4 account under a level-3
+ * category of the same book. The number is always the next free one;
+ * the type and nature come from the category.
+ * Type 9 («أخرى»): normal_balance and statement are required.
  */
 export class CreateAccountDto {
   @IsUUID()
@@ -25,14 +34,16 @@ export class CreateAccountDto {
   @MaxLength(200)
   name!: string;
 
+  /* translations: { ar, en, zh, de, es, pt, it, fr, tr } (all optional) */
   @IsOptional()
-  @Matches(/^[0-9]{1,20}$/, { message: 'code must contain digits only' })
-  code?: string;
+  @IsAccountNames()
+  names?: AccountNames;
 
-  /*
-   * Optional check: must equal the parent type when sent.
-   */
   @IsOptional()
-  @IsIn(ACCOUNT_TYPES)
-  account_type?: AccountType;
+  @IsIn(NORMAL_BALANCES)
+  normal_balance?: NormalBalance;
+
+  @IsOptional()
+  @IsIn(FINANCIAL_STATEMENTS)
+  statement?: FinancialStatement;
 }

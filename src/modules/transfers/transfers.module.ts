@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '../../auth/auth.module';
 import { DatabaseModule } from '../../database/database.module';
 
+import { ApprovalsCoreModule } from '../approvals/approvals-core.module';
 import { NotificationsCoreModule } from '../notifications/notifications-core.module';
 import { RestaurantModule } from '../organization/restaurant/restaurant.module';
 import { StockMovementsModule } from '../inventory/stock-movements/stock-movements.module';
@@ -27,6 +28,7 @@ import { TransfersService } from './transfers.service';
     StockMovementsModule,
     NotificationsCoreModule,
     SupplyLinksCoreModule,
+    ApprovalsCoreModule,
   ],
 
   controllers: [TransfersController],
@@ -37,5 +39,7 @@ import { TransfersService } from './transfers.service';
     TransferReportsService,
     TransfersRepository,
   ],
+
+  exports: [TransfersService],
 })
 export class TransfersModule {}

@@ -207,6 +207,32 @@ export class BranchesRepository {
     return branch;
   }
 
+  /* The branch that already owns this tax / commercial number, if any. */
+  async findRegistrationOwner(
+    field: 'tax_registration_number' | 'commercial_registration_number',
+    value: string,
+    trx: Knex.Transaction,
+  ): Promise<{ branch_id: string } | undefined> {
+    return trx<{ branch_id: string }>('tax_branch_config')
+      .withSchema('app')
+      .select('branch_id')
+      .where(field, value)
+      .first();
+  }
+
+  async insertTaxRegistration(
+    branchId: string,
+    taxNumber: string,
+    commercialNumber: string,
+    trx: Knex.Transaction,
+  ): Promise<void> {
+    await trx('tax_branch_config').withSchema('app').insert({
+      branch_id: branchId,
+      tax_registration_number: taxNumber,
+      commercial_registration_number: commercialNumber,
+    });
+  }
+
   async update(
     id: string,
     data: UpdateBranchRecord,

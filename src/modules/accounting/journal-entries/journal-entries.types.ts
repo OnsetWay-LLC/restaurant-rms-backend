@@ -13,6 +13,15 @@ export const JOURNAL_ENTRY_TYPES = [
   'reversal',
   'payroll',
   'advance',
+  /* checklist item #7 — receipt / payment vouchers */
+  'receipt',
+  'payment',
+  /* PUR — supplier invoices and credit notes */
+  'purchase',
+  /* one opening-balances entry per book (entered by hand) */
+  'opening',
+  /* fiscal year close: results to retained earnings */
+  'closing',
 ] as const;
 
 export type JournalEntryType = (typeof JOURNAL_ENTRY_TYPES)[number];
@@ -50,6 +59,10 @@ export interface JournalEntry {
   /* ACC-FX: a line is in another currency / an old rate was used */
   has_fx: boolean;
   fx_is_stale: boolean;
+  /* ACC-ENT: the entity (branch) whose books hold the entry */
+  book_branch_id: string;
+  /* one operation across books (mother ↔ branch) */
+  posting_group_id: string | null;
   /*
    * 4.8 — the ledger is kept in the restaurant currency (added to the
    * API responses).
@@ -85,9 +98,19 @@ export interface JournalLineView extends JournalLine {
 }
 
 export interface JournalEntryDetail extends JournalEntry {
+  book_branch_name: string | null;
   reverses_entry_number: string | null;
   reversed_by_entry_number: string | null;
   lines: JournalLineView[];
+  /* ACC-ENT: the other entries of the same operation (other books) */
+  group_entries: GroupEntryRow[];
+}
+
+export interface GroupEntryRow {
+  id: string;
+  entry_number: string;
+  book_branch_id: string;
+  book_branch_name: string | null;
 }
 
 /*
@@ -124,6 +147,8 @@ export interface ValidatedLine {
 export interface ValidatedLines {
   lines: ValidatedLine[];
   total: string;
+  /* ACC-ENT: the book of each line (from its account) */
+  books: string[];
 }
 
 /*
@@ -145,11 +170,14 @@ export interface PostEntryInput {
   amounts_in?: 'base' | 'branch_currency';
   /* reversal: the lines already carry both amounts and the rate */
   precomputed_fx?: { has_fx: boolean; fx_is_stale: boolean };
+  /* reversal of an operation across books: links the reversals */
+  posting_group_id?: string | null;
 }
 
 export interface PostingAccountRow {
   id: string;
   code: string;
+  book_branch_id: string;
   is_active: boolean;
   is_postable: boolean;
 }
@@ -164,6 +192,9 @@ export interface EntryNumberRow {
 }
 
 export interface JournalEntryListFilters {
+  /* ACC-ENT: books the user may see (null = all) */
+  book_branch_ids?: string[] | null;
+  book_branch_id?: string;
   status?: JournalEntryStatus;
   entry_type?: JournalEntryType;
   account_id?: string;

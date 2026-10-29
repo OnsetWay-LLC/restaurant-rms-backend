@@ -11,6 +11,11 @@ import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 
 import { WAREHOUSE_FROZEN_RECIPIENTS } from '../../notifications/notification-types';
+import { ApprovalsService } from '../../approvals/approvals.service';
+import type {
+  ApprovalActor,
+  ApprovalDocument,
+} from '../../approvals/approvals.types';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { StockMovementsService } from '../stock-movements/stock-movements.service';
 
@@ -75,6 +80,7 @@ export class StockCountsService {
     private readonly stockCountsRepository: StockCountsRepository,
     private readonly stockMovementsService: StockMovementsService,
     private readonly notifications: NotificationsService,
+    private readonly approvals: ApprovalsService,
   ) {}
 
   async createCount(
@@ -386,9 +392,10 @@ export class StockCountsService {
   }
 
   /*
-   * FR-INV-007 / BR-INV-11 — post the variances as adjustments.
+   * APR — open → pending_approval when the owner's policy needs
+   * approval for counts; every line must be counted.
    */
-  async approveCount(
+  async submitCount(
     id: string,
     actorUserId: string,
     scope: DataScope,
@@ -398,95 +405,292 @@ export class StockCountsService {
     await this.stockCountsRepository.transaction(async (trx) => {
       const count = await this.lockOpenCount(trx, id);
 
+      if (!(await this.approvals.requiresApproval(trx, 'inv_stock_count'))) {
+        throw new UnprocessableEntityException({
+          code: 'APPROVAL_NOT_REQUIRED',
+          message: 'Stock counts need no approval levels: approve it directly.',
+        });
+      }
+
       const lines = await this.stockCountsRepository.findLines(trx, count.id);
 
-      const notCounted = lines.filter((line) => line.counted_qty === null);
-
-      if (notCounted.length > 0) {
-        throw new UnprocessableEntityException({
-          code: 'COUNT_LINES_NOT_COUNTED',
-          message: 'Every line must be counted before approval.',
-          lines_not_counted: notCounted.length,
-        });
-      }
-
-      const itemIds = [...new Set(lines.map((line) => line.item_id))].sort();
-
-      await this.stockCountsRepository.lockItems(trx, itemIds);
-
-      /*
-       * Book quantity at approval (SRS: a spot count re-reads it; a
-       * full count is frozen so it is unchanged).
-       */
-      const book = await this.bookQuantities(trx, count, itemIds);
-
-      let totalValue = new Decimal(0);
-
-      for (const line of lines) {
-        const expected =
-          book.get(lineKey(line.item_id, line.location_id, line.batch_id)) ??
-          new Decimal(0);
-        const counted = new Decimal(line.counted_qty as string);
-        const variance = counted.minus(expected);
-
-        let varianceValue = new Decimal(0);
-        let groupId: string | null = null;
-
-        if (!variance.isZero()) {
-          const rows = await this.stockMovementsService.postInternalAdjustment(
-            trx,
-            {
-              item_id: line.item_id,
-              warehouse_id: count.warehouse_id,
-              location_id: line.location_id,
-              batch_id: line.batch_id,
-              qty_signed: variance.toFixed(4),
-              reason: `Stock count ${count.count_number}`,
-              source_type: SOURCE_TYPE,
-              source_ref_id: count.id,
-            },
-            actorUserId,
-            scope,
-          );
-
-          varianceValue = rows.reduce(
-            (sum, row) => sum.plus(row.total_cost ?? 0),
-            new Decimal(0),
-          );
-          groupId = rows[0]?.movement_group_id ?? null;
-        }
-
-        totalValue = totalValue.plus(varianceValue);
-
-        await this.stockCountsRepository.updateLine(trx, line.id, {
-          expected_qty: expected.toFixed(4),
-          variance_qty: variance.toFixed(4),
-          variance_value: varianceValue.toFixed(4),
-          adjustment_group_id: groupId,
-        });
-      }
+      this.assertAllCounted(lines);
 
       await this.stockCountsRepository.updateCount(trx, count.id, {
-        status: 'posted',
-        total_variance_value: totalValue.toFixed(4),
-        posted_at: new Date(),
-        posted_by: actorUserId,
+        status: 'pending_approval',
+        submitted_at: new Date(),
+        submitted_by: actorUserId,
       });
 
-      if (count.froze_warehouse) {
-        await this.stockCountsRepository.unfreezeWarehouse(
-          trx,
-          count.warehouse_id,
-        );
+      await this.notifyApprovers(
+        trx,
+        { ...count, submitted_by: actorUserId },
+        actorUserId,
+      );
+    });
+
+    return this.getDetail(id);
+  }
+
+  /*
+   * FR-INV-007 / BR-INV-11 + APR — the click is the signature.
+   * Policy: pending count, every level in order; the last level posts
+   * the variances. No policy: an open count is approved and posted by
+   * inv.count.approve on its branch (signature recorded too).
+   */
+  async approveCount(
+    id: string,
+    actor: ApprovalActor,
+    note: string | null = null,
+  ): Promise<StockCountDetail> {
+    await this.stockCountsRepository.transaction(async (trx) => {
+      const policy = await this.approvals.requiresApproval(
+        trx,
+        'inv_stock_count',
+      );
+      const count = await this.lockCountIn(
+        trx,
+        id,
+        policy ? ['pending_approval'] : ['open', 'pending_approval'],
+      );
+
+      if (!policy) {
+        const lines = await this.stockCountsRepository.findLines(trx, count.id);
+
+        this.assertAllCounted(lines);
       }
 
-      await this.notifications.resolve(trx, {
+      const result = await this.approvals.sign(
+        trx,
+        this.approvalDocument(count),
+        actor,
+        'approved',
+        note,
+        { forbidSelfInPermissionMode: false },
+      );
+
+      if (!result.is_final) {
+        await this.notifyApprovers(trx, count, actor.userId);
+        return;
+      }
+
+      await this.postCount(
+        trx,
+        count,
+        actor.userId,
+        this.documentScope(count.branch_id),
+      );
+    });
+
+    return this.getDetail(id);
+  }
+
+  /*
+   * APR — back to open (lines editable again) with the reason.
+   */
+  async rejectCount(
+    id: string,
+    actor: ApprovalActor,
+    reason: string,
+  ): Promise<StockCountDetail> {
+    await this.stockCountsRepository.transaction(async (trx) => {
+      const count = await this.lockCountIn(trx, id, ['pending_approval']);
+
+      await this.approvals.sign(
+        trx,
+        this.approvalDocument(count),
+        actor,
+        'rejected',
+        reason,
+        { forbidSelfInPermissionMode: false },
+      );
+
+      await this.stockCountsRepository.updateCount(trx, count.id, {
+        status: 'open',
+        rejected_at: new Date(),
+        rejected_by: actor.userId,
+        rejection_reason: reason.trim(),
+        submitted_at: null,
+        submitted_by: null,
+      });
+
+      const entity = {
         kind: 'stock_count',
         id: count.id,
+        label: count.count_number,
+      };
+
+      await this.notifications.resolve(trx, entity);
+      await this.notifications.notify(trx, {
+        type: 'inventory.count_rejected',
+        params: { count_number: count.count_number, reason: reason.trim() },
+        entity,
+        branchId: count.branch_id,
+        actorUserId: actor.userId,
+        recipients: { userIds: [count.created_by, count.submitted_by] },
       });
     });
 
     return this.getDetail(id);
+  }
+
+  /*
+   * Post the variances as adjustments (caller's transaction).
+   */
+  private async postCount(
+    trx: Knex.Transaction,
+    count: StockCount,
+    actorUserId: string,
+    scope: DataScope,
+  ): Promise<void> {
+    const lines = await this.stockCountsRepository.findLines(trx, count.id);
+
+    this.assertAllCounted(lines);
+
+    const itemIds = [...new Set(lines.map((line) => line.item_id))].sort();
+
+    await this.stockCountsRepository.lockItems(trx, itemIds);
+
+    /*
+     * Book quantity at approval (SRS: a spot count re-reads it; a
+     * full count is frozen so it is unchanged).
+     */
+    const book = await this.bookQuantities(trx, count, itemIds);
+
+    let totalValue = new Decimal(0);
+
+    for (const line of lines) {
+      const expected =
+        book.get(lineKey(line.item_id, line.location_id, line.batch_id)) ??
+        new Decimal(0);
+      const counted = new Decimal(line.counted_qty as string);
+      const variance = counted.minus(expected);
+
+      let varianceValue = new Decimal(0);
+      let groupId: string | null = null;
+
+      if (!variance.isZero()) {
+        const rows = await this.stockMovementsService.postInternalAdjustment(
+          trx,
+          {
+            item_id: line.item_id,
+            warehouse_id: count.warehouse_id,
+            location_id: line.location_id,
+            batch_id: line.batch_id,
+            qty_signed: variance.toFixed(4),
+            reason: `Stock count ${count.count_number}`,
+            source_type: SOURCE_TYPE,
+            source_ref_id: count.id,
+          },
+          actorUserId,
+          scope,
+        );
+
+        varianceValue = rows.reduce(
+          (sum, row) => sum.plus(row.total_cost ?? 0),
+          new Decimal(0),
+        );
+        groupId = rows[0]?.movement_group_id ?? null;
+      }
+
+      totalValue = totalValue.plus(varianceValue);
+
+      await this.stockCountsRepository.updateLine(trx, line.id, {
+        expected_qty: expected.toFixed(4),
+        variance_qty: variance.toFixed(4),
+        variance_value: varianceValue.toFixed(4),
+        adjustment_group_id: groupId,
+      });
+    }
+
+    await this.stockCountsRepository.updateCount(trx, count.id, {
+      status: 'posted',
+      total_variance_value: totalValue.toFixed(4),
+      posted_at: new Date(),
+      posted_by: actorUserId,
+    });
+
+    if (count.froze_warehouse) {
+      await this.stockCountsRepository.unfreezeWarehouse(
+        trx,
+        count.warehouse_id,
+      );
+    }
+
+    await this.notifications.resolve(trx, {
+      kind: 'stock_count',
+      id: count.id,
+    });
+  }
+
+  private assertAllCounted(lines: { counted_qty: string | null }[]): void {
+    const notCounted = lines.filter((line) => line.counted_qty === null);
+
+    if (notCounted.length > 0) {
+      throw new UnprocessableEntityException({
+        code: 'COUNT_LINES_NOT_COUNTED',
+        message: 'Every line must be counted before approval.',
+        lines_not_counted: notCounted.length,
+      });
+    }
+  }
+
+  private approvalDocument(count: StockCount): ApprovalDocument {
+    return {
+      type: 'inv_stock_count',
+      id: count.id,
+      number: count.count_number,
+      branchId: count.branch_id,
+      requesterIds: [count.created_by, count.submitted_by],
+    };
+  }
+
+  private documentScope(branchId: string | null): DataScope {
+    return branchId
+      ? { all_branches: false, branch_ids: [branchId], excluded_branch_ids: [] }
+      : { all_branches: true, branch_ids: [], excluded_branch_ids: [] };
+  }
+
+  /*
+   * APR — the users of the level now waiting.
+   */
+  private async notifyApprovers(
+    trx: Knex.Transaction,
+    count: StockCount,
+    actorUserId: string,
+  ): Promise<void> {
+    const userIds = await this.approvals.currentApprovers(
+      trx,
+      this.approvalDocument(count),
+    );
+    const entity = {
+      kind: 'stock_count',
+      id: count.id,
+      label: count.count_number,
+    };
+
+    await this.notifications.resolve(trx, entity, ['inventory.count_pending']);
+
+    if (!userIds || userIds.length === 0) {
+      return;
+    }
+
+    await this.notifications.notify(trx, {
+      type: 'inventory.count_pending',
+      params: {
+        count_number: count.count_number,
+        count_type: count.count_type,
+        warehouse_name: await this.notifications.warehouseName(
+          trx,
+          count.warehouse_id,
+        ),
+      },
+      entity,
+      branchId: count.branch_id,
+      actorUserId,
+      recipients: { userIds },
+      groupKey: `inventory.count_pending:${count.branch_id ?? '-'}`,
+    });
   }
 
   async cancelCount(
@@ -498,7 +702,10 @@ export class StockCountsService {
     await this.getScopedCount(id, scope);
 
     await this.stockCountsRepository.transaction(async (trx) => {
-      const count = await this.lockOpenCount(trx, id);
+      const count = await this.lockCountIn(trx, id, [
+        'open',
+        'pending_approval',
+      ]);
 
       await this.stockCountsRepository.updateCount(trx, count.id, {
         status: 'cancelled',
@@ -578,6 +785,11 @@ export class StockCountsService {
     count: StockCount,
     actorUserId: string,
   ): Promise<void> {
+    /* APR — with a policy the approvers are told on submit */
+    if (await this.approvals.requiresApproval(trx, 'inv_stock_count')) {
+      return;
+    }
+
     const lines = await this.stockCountsRepository.findLines(trx, count.id);
 
     if (lines.length === 0 || lines.some((line) => line.counted_qty === null)) {
@@ -648,6 +860,29 @@ export class StockCountsService {
     return counted;
   }
 
+  private async lockCountIn(
+    trx: Knex.Transaction,
+    id: string,
+    allowed: StockCount['status'][],
+  ): Promise<StockCount> {
+    const count = await this.stockCountsRepository.lockById(trx, id);
+
+    if (!count) {
+      throw this.countNotFound();
+    }
+
+    if (!allowed.includes(count.status)) {
+      throw new ConflictException({
+        code: 'INVALID_COUNT_STATUS',
+        message: `Not allowed while the count is ${count.status}.`,
+        status: count.status,
+        allowed_statuses: allowed,
+      });
+    }
+
+    return count;
+  }
+
   private async lockOpenCount(
     trx: Knex.Transaction,
     id: string,
@@ -694,7 +929,13 @@ export class StockCountsService {
       throw this.countNotFound();
     }
 
-    return { ...view, lines };
+    const approval = await this.approvals.describe(
+      this.stockCountsRepository.db,
+      this.approvalDocument(view),
+      view.status === 'pending_approval',
+    );
+
+    return { ...view, lines, approval };
   }
 
   private async getWarehouse(

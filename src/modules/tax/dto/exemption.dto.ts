@@ -13,7 +13,15 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
+
+/*
+ * Optional, but null is rejected (400) instead of reaching the database
+ * (a NOT NULL column or a .length on null gave a 500).
+ */
+const NotNullIfSent = () =>
+  ValidateIf((_object: unknown, value: unknown) => value !== undefined);
 
 const upper = ({ value }: { value: unknown }): unknown =>
   typeof value === 'string' ? value.trim().toUpperCase() : value;
@@ -44,25 +52,25 @@ export class CreateExemptionReasonDto {
 }
 
 export class UpdateExemptionReasonDto {
-  @IsOptional()
+  @NotNullIfSent()
   @IsString()
   @IsNotEmpty()
   @MaxLength(150)
   name?: string;
 
-  @IsOptional()
+  @NotNullIfSent()
   @IsBoolean()
   requires_certificate?: boolean;
 
-  @IsOptional()
+  @NotNullIfSent()
   @IsBoolean()
   requires_attachment?: boolean;
 
-  @IsOptional()
+  @NotNullIfSent()
   @IsBoolean()
   is_active?: boolean;
 
-  @IsOptional()
+  @NotNullIfSent()
   @IsInt()
   @Min(0)
   sort_order?: number;

@@ -79,9 +79,15 @@ export class TaxEngineService {
     private readonly exemptions: TaxExemptionsService,
   ) {}
 
+  /*
+   * options.preview (POST /tax/compute): the screens' preview never
+   * uses up an exemption, whatever source document is sent. The sales
+   * modules call it inside the backend without preview.
+   */
   async compute(
     dto: ComputeTaxDto,
     actor: string | null,
+    options: { preview?: boolean } = {},
   ): Promise<ComputeResult> {
     const branch = await this.taxRepository.findBranch(dto.branch_id);
 
@@ -96,6 +102,20 @@ export class TaxEngineService {
       throw new UnprocessableEntityException({
         code: 'BRANCH_COUNTRY_UNDEFINED',
         message: 'The branch has no country.',
+      });
+    }
+
+    /*
+     * Same rule as the menu: a branch sells only on its enabled channels.
+     */
+    const channels = await this.taxRepository.branchSalesChannels(branch.id);
+
+    if (!channels.includes(dto.channel)) {
+      throw new UnprocessableEntityException({
+        code: 'CHANNEL_NOT_ENABLED',
+        message: 'This sales channel is not enabled for the branch.',
+        channel: dto.channel,
+        sales_channels: channels,
       });
     }
 
@@ -146,6 +166,9 @@ export class TaxEngineService {
     const scExempt = await this.repository.serviceChargeExempt(
       lines.flatMap((line) => (line.item_id ? [line.item_id] : [])),
     );
+    const scExemptCombos = await this.repository.serviceChargeExemptCombos(
+      lines.flatMap((line) => (line.combo_id ? [line.combo_id] : [])),
+    );
 
     const computed: ComputedLine[] = [];
     const salesByKey = new Map<
@@ -193,7 +216,11 @@ export class TaxEngineService {
         }
       }
 
-      const exemptFromSc = line.item_id ? scExempt.has(line.item_id) : false;
+      const exemptFromSc = line.item_id
+        ? scExempt.has(line.item_id)
+        : line.combo_id
+          ? scExemptCombos.has(line.combo_id)
+          : false;
       const sc = scApplies && !exemptFromSc ? d4(net.times(scRate)) : ZERO;
       const scTax = scTaxable && taxable ? d4(sc.times(r)) : ZERO;
       /*
@@ -328,6 +355,7 @@ export class TaxEngineService {
     }
 
     const consume = Boolean(
+      !options.preview &&
       exemption &&
       dto.source_document_id &&
       (dto.source_document_type ?? 'preview') !== 'preview',

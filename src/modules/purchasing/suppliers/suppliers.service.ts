@@ -205,10 +205,10 @@ export class SuppliersService {
         /*
          * The payable account keeps the supplier's name.
          */
-        if (typeof changes.name === 'string' && supplier.payable_account_id) {
+        if (typeof changes.name === 'string') {
           await this.supplierAccountsService.renameSupplierAccount(
             trx,
-            supplier.payable_account_id,
+            supplier.id,
             changes.name,
             actorUserId,
           );
@@ -239,9 +239,15 @@ export class SuppliersService {
         return { archived: true as const };
       }
 
+      /* ACC-ENT: its payable account in every book */
+      const accountIds = await this.supplierAccountsService.accountIdsOf(
+        trx,
+        id,
+      );
+
       if (await tryHardDelete(trx, 'pur_suppliers', id)) {
-        if (supplier.payable_account_id) {
-          await tryHardDelete(trx, 'acc_accounts', supplier.payable_account_id);
+        for (const accountId of accountIds) {
+          await tryHardDelete(trx, 'acc_accounts', accountId);
         }
 
         return { deleted: true as const };

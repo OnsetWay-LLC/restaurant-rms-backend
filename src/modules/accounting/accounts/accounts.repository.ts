@@ -1,10 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import type { Knex } from 'knex';
 
+import { isForeignKeyViolation } from '../../../common/database/hard-delete';
 import { DatabaseService } from '../../../database/database.service';
 
 import type {
   Account,
+  AccountBalanceRow,
   AccountCodeRow,
   AccountCountRow,
   AccountListFilters,
@@ -19,15 +21,22 @@ const TABLE_NAME = 'acc_accounts';
 export class AccountsRepository {
   constructor(private readonly databaseService: DatabaseService) {}
 
+  get knex(): Knex {
+    return this.databaseService.getConnection();
+  }
+
   transaction<T>(handler: (trx: Knex.Transaction) => Promise<T>): Promise<T> {
     return this.databaseService.getConnection().transaction(handler);
   }
 
-  findAll(filters: AccountListFilters): Promise<Account[]> {
-    const query = this.databaseService
-      .getConnection()<Account>(TABLE_NAME)
+  findAll(filters: AccountListFilters, trx?: Knex): Promise<Account[]> {
+    const query = (trx ?? this.knex)<Account>(TABLE_NAME)
       .withSchema(APP_SCHEMA)
       .select('*');
+
+    if (filters.book_branch_ids) {
+      query.whereIn('book_branch_id', filters.book_branch_ids);
+    }
 
     if (filters.search) {
       const pattern = `%${filters.search.replace(/[\\%_]/g, '\\$&')}%`;
@@ -51,16 +60,26 @@ export class AccountsRepository {
       query.where('is_postable', filters.is_postable);
     }
 
-    return query.orderBy('code', 'asc');
+    if (filters.level !== undefined) {
+      query.where('level', filters.level);
+    }
+
+    return query.orderBy('book_branch_id').orderBy('code', 'asc');
   }
 
-  findById(id: string, trx?: Knex.Transaction): Promise<Account | undefined> {
-    const knex = trx ?? this.databaseService.getConnection();
-
-    return knex<Account>(TABLE_NAME)
+  findById(id: string, trx?: Knex): Promise<Account | undefined> {
+    return (trx ?? this.knex)<Account>(TABLE_NAME)
       .withSchema(APP_SCHEMA)
       .where({ id })
       .first();
+  }
+
+  findByIds(ids: string[], trx?: Knex): Promise<Account[]> {
+    if (ids.length === 0) return Promise.resolve([]);
+
+    return (trx ?? this.knex)<Account>(TABLE_NAME)
+      .withSchema(APP_SCHEMA)
+      .whereIn('id', ids);
   }
 
   /*
@@ -75,73 +94,95 @@ export class AccountsRepository {
   }
 
   findByCode(
+    bookBranchId: string,
     code: string,
-    trx?: Knex.Transaction,
+    trx?: Knex,
   ): Promise<Account | undefined> {
-    const knex = trx ?? this.databaseService.getConnection();
-
-    return knex<Account>(TABLE_NAME)
+    return (trx ?? this.knex)<Account>(TABLE_NAME)
       .withSchema(APP_SCHEMA)
-      .where({ code })
+      .where({ book_branch_id: bookBranchId, code })
       .first();
   }
 
-  findChildCodes(
-    parentId: string,
-    trx?: Knex.Transaction,
-  ): Promise<AccountCodeRow[]> {
-    const knex = trx ?? this.databaseService.getConnection();
+  findByCodes(
+    bookBranchId: string,
+    codes: string[],
+    trx?: Knex,
+  ): Promise<Account[]> {
+    if (codes.length === 0) return Promise.resolve([]);
 
-    return knex<Account>(TABLE_NAME)
+    return (trx ?? this.knex)<Account>(TABLE_NAME)
+      .withSchema(APP_SCHEMA)
+      .where({ book_branch_id: bookBranchId })
+      .whereIn('code', codes);
+  }
+
+  /*
+   * The type node (levels 1–3) of a template code in a book.
+   */
+  findTypeNode(
+    bookBranchId: string,
+    typeCode: string,
+    trx?: Knex,
+  ): Promise<Account | undefined> {
+    return (trx ?? this.knex)<Account>(TABLE_NAME)
+      .withSchema(APP_SCHEMA)
+      .where({ book_branch_id: bookBranchId, type_code: typeCode })
+      .where('level', '<', 4)
+      .first();
+  }
+
+  findCounterpart(
+    motherBranchId: string,
+    branchId: string,
+    trx?: Knex,
+  ): Promise<Account | undefined> {
+    return (trx ?? this.knex)<Account>(TABLE_NAME)
+      .withSchema(APP_SCHEMA)
+      .where({
+        book_branch_id: motherBranchId,
+        counterpart_branch_id: branchId,
+      })
+      .first();
+  }
+
+  findChildCodes(parentId: string, trx?: Knex): Promise<AccountCodeRow[]> {
+    return (trx ?? this.knex)<Account>(TABLE_NAME)
       .withSchema(APP_SCHEMA)
       .select<AccountCodeRow[]>('id', 'code')
       .where({ parent_account_id: parentId });
   }
 
-  async countAll(trx?: Knex.Transaction): Promise<number> {
-    const knex = trx ?? this.databaseService.getConnection();
-
-    const rows = await knex(TABLE_NAME)
+  async countByBook(bookBranchId: string, trx?: Knex): Promise<number> {
+    const rows = await (trx ?? this.knex)(TABLE_NAME)
       .withSchema(APP_SCHEMA)
+      .where({ book_branch_id: bookBranchId })
       .count<AccountCountRow[]>('* as count');
 
     return Number(rows[0]?.count ?? 0);
   }
 
-  /*
-   * Serializes chart initialization (two owners clicking at once).
-   */
-  async lockChart(trx: Knex.Transaction): Promise<void> {
-    await trx.raw("SELECT pg_advisory_xact_lock(hashtext('acc_chart_init'))");
-  }
-
-  async findMappedKeys(): Promise<string[]> {
-    const rows = await this.databaseService
-      .getConnection()<{ mapping_key: string }>('acc_account_mappings')
-      .withSchema(APP_SCHEMA)
-      .distinct('mapping_key')
-      .whereNull('branch_id');
-
-    return rows.map((row) => row.mapping_key);
-  }
-
   async insertMapping(
     trx: Knex.Transaction,
+    bookBranchId: string,
     mappingKey: string,
     accountId: string,
-    actorUserId: string,
+    actorUserId: string | null,
   ): Promise<void> {
-    await trx('acc_account_mappings').withSchema(APP_SCHEMA).insert({
-      mapping_key: mappingKey,
-      account_id: accountId,
-      branch_id: null,
-      updated_by: actorUserId,
-    });
+    await trx('acc_account_mappings')
+      .withSchema(APP_SCHEMA)
+      .insert({
+        book_branch_id: bookBranchId,
+        mapping_key: mappingKey,
+        account_id: accountId,
+        updated_by: actorUserId,
+      })
+      .onConflict(['book_branch_id', 'mapping_key'])
+      .merge({ account_id: accountId, updated_by: actorUserId });
   }
 
   async countActiveChildren(parentId: string): Promise<number> {
-    const rows = await this.databaseService
-      .getConnection()(TABLE_NAME)
+    const rows = await this.knex(TABLE_NAME)
       .withSchema(APP_SCHEMA)
       .where({ parent_account_id: parentId, is_active: true })
       .count<AccountCountRow[]>('* as count');
@@ -149,13 +190,8 @@ export class AccountsRepository {
     return Number(rows[0]?.count ?? 0);
   }
 
-  async countJournalLines(
-    accountId: string,
-    trx?: Knex.Transaction,
-  ): Promise<number> {
-    const knex = trx ?? this.databaseService.getConnection();
-
-    const rows = await knex('acc_journal_lines')
+  async countJournalLines(accountId: string, trx?: Knex): Promise<number> {
+    const rows = await (trx ?? this.knex)('acc_journal_lines')
       .withSchema(APP_SCHEMA)
       .where({ account_id: accountId })
       .count<AccountCountRow[]>('* as count');
@@ -164,8 +200,7 @@ export class AccountsRepository {
   }
 
   async countMappings(accountId: string): Promise<number> {
-    const rows = await this.databaseService
-      .getConnection()('acc_account_mappings')
+    const rows = await this.knex('acc_account_mappings')
       .withSchema(APP_SCHEMA)
       .where({ account_id: accountId })
       .count<AccountCountRow[]>('* as count');
@@ -173,10 +208,7 @@ export class AccountsRepository {
     return Number(rows[0]?.count ?? 0);
   }
 
-  async insert(
-    trx: Knex.Transaction,
-    data: CreateAccountRecord,
-  ): Promise<Account> {
+  async insert(trx: Knex, data: CreateAccountRecord): Promise<Account> {
     const [row] = await trx(TABLE_NAME)
       .withSchema(APP_SCHEMA)
       .insert(data)
@@ -190,26 +222,35 @@ export class AccountsRepository {
   }
 
   /*
-   * A parent with children is a header account (not postable).
+   * false = the account is still referenced (supplier, delivery company,
+   * advance…): nothing is deleted.
    */
-  async markNotPostable(
-    trx: Knex.Transaction,
-    id: string,
-    actorUserId: string,
-  ): Promise<void> {
-    await trx(TABLE_NAME).withSchema(APP_SCHEMA).where({ id }).update({
-      is_postable: false,
-      updated_at: trx.fn.now(),
-      updated_by: actorUserId,
-    });
+  async tryDelete(trx: Knex.Transaction, ids: string[]): Promise<boolean> {
+    try {
+      await trx.transaction(async (savepoint) => {
+        await savepoint(TABLE_NAME)
+          .withSchema(APP_SCHEMA)
+          .whereIn('id', ids)
+          .del();
+      });
+
+      return true;
+    } catch (error) {
+      if (isForeignKeyViolation(error)) {
+        return false;
+      }
+
+      throw error;
+    }
   }
 
   async update(
     id: string,
     data: UpdateAccountRecord,
     actorUserId: string,
+    trx?: Knex,
   ): Promise<Account | undefined> {
-    const knex = this.databaseService.getConnection();
+    const knex = trx ?? this.knex;
 
     const [row] = await knex(TABLE_NAME)
       .withSchema(APP_SCHEMA)
@@ -222,5 +263,50 @@ export class AccountsRepository {
       .returning<Account[]>('*');
 
     return row;
+  }
+
+  /*
+   * Linked copies: the same change on the copied account of every
+   * linked branch book.
+   */
+  async updateCopies(
+    trx: Knex,
+    bookBranchIds: string[],
+    code: string,
+    data: UpdateAccountRecord,
+    actorUserId: string,
+  ): Promise<void> {
+    if (bookBranchIds.length === 0) return;
+
+    await trx(TABLE_NAME)
+      .withSchema(APP_SCHEMA)
+      .whereIn('book_branch_id', bookBranchIds)
+      .where({ code, from_mother: true })
+      .update({ ...data, updated_at: trx.fn.now(), updated_by: actorUserId });
+  }
+
+  /*
+   * Posted totals per postable account (up to `to`).
+   */
+  async balances(
+    bookBranchIds: string[],
+    to: string,
+  ): Promise<AccountBalanceRow[]> {
+    if (bookBranchIds.length === 0) return [];
+
+    const result = await this.knex.raw<{ rows: AccountBalanceRow[] }>(
+      `SELECT l.account_id,
+              COALESCE(SUM(l.debit), 0)::text  AS debit,
+              COALESCE(SUM(l.credit), 0)::text AS credit
+         FROM ${APP_SCHEMA}.acc_journal_lines l
+         JOIN ${APP_SCHEMA}.acc_journal_entries e ON e.id = l.entry_id
+        WHERE e.status IN ('posted', 'reversed')
+          AND e.book_branch_id = ANY (?::uuid[])
+          AND e.entry_date <= ?
+        GROUP BY l.account_id`,
+      [bookBranchIds, to],
+    );
+
+    return result.rows;
   }
 }

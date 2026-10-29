@@ -44,4 +44,14 @@ export class CreateVoucherTypeDto {
   @IsInt()
   @Min(0)
   sort_order?: number;
+
+  /*
+   * Checklist item #2 — this type's own numbering prefix (e.g.
+   * "KIT"). Omitted → numbering stays IN-/OUT- by direction.
+   */
+  @IsOptional()
+  @Matches(/^[A-Za-z0-9]{2,10}$/, {
+    message: 'number_prefix may contain letters and digits only (2–10)',
+  })
+  number_prefix?: string;
 }

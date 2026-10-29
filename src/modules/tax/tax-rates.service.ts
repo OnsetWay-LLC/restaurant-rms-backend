@@ -273,8 +273,10 @@ export class TaxRatesService {
           current.country_code,
         ),
         current,
-        (prevId) =>
-          this.repository.updateRate(trx, prevId, { effective_to: null }),
+        (prevId, effectiveTo) =>
+          this.repository.updateRate(trx, prevId, {
+            effective_to: effectiveTo,
+          }),
       );
 
       await this.repository.audit(trx, {
@@ -518,8 +520,13 @@ export class TaxRatesService {
           cancelled_at: new Date(),
         });
 
-        const reopened = await this.reopenPrevious(live, rate, (prevId) =>
-          this.repository.updateBranchRate(trx, prevId, { effective_to: null }),
+        const reopened = await this.reopenPrevious(
+          live,
+          rate,
+          (prevId, effectiveTo) =>
+            this.repository.updateBranchRate(trx, prevId, {
+              effective_to: effectiveTo,
+            }),
         );
 
         await this.repository.audit(trx, {
@@ -669,23 +676,24 @@ export class TaxRatesService {
   }
 
   /*
-   * After cancelling the latest period, the one that was closed the day
-   * before it starts is opened again.
+   * After cancelling a scheduled period, the one that was closed the day
+   * before it starts takes over its days: opened again when the
+   * cancelled period was the latest, or extended to its end when it was
+   * in the middle (A → B → C, B cancelled → A runs until C starts), so
+   * no day is left without a rate.
    */
   private async reopenPrevious(
     live: LivePeriod[],
     cancelled: { effective_from: string; effective_to: string | null },
-    reopen: (id: string) => Promise<void>,
+    reopen: (id: string, effectiveTo: string | null) => Promise<void>,
   ): Promise<string | null> {
-    if (cancelled.effective_to !== null) return null;
-
     const previous = live.find(
       (period) => period.effective_to === dayBefore(cancelled.effective_from),
     );
 
     if (!previous) return null;
 
-    await reopen(previous.id);
+    await reopen(previous.id, cancelled.effective_to);
 
     return previous.id;
   }

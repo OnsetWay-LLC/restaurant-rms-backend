@@ -28,6 +28,7 @@ import { GoodsIssueDto } from './dto/goods-issue.dto';
 import { GoodsReceiptDto } from './dto/goods-receipt.dto';
 import { ListTransfersQueryDto } from './dto/list-transfers-query.dto';
 import { ShipmentDto } from './dto/shipment.dto';
+import { SourceStockQueryDto } from './dto/source-stock-query.dto';
 import { TransferLineDto } from './dto/transfer-line.dto';
 import { TransferReasonDto } from './dto/transfer-reason.dto';
 import {
@@ -47,8 +48,11 @@ import type {
 } from './transfer-reports.service';
 import { TransferVouchersService } from './transfer-vouchers.service';
 import { TransfersService } from './transfers.service';
+import { ApprovalsService } from '../approvals/approvals.service';
+import { ApprovalNoteDto } from '../approvals/dto/approval-policy.dto';
 
 import type {
+  SourceStockItem,
   BatchTraceRow,
   InTransitRow,
   PerformanceMetrics,
@@ -99,6 +103,19 @@ export class TransfersController {
       user.claims.sub,
       scope,
     );
+  }
+
+  /*
+   * New request picker: active items the source can send (usable stock
+   * minus open reservations). Permission on the target branch.
+   */
+  @Get('source-stock')
+  @RequirePermission('trf.transfer_request.create', { scope: 'any' })
+  sourceStock(
+    @Query() query: SourceStockQueryDto,
+    @CurrentDataScope() scope: DataScope,
+  ): Promise<SourceStockItem[]> {
+    return this.transfersService.sourceStock(query, scope);
   }
 
   @Get('requests')
@@ -179,31 +196,36 @@ export class TransfersController {
     return this.transfersService.submitTransfer(id, user.claims.sub, scope);
   }
 
+  /*
+   * APR — no route permission: the owner's policy names who signs;
+   * without a policy trf.transfer_request.approve / .reject on the
+   * source branch is checked inside.
+   */
   @Post('requests/:id/actions/approve')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission('trf.transfer_request.approve', { scope: 'any' })
   approve(
     @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ApprovalNoteDto,
     @CurrentUser() user: AuthenticatedUserContext,
-    @CurrentDataScope() scope: DataScope,
   ): Promise<TransferDetail> {
-    return this.transfersService.approveTransfer(id, user.claims.sub, scope);
+    return this.transfersService.approveTransfer(
+      id,
+      ApprovalsService.actorFrom(user),
+      dto.note ?? null,
+    );
   }
 
   @Post('requests/:id/actions/reject')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission('trf.transfer_request.reject', { scope: 'any' })
   reject(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: TransferReasonDto,
     @CurrentUser() user: AuthenticatedUserContext,
-    @CurrentDataScope() scope: DataScope,
   ): Promise<TransferDetail> {
     return this.transfersService.rejectTransfer(
       id,
       dto.reason,
-      user.claims.sub,
-      scope,
+      ApprovalsService.actorFrom(user),
     );
   }
 

@@ -76,14 +76,6 @@ export class CreateProviderDto {
   contact?: ProviderContactDto;
 
   @IsOptional()
-  @IsUUID()
-  receivable_account_id?: string;
-
-  @IsOptional()
-  @IsUUID()
-  commission_expense_account_id?: string;
-
-  @IsOptional()
   @IsString()
   @MaxLength(2000)
   notes?: string;
@@ -118,16 +110,6 @@ export class UpdateProviderDto {
   @ValidateNested()
   @Type(() => ProviderContactDto)
   contact?: ProviderContactDto;
-
-  @IsOptional()
-  @ValidateIf((_dto, value) => value !== null)
-  @IsUUID()
-  receivable_account_id?: string | null;
-
-  @IsOptional()
-  @ValidateIf((_dto, value) => value !== null)
-  @IsUUID()
-  commission_expense_account_id?: string | null;
 
   @IsOptional()
   @ValidateIf((_dto, value) => value !== null)
@@ -260,4 +242,18 @@ export class ProviderCredentialsDto {
   @MinLength(4)
   @MaxLength(2000)
   webhook_secret?: string | null;
+}
+
+/*
+ * ACC-ENT — PUT /delivery/providers/:id/accounts/:branchId
+ * Other accounts of that branch's chart (level 4).
+ */
+export class ProviderBranchAccountsDto {
+  @IsOptional()
+  @IsUUID()
+  receivable_account_id?: string;
+
+  @IsOptional()
+  @IsUUID()
+  commission_expense_account_id?: string;
 }

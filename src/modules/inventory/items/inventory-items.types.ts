@@ -24,6 +24,9 @@ export interface InventoryItem {
 
   costing_method: InventoryCostingMethod;
 
+  /* ACC-ENT: stock / cost accounts (food · beverage · packaging); NULL = food */
+  accounting_class: string | null;
+
   moving_avg_cost: string;
 
   reorder_level: string | null;
@@ -52,6 +55,8 @@ export interface CreateInventoryItemRecord {
 
   costing_method: InventoryCostingMethod;
 
+  accounting_class: string | null;
+
   moving_avg_cost: number;
 
   reorder_level: number | null;
@@ -71,6 +76,7 @@ export interface UpdateInventoryItemRecord {
   status?: InventoryItemStatus;
   allow_negative_stock?: boolean;
   costing_method?: InventoryCostingMethod;
+  accounting_class?: string | null;
 }
 
 export interface InventoryItemListFilters {

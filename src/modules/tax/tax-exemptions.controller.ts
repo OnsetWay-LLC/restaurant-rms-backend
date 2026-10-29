@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
@@ -55,9 +56,34 @@ export class TaxExemptionsController {
   /*
    * Active reasons for the cashier screen; ?all=true for the setup.
    */
+  /*
+   * The reasons list is needed by whoever requests, approves or views
+   * exemptions (cashier, accountant, auditor).
+   */
   @Get('exemption-reasons')
-  @RequirePermission('tax.exemption.request', { scope: 'any' })
-  reasons(@Query('all') all?: string): Promise<ExemptionReason[]> {
+  reasons(
+    @CurrentUser() user: AuthenticatedUserContext,
+    @Query('all') all?: string,
+  ): Promise<ExemptionReason[]> {
+    const codes = [
+      'tax.exemption.request',
+      'tax.exemption.approve',
+      'tax.exemption.view',
+    ];
+    const allowed = user.authorization.assignments.some((assignment) =>
+      assignment.permissions.some(
+        (grant) => codes.includes(grant.code) && grant.effect === 'allow',
+      ),
+    );
+
+    if (!allowed) {
+      throw new ForbiddenException({
+        code: 'FORBIDDEN',
+        message: 'You do not have permission to view the exemption reasons.',
+        required_permissions: codes,
+      });
+    }
+
     return this.exemptions.listReasons(all !== 'true');
   }
 

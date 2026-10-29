@@ -178,6 +178,28 @@ export class TaxEngineRepository {
     return new Set(rows.map((row) => row.item_id));
   }
 
+  /*
+   * A combo is exempt from the service charge when every item it can
+   * contain is on the exempt list.
+   */
+  async serviceChargeExemptCombos(ids: string[]): Promise<Set<string>> {
+    if (ids.length === 0) return new Set();
+
+    const result = await this.knex.raw<{ rows: { combo_id: string }[] }>(
+      `SELECT s.combo_id
+         FROM ${S}.mnu_combo_slots s
+         JOIN ${S}.mnu_combo_slot_items si ON si.combo_slot_id = s.id
+         LEFT JOIN ${S}.tax_service_charge_exempt_items e
+           ON e.item_id = si.item_id
+        WHERE s.combo_id = ANY (?::uuid[])
+        GROUP BY s.combo_id
+       HAVING bool_and(e.item_id IS NOT NULL)`,
+      [ids],
+    );
+
+    return new Set(result.rows.map((row) => row.combo_id));
+  }
+
   async insertLog(
     db: Knex | Knex.Transaction,
     data: Record<string, unknown>,

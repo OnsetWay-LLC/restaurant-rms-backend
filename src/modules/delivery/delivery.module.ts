@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '../../auth/auth.module';
 import { DatabaseModule } from '../../database/database.module';
 
+import { AccountingModule } from '../accounting/accounting.module';
 import { MenuModule } from '../menu/menu.module';
 import { RestaurantModule } from '../organization/restaurant/restaurant.module';
 
@@ -32,7 +33,13 @@ import { ZonesService } from './zones/zones.service';
  * webhooks and reconciliation come with the POS.
  */
 @Module({
-  imports: [DatabaseModule, AuthModule, RestaurantModule, MenuModule],
+  imports: [
+    DatabaseModule,
+    AuthModule,
+    RestaurantModule,
+    MenuModule,
+    AccountingModule,
+  ],
   controllers: [
     DriversController,
     ZonesController,

@@ -836,6 +836,63 @@ export class SecurityAccessService {
   /*
    * F1 — system roles are fixed by the seed.
    */
+  /*
+   * ACC-ENT (ERP design 2026-10-22):
+   * - the owner appoints the CFO (restaurant-wide);
+   * - the CFO alone creates, moves and removes accountants
+   *   (acc.accountants.manage): the mother's accountant is
+   *   restaurant-wide, a branch accountant is tied to one branch.
+   */
+  private async assertAccountingRoleAuthority(
+    roleCode: string,
+    actorUserId: string,
+    assignment?: { scope_type: string; scope_ids: string[] },
+  ): Promise<void> {
+    if (roleCode === 'CFO') {
+      if (!(await this.repository.userHasActiveRole(actorUserId, 'OWNER'))) {
+        throw new ForbiddenException({
+          code: 'CFO_ASSIGNED_BY_OWNER',
+          message: 'Only the owner appoints the CFO.',
+        });
+      }
+    } else if (roleCode === 'HQ_ACCOUNTANT' || roleCode === 'ACCOUNTANT') {
+      const context =
+        await this.authorizationContextService.getContext(actorUserId);
+      const grants = context.assignments
+        .filter((item) => item.scope_type === 'tenant')
+        .flatMap((item) => item.permissions)
+        .filter((grant) => grant.code === 'acc.accountants.manage');
+
+      if (
+        grants.length === 0 ||
+        grants.some((grant) => grant.effect === 'deny')
+      ) {
+        throw new ForbiddenException({
+          code: 'ACCOUNTANTS_MANAGED_BY_CFO',
+          message: 'Only the CFO creates, moves or removes accountants.',
+        });
+      }
+    } else {
+      return;
+    }
+
+    if (!assignment) return;
+
+    const branchRole = roleCode === 'ACCOUNTANT';
+    const valid = branchRole
+      ? assignment.scope_type === 'branch' && assignment.scope_ids.length === 1
+      : assignment.scope_type === 'tenant';
+
+    if (!valid) {
+      throw new UnprocessableEntityException({
+        code: 'ACCOUNTING_ROLE_SCOPE_INVALID',
+        message: branchRole
+          ? 'A branch accountant is assigned to exactly one branch.'
+          : 'This role is assigned restaurant-wide.',
+      });
+    }
+  }
+
   private assertNotSystemRole(role: { is_system_role: boolean }): void {
     if (role.is_system_role) {
       throw new ForbiddenException({
@@ -1251,6 +1308,11 @@ export class SecurityAccessService {
 
     const scopeIds = dto.scope_id ?? [];
 
+    await this.assertAccountingRoleAuthority(role.code, actorUserId, {
+      scope_type: dto.scope_type,
+      scope_ids: scopeIds,
+    });
+
     /*
      * Resolve the authority this role actually carries,
      * including inherited permissions and DENY precedence.
@@ -1428,6 +1490,10 @@ export class SecurityAccessService {
 
     if (assignedRole?.code === 'OWNER') {
       await this.assertNotLastOwner(userId);
+    }
+
+    if (assignedRole) {
+      await this.assertAccountingRoleAuthority(assignedRole.code, actorUserId);
     }
 
     /*

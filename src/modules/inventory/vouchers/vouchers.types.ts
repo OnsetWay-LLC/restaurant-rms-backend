@@ -1,3 +1,5 @@
+import type { DocumentApprovalState } from '../../approvals/approvals.types';
+
 export const VOUCHER_DIRECTIONS = ['in', 'out'] as const;
 export type VoucherDirection = (typeof VOUCHER_DIRECTIONS)[number];
 
@@ -14,6 +16,7 @@ export type BaseEffect = (typeof BASE_EFFECTS)[number];
 
 export const VOUCHER_STATUSES = [
   'draft',
+  'pending_approval',
   'posted',
   'cancelled',
   'reversed',
@@ -29,6 +32,14 @@ export interface VoucherType {
   is_system: boolean;
   is_active: boolean;
   sort_order: number;
+
+  /*
+   * Checklist item #2 (2026-10-26) — this type's own numbering
+   * prefix (e.g. "KIT"), set from setup. null → falls back to the
+   * direction prefix (IN / OUT).
+   */
+  number_prefix: string | null;
+
   created_at: Date;
   created_by: string | null;
   updated_at: Date | null;
@@ -57,6 +68,11 @@ export interface InventoryVoucher {
   cancel_reason: string | null;
   reversed_at: Date | null;
   reversed_by: string | null;
+  submitted_at: Date | null;
+  submitted_by: string | null;
+  rejected_at: Date | null;
+  rejected_by: string | null;
+  rejection_reason: string | null;
   reverse_reason: string | null;
 }
 
@@ -98,6 +114,8 @@ export interface InventoryVoucherLineView extends InventoryVoucherLine {
 
 export interface InventoryVoucherDetail extends InventoryVoucherView {
   lines: InventoryVoucherLineView[];
+  /* APR — levels, who signed, the full signature history */
+  approval: DocumentApprovalState;
 }
 
 export interface VoucherListFilters {

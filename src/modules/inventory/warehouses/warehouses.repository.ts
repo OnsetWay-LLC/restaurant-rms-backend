@@ -122,6 +122,28 @@ export class WarehousesRepository {
     return row !== undefined;
   }
 
+  /*
+   * Checklist item #1 — every item still on hand in the warehouse,
+   * with its net balance (base unit), so it can be relocated before
+   * the warehouse is archived.
+   */
+  async nonZeroBalances(
+    id: string,
+    trx?: Knex.Transaction,
+  ): Promise<{ item_id: string; qty: string }[]> {
+    const knex = trx ?? this.databaseService.getConnection();
+
+    const rows = await knex('inv_stock_movements')
+      .withSchema('app')
+      .select('item_id')
+      .sum({ qty: 'qty_signed' })
+      .where({ warehouse_id: id })
+      .groupBy('item_id')
+      .havingRaw('SUM(qty_signed) <> 0');
+
+    return rows as { item_id: string; qty: string }[];
+  }
+
   async hasOpenTransfers(id: string): Promise<boolean> {
     const row = await this.databaseService
       .getConnection()('trf_transfers')
@@ -279,7 +301,8 @@ export class WarehousesRepository {
       .getConnection()('inv_stock_counts')
       .withSchema('app')
       .select('id')
-      .where({ warehouse_id: id, status: 'open', froze_warehouse: true })
+      .where({ warehouse_id: id, froze_warehouse: true })
+      .whereIn('status', ['open', 'pending_approval'])
       .first<{ id: string } | undefined>();
 
     return row !== undefined;

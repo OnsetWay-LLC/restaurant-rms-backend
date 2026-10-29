@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsOptional,
   IsString,
   Matches,
@@ -23,6 +24,14 @@ export class CreateJournalEntryDto {
   @IsString()
   @MaxLength(500)
   description?: string;
+
+  /*
+   * The opening-balances entry of a book (when the restaurant starts
+   * using the system): balance-sheet accounts only, one per book.
+   */
+  @IsOptional()
+  @IsBoolean()
+  is_opening?: boolean;
 
   @IsArray()
   @ArrayMaxSize(200)

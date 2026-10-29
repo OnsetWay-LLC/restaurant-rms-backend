@@ -1,8 +1,6 @@
 import {
   ConflictException,
-  ForbiddenException,
   HttpException,
-  HttpStatus,
   Injectable,
   NotFoundException,
   UnprocessableEntityException,
@@ -16,6 +14,11 @@ import {
 } from '../../auth/authorization/data-scope';
 import type { DataScope } from '../../auth/authorization/data-scope';
 import { fetchRestaurantToday } from '../inventory/batches/batch-status';
+import { ApprovalsService } from '../approvals/approvals.service';
+import type {
+  ApprovalActor,
+  ApprovalDocument,
+} from '../approvals/approvals.types';
 import { NotificationsService } from '../notifications/notifications.service';
 import type { NotifyInput } from '../notifications/notifications.types';
 import { SupplyLinksPolicyService } from '../inventory/warehouse-supply-links/supply-links-policy.service';
@@ -24,6 +27,7 @@ import { UomConversionService } from '../uom/uom-conversion.service';
 import type { CreateTemplateDto } from './dto/create-template.dto';
 import type { CreateTransferDto } from './dto/create-transfer.dto';
 import type { ListTransfersQueryDto } from './dto/list-transfers-query.dto';
+import type { SourceStockQueryDto } from './dto/source-stock-query.dto';
 import type { TransferLineDto } from './dto/transfer-line.dto';
 import type { UpdateTransferLineDto } from './dto/update-transfer-line.dto';
 import type { UpdateTransferDto } from './dto/update-transfer.dto';
@@ -32,6 +36,7 @@ import { lineBalance } from './transfer-calc';
 import { TransfersRepository } from './transfers.repository';
 
 import type {
+  SourceStockItem,
   Transfer,
   TransferDetail,
   TransferLine,
@@ -89,6 +94,7 @@ export class TransfersService {
     private readonly uomConversionService: UomConversionService,
     private readonly notifications: NotificationsService,
     private readonly supplyLinks: SupplyLinksPolicyService,
+    private readonly approvals: ApprovalsService,
   ) {}
 
   /*
@@ -152,6 +158,31 @@ export class TransfersService {
     });
 
     return this.getDetail(id);
+  }
+
+  /*
+   * Picker for a new request: what the source warehouse can send to the
+   * target (2026-10-21). The requester only needs the permission on the
+   * target branch (or restaurant-wide); shelves and batches are chosen
+   * by the sender at goods issue.
+   */
+  async sourceStock(
+    query: SourceStockQueryDto,
+    scope: DataScope,
+  ): Promise<SourceStockItem[]> {
+    const { source, destination } = await this.getWarehousePair(
+      query.source_warehouse_id,
+      query.target_warehouse_id,
+      scope,
+    );
+
+    assertBranchInScope(scope, destination.branch_id);
+
+    return this.transfersRepository.sourceStock(
+      source.id,
+      query.search?.trim() || null,
+      query.limit ?? 200,
+    );
   }
 
   async listTransfers(
@@ -381,6 +412,34 @@ export class TransfersService {
         });
       }
 
+      /*
+       * APR — the owner switched approval off for transfers: submitted
+       * and approved in one step (stock stays reserved for the issue).
+       */
+      const mode = (await this.approvals.resolve(trx, 'trf_transfer')).mode;
+
+      if (mode === 'none') {
+        await this.transfersRepository.updateTransfer(trx, transfer.id, {
+          status: 'approved',
+          submitted_at: new Date(),
+          submitted_by: actorUserId,
+          approved_at: new Date(),
+          approved_by: actorUserId,
+        });
+
+        await this.logEvent(
+          trx,
+          transfer.id,
+          'approved',
+          transfer.status,
+          'approved',
+          actorUserId,
+          'No approval required (approval setup).',
+        );
+
+        return;
+      }
+
       await this.transfersRepository.updateTransfer(trx, transfer.id, {
         status: 'pending_approval',
         submitted_at: new Date(),
@@ -401,36 +460,47 @@ export class TransfersService {
   }
 
   /*
-   * FR-TRF-004 / 005 — single approval level (team lead), by the source
-   * branch; the requester cannot approve (403 CANNOT_APPROVE_OWN_TRANSFER).
+   * FR-TRF-004 / 005 + APR — the click is the signature. With the
+   * owner's policy: every level in order, by its roles / users; the
+   * last one approves. Without: one level by trf.transfer_request.approve
+   * on the source branch. The requester never signs.
    */
   async approveTransfer(
     id: string,
-    actorUserId: string,
-    scope: DataScope,
+    actor: ApprovalActor,
+    note: string | null = null,
   ): Promise<TransferDetail> {
-    const current = await this.getVisibleTransfer(id, scope);
-
-    assertBranchInScope(scope, current.source_branch_id);
-
     await this.transfersRepository.transaction(async (trx) => {
       const transfer = await this.lockInStatus(trx, id, ['pending_approval']);
 
-      if (
-        transfer.created_by === actorUserId ||
-        transfer.submitted_by === actorUserId
-      ) {
-        throw new ForbiddenException({
-          statusCode: HttpStatus.FORBIDDEN,
-          code: 'CANNOT_APPROVE_OWN_TRANSFER',
-          message: 'The requester cannot approve the same transfer.',
-        });
+      const result = await this.approvals.sign(
+        trx,
+        this.approvalDocument(transfer),
+        actor,
+        'approved',
+        note,
+        { forbidSelfInPermissionMode: true },
+      );
+
+      if (!result.is_final) {
+        await this.logEvent(
+          trx,
+          transfer.id,
+          'approval_signed',
+          transfer.status,
+          transfer.status,
+          actor.userId,
+          `Level ${result.level_no} of ${result.total_levels}`,
+        );
+
+        await this.notifyNextApprovers(trx, transfer, actor.userId);
+        return;
       }
 
       await this.transfersRepository.updateTransfer(trx, transfer.id, {
         status: 'approved',
         approved_at: new Date(),
-        approved_by: actorUserId,
+        approved_by: actor.userId,
       });
 
       await this.logEvent(
@@ -439,7 +509,8 @@ export class TransfersService {
         'approved',
         transfer.status,
         'approved',
-        actorUserId,
+        actor.userId,
+        note?.trim() || null,
       );
     });
 
@@ -448,27 +519,31 @@ export class TransfersService {
 
   /*
    * FR-TRF-006 / BR-TRF-06 — back to draft with a reason; the
-   * reservation is released.
+   * reservation is released. Signed like an approval (APR).
    */
   async rejectTransfer(
     id: string,
     reason: string,
-    actorUserId: string,
-    scope: DataScope,
+    actor: ApprovalActor,
   ): Promise<TransferDetail> {
-    const current = await this.getVisibleTransfer(id, scope);
-
-    assertBranchInScope(scope, current.source_branch_id);
-
     await this.transfersRepository.transaction(async (trx) => {
       const transfer = await this.lockInStatus(trx, id, ['pending_approval']);
+
+      await this.approvals.sign(
+        trx,
+        this.approvalDocument(transfer),
+        actor,
+        'rejected',
+        reason,
+        { forbidSelfInPermissionMode: true },
+      );
 
       await this.transfersRepository.clearReservations(trx, transfer.id);
 
       await this.transfersRepository.updateTransfer(trx, transfer.id, {
         status: 'draft',
         rejected_at: new Date(),
-        rejected_by: actorUserId,
+        rejected_by: actor.userId,
         rejection_reason: reason.trim(),
         submitted_at: null,
         submitted_by: null,
@@ -480,12 +555,71 @@ export class TransfersService {
         'rejected',
         transfer.status,
         'draft',
-        actorUserId,
+        actor.userId,
         reason.trim(),
       );
     });
 
     return this.getDetail(id);
+  }
+
+  approvalDocument(transfer: Transfer): ApprovalDocument {
+    return {
+      type: 'trf_transfer',
+      id: transfer.id,
+      number: transfer.transfer_number,
+      branchId: transfer.source_branch_id,
+      requesterIds: [transfer.created_by, transfer.submitted_by],
+    };
+  }
+
+  /*
+   * APR — the next level's users (the previous level's notification is
+   * closed).
+   */
+  private async notifyNextApprovers(
+    trx: Knex.Transaction,
+    transfer: Transfer,
+    actorUserId: string,
+  ): Promise<void> {
+    const userIds = await this.approvals.currentApprovers(
+      trx,
+      this.approvalDocument(transfer),
+    );
+    const entity = {
+      kind: 'transfer',
+      id: transfer.id,
+      label: transfer.transfer_number,
+    };
+
+    await this.notifications.resolve(trx, entity, [
+      'transfer.pending_approval',
+    ]);
+
+    if (!userIds || userIds.length === 0) {
+      return;
+    }
+
+    await this.notifications.notify(trx, {
+      type: 'transfer.pending_approval',
+      params: {
+        transfer_number: transfer.transfer_number,
+        source_warehouse_name: await this.notifications.warehouseName(
+          trx,
+          transfer.source_warehouse_id,
+        ),
+        destination_warehouse_name: await this.notifications.warehouseName(
+          trx,
+          transfer.destination_warehouse_id,
+        ),
+        reason: null,
+      },
+      entity,
+      branchId: transfer.source_branch_id,
+      actorUserId,
+      recipients: { userIds },
+      groupKey: `transfer.pending_approval:${transfer.source_branch_id ?? '-'}`,
+    });
   }
 
   /*
@@ -611,11 +745,18 @@ export class TransfersService {
       throw this.transferNotFound();
     }
 
+    const approval = await this.approvals.describe(
+      this.transfersRepository.db,
+      this.approvalDocument(view),
+      view.status === 'pending_approval',
+    );
+
     return {
       ...view,
       lines: lines.map((line) => this.withBalance(line)),
       vouchers,
       events,
+      approval,
     };
   }
 
@@ -769,17 +910,25 @@ export class TransfersService {
     });
 
     switch (eventType) {
-      case 'submitted':
+      case 'submitted': {
+        const approvers = await this.approvals.currentApprovers(
+          trx,
+          this.approvalDocument(transfer),
+        );
+
         await send(
           'transfer.pending_approval',
           source,
-          { permissions: [on('trf.transfer_request.approve', source)] },
+          approvers
+            ? { userIds: approvers }
+            : { permissions: [on('trf.transfer_request.approve', source)] },
           {
             excludeUserIds: [transfer.created_by],
             groupKey: `transfer.pending_approval:${source ?? '-'}`,
           },
         );
         return;
+      }
 
       case 'approved':
         await this.notifications.resolve(trx, entity, [

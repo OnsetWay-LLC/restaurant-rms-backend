@@ -15,6 +15,9 @@ export interface PostingMovementRow {
   qty_signed: string;
   total_cost: string | null;
   reversed_movement_id: string | null;
+  /* ACC-ENT: the transit warehouse belongs to the transfer's source */
+  source_type?: string | null;
+  source_ref_id?: string | null;
 }
 
 export interface SupplierAccountRow {
@@ -27,6 +30,7 @@ export interface ItemLabelRow {
   id: string;
   sku: string;
   name: string;
+  accounting_class: string | null;
 }
 
 export interface MovementGroupRow {

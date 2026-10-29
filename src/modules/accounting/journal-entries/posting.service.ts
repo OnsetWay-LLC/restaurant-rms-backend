@@ -1,7 +1,10 @@
+import { randomUUID } from 'node:crypto';
+
 import { Injectable, UnprocessableEntityException } from '@nestjs/common';
 import Decimal from 'decimal.js';
 import type { Knex } from 'knex';
 
+import { BooksService } from '../books/books.service';
 import { FiscalService } from '../fiscal/fiscal.service';
 import { FxRatesService } from '../fx/fx-rates.service';
 import { FxRepository } from '../fx/fx.repository';
@@ -11,6 +14,7 @@ import { JournalEntriesRepository } from './journal-entries.repository';
 
 import type {
   JournalEntry,
+  PostingAccountRow,
   PostEntryInput,
   PostingLineInput,
   ValidatedLine,
@@ -73,17 +77,27 @@ export class PostingService {
     private readonly fxRates: FxRatesService,
     private readonly fxRepository: FxRepository,
     private readonly mappingsService: MappingsService,
+    private readonly booksService: BooksService,
   ) {}
 
   /*
-   * Creates a posted entry directly (automatic entries and reversals).
+   * Creates posted entries directly (automatic entries and reversals).
    * Idempotent on (source_module, source_event_id) — BR-ACC-06.
+   *
+   * ACC-ENT: every account belongs to one book. Lines of several books
+   * become one entry per book, balanced through the current accounts
+   * (branch: 2105 جاري المركز · mother: 1108 جاري الفرع) and linked by
+   * posting_group_id. Returns the entry of the first line's book.
    */
   async postEntry(
     trx: Knex.Transaction,
     input: PostEntryInput,
     actorUserId: string | null,
-    options: { skipAccountChecks?: boolean } = {},
+    options: {
+      skipAccountChecks?: boolean;
+      /* set only by the year-close service (see FiscalService) */
+      officialClose?: { closeId: string; action: 'close' | 'reopen' };
+    } = {},
   ): Promise<JournalEntry> {
     if (input.source_module && input.source_event_id) {
       const existing = await this.journalEntriesRepository.findBySource(
@@ -101,35 +115,134 @@ export class PostingService {
     const period = await this.fiscalService.assertDatePostable(
       trx,
       input.entry_date,
+      { bookIds: validated.books, officialClose: options.officialClose },
     );
-    const fx = await this.applyFx(trx, input, validated);
+    const perBook = await this.splitByBook(trx, validated);
+    const groupId =
+      perBook.size > 1 ? randomUUID() : (input.posting_group_id ?? null);
+    const primaryBook = validated.books[0];
+    let primary: JournalEntry | undefined;
 
-    const entry = await this.journalEntriesRepository.insertEntry(trx, {
-      entry_number: await this.journalEntriesRepository.nextEntryNumber(trx),
-      entry_date: input.entry_date,
-      period_id: period.id,
-      entry_type: input.entry_type,
-      status: 'posted',
-      description: input.description ?? null,
-      source_module: input.source_module ?? null,
-      source_event_id: input.source_event_id ?? null,
-      reverses_entry_id: input.reverses_entry_id ?? null,
-      total_debit: validated.total,
-      total_credit: validated.total,
-      has_fx: fx.has_fx,
-      fx_is_stale: fx.fx_is_stale,
-      created_by: actorUserId,
-      posted_at: trx.fn.now(),
-      posted_by: actorUserId,
+    for (const [bookId, lines] of perBook) {
+      const book = await this.booksService.getBook(bookId, trx);
+
+      await this.mappingsService.assertReady(trx, book);
+
+      const bookLines: ValidatedLines = {
+        lines: lines.map((line, index) => ({ ...line, line_no: index + 1 })),
+        total: lines
+          .reduce((sum, line) => sum.plus(line.debit), new Decimal(0))
+          .toFixed(MAX_DECIMALS),
+        books: [bookId],
+      };
+      const fx = await this.applyFx(trx, input, bookLines, bookId);
+
+      const entry = await this.journalEntriesRepository.insertEntry(trx, {
+        entry_number: await this.journalEntriesRepository.nextEntryNumber(trx),
+        entry_date: input.entry_date,
+        period_id: period.id,
+        entry_type: input.entry_type,
+        status: 'posted',
+        description: input.description ?? null,
+        source_module: input.source_module ?? null,
+        source_event_id: input.source_event_id ?? null,
+        reverses_entry_id: input.reverses_entry_id ?? null,
+        total_debit: bookLines.total,
+        total_credit: bookLines.total,
+        has_fx: fx.has_fx,
+        fx_is_stale: fx.fx_is_stale,
+        book_branch_id: bookId,
+        posting_group_id: groupId,
+        created_by: actorUserId,
+        posted_at: trx.fn.now(),
+        posted_by: actorUserId,
+      });
+
+      await this.journalEntriesRepository.insertLines(
+        trx,
+        entry.id,
+        bookLines.lines,
+      );
+
+      if (bookId === primaryBook) primary = entry;
+    }
+
+    return primary as JournalEntry;
+  }
+
+  /*
+   * One balanced set of lines per book. A branch book's net is closed
+   * on its 2105 account; the mother takes the opposite on that
+   * branch's 1108 account (branch ↔ branch goes through the mother).
+   */
+  private async splitByBook(
+    trx: Knex.Transaction,
+    validated: ValidatedLines,
+  ): Promise<Map<string, ValidatedLine[]>> {
+    const perBook = new Map<string, ValidatedLine[]>();
+
+    validated.lines.forEach((line, index) => {
+      const bookId = validated.books[index];
+
+      perBook.set(bookId, [...(perBook.get(bookId) ?? []), line]);
     });
 
-    await this.journalEntriesRepository.insertLines(
-      trx,
-      entry.id,
-      validated.lines,
-    );
+    if (perBook.size === 1) return perBook;
 
-    return entry;
+    const motherId = await this.booksService.motherBranchId(trx);
+    const hub: ValidatedLine[] = perBook.get(motherId) ?? [];
+
+    for (const [bookId, lines] of perBook) {
+      if (bookId === motherId) continue;
+
+      const net = lines.reduce(
+        (sum, line) => sum.plus(line.debit).minus(line.credit),
+        new Decimal(0),
+      );
+
+      if (net.isZero()) continue;
+
+      const amount = net.abs().toFixed(MAX_DECIMALS);
+      const branchSide = net.isPositive() ? 'credit' : 'debit';
+      const motherSide = net.isPositive() ? 'debit' : 'credit';
+      const headOffice = await this.mappingsService.resolveAccountId(
+        'head_office_current',
+        bookId,
+        trx,
+      );
+      const branchCurrent = await this.booksService.motherCurrentAccount(
+        trx,
+        bookId,
+      );
+
+      lines.push(this.hubLine(headOffice, bookId, branchSide, amount));
+      hub.push(this.hubLine(branchCurrent.id, bookId, motherSide, amount));
+    }
+
+    perBook.set(motherId, hub);
+
+    return perBook;
+  }
+
+  private hubLine(
+    accountId: string,
+    branchId: string,
+    side: 'debit' | 'credit',
+    amount: string,
+  ): ValidatedLine {
+    return {
+      line_no: 0,
+      account_id: accountId,
+      branch_id: branchId,
+      debit: side === 'debit' ? amount : '0.0000',
+      credit: side === 'credit' ? amount : '0.0000',
+      description: 'Inter-entity current account',
+      currency_code: null,
+      original_debit: null,
+      original_credit: null,
+      fx_rate: null,
+      fx_snapshot_id: null,
+    };
   }
 
   /*
@@ -172,7 +285,11 @@ export class PostingService {
       return { line, index, debit, credit };
     });
 
-    await this.assertAccounts(trx, lines, options.skipAccountChecks ?? false);
+    const books = await this.assertAccounts(
+      trx,
+      lines,
+      options.skipAccountChecks ?? false,
+    );
     await this.assertBranches(trx, lines);
 
     if (!totalDebit.eq(totalCredit)) {
@@ -187,10 +304,12 @@ export class PostingService {
 
     return {
       total: totalDebit.toFixed(MAX_DECIMALS),
+      books,
       lines: parsed.map(({ line, index, debit, credit }) => ({
         line_no: index + 1,
         account_id: line.account_id,
-        branch_id: line.branch_id ?? null,
+        /* the branch of the line (currency / cost centre) — its book by default */
+        branch_id: line.branch_id ?? books[index] ?? null,
         debit: debit.toFixed(MAX_DECIMALS),
         credit: credit.toFixed(MAX_DECIMALS),
         description: line.description?.trim() || null,
@@ -215,6 +334,7 @@ export class PostingService {
     trx: Knex.Transaction,
     input: PostEntryInput,
     validated: ValidatedLines,
+    bookId: string,
   ): Promise<{ has_fx: boolean; fx_is_stale: boolean }> {
     if (input.precomputed_fx) return input.precomputed_fx;
 
@@ -293,10 +413,10 @@ export class PostingService {
           line_no: validated.lines.length + 1,
           account_id: await this.mappingsService.resolveAccountId(
             'fx_gain_loss',
-            null,
+            bookId,
             trx,
           ),
-          branch_id: null,
+          branch_id: bookId,
           debit: difference.isNegative()
             ? difference.abs().toFixed(MAX_DECIMALS)
             : '0.0000',
@@ -358,7 +478,7 @@ export class PostingService {
     trx: Knex.Transaction,
     lines: PostingLineInput[],
     skipStateChecks: boolean,
-  ): Promise<void> {
+  ): Promise<string[]> {
     const ids = [...new Set(lines.map((line) => line.account_id))];
     const accounts = await this.journalEntriesRepository.findAccounts(trx, ids);
     const byId = new Map(accounts.map((account) => [account.id, account]));
@@ -387,6 +507,10 @@ export class PostingService {
         });
       }
     });
+
+    return lines.map(
+      (line) => (byId.get(line.account_id) as PostingAccountRow).book_branch_id,
+    );
   }
 
   private async assertBranches(

@@ -1,7 +1,6 @@
 import {
   Body,
   Controller,
-  Delete,
   Get,
   Param,
   Put,
@@ -16,15 +15,15 @@ import { RequirePermission } from '../../../auth/decorators/require-permission.d
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
 import { PermissionGuard } from '../../../auth/guards/permission.guard';
 
-import { DeleteAccountMappingQueryDto } from './dto/delete-account-mapping-query.dto';
+import { ListAccountMappingsQueryDto } from './dto/list-account-mappings-query.dto';
 import { SetAccountMappingDto } from './dto/set-account-mapping.dto';
 
 import { MappingsService } from './mappings.service';
 
-import type { AccountMappingView } from './mappings.types';
+import type { BookMappingsView } from './mappings.types';
 
 /*
- * FR-ACC-003 — system account mapping (restaurant-wide).
+ * FR-ACC-003 + ACC-ENT — system accounts of a book.
  */
 @Controller('accounting/account-mappings')
 @UseGuards(JwtAuthGuard, PermissionGuard)
@@ -32,34 +31,21 @@ export class MappingsController {
   constructor(private readonly mappingsService: MappingsService) {}
 
   @Get()
-  @RequirePermission('acc.account-mapping.configure', { scope: 'tenant' })
-  getMappings(): Promise<AccountMappingView[]> {
-    return this.mappingsService.getMappings();
+  @RequirePermission('acc.chart-of-accounts.view', { scope: 'any' })
+  getMappings(
+    @Query() query: ListAccountMappingsQueryDto,
+    @CurrentUser() currentUser: AuthenticatedUserContext,
+  ): Promise<BookMappingsView> {
+    return this.mappingsService.getMappings(query.book_branch_id, currentUser);
   }
 
   @Put(':mappingKey')
-  @RequirePermission('acc.account-mapping.configure', { scope: 'tenant' })
+  @RequirePermission('acc.account-mapping.configure', { scope: 'any' })
   setMapping(
     @Param('mappingKey') mappingKey: string,
     @Body() dto: SetAccountMappingDto,
     @CurrentUser() currentUser: AuthenticatedUserContext,
-  ): Promise<AccountMappingView> {
-    return this.mappingsService.setMapping(
-      mappingKey,
-      dto,
-      currentUser.claims.sub,
-    );
-  }
-
-  @Delete(':mappingKey')
-  @RequirePermission('acc.account-mapping.configure', { scope: 'tenant' })
-  deleteBranchOverride(
-    @Param('mappingKey') mappingKey: string,
-    @Query() query: DeleteAccountMappingQueryDto,
-  ): Promise<AccountMappingView> {
-    return this.mappingsService.deleteBranchOverride(
-      mappingKey,
-      query.branch_id,
-    );
+  ): Promise<BookMappingsView> {
+    return this.mappingsService.setMapping(mappingKey, dto, currentUser);
   }
 }

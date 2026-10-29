@@ -48,7 +48,7 @@ export class TaxEngineController {
     @Body() dto: ComputeTaxDto,
     @CurrentUser() user: AuthenticatedUserContext,
   ): Promise<ComputeResult> {
-    return this.engine.compute(dto, user.claims.sub);
+    return this.engine.compute(dto, user.claims.sub, { preview: true });
   }
 
   @Get('calculation-log')

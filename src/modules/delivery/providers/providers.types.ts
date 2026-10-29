@@ -24,8 +24,6 @@ export interface ProviderRow {
   webhook_secret_last4: string | null;
   credentials_rotated_at: Date | null;
   credentials_rotated_by: string | null;
-  receivable_account_id: string | null;
-  commission_expense_account_id: string | null;
   notes: string | null;
   is_active: boolean;
   archived_at: Date | null;

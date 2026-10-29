@@ -3,7 +3,8 @@ import type { Knex } from 'knex';
 const APP_SCHEMA = 'app';
 
 /*
- * The 21 fixed system roles (approved 2026-10-20).
+ * The 22 fixed system roles (approved 2026-10-20; CFO and the two
+ * accountant roles 2026-10-22).
  * - Exact permission sets: a system role's permissions are REPLACED by
  *   this list on every run (OWNER = every active permission).
  * - The owner cannot edit or delete system roles; "similar role"
@@ -72,6 +73,7 @@ const SYSTEM_ROLES: SystemRole[] = [
       'app.kds.access',
       'app.pos.access',
       'app.restaurant.access',
+      'apr.policy.view',
       'att.absence.run',
       'att.absence.void',
       'att.check_in.create',
@@ -556,15 +558,20 @@ const SYSTEM_ROLES: SystemRole[] = [
     ],
   },
   {
-    code: 'FINANCE_MANAGER',
-    name: 'Finance Manager',
+    code: 'CFO',
+    name: 'Chief Financial Officer',
     description:
-      'Full accounting, payroll approval, tax settings and suppliers.',
+      'CFO: every book (mother and branches), chart modes, accountants, payroll approval, tax and suppliers.',
     requires_mfa: true,
     permissions: [
       'acc.account-mapping.configure',
+      'acc.accountants.manage',
+      'acc.branch-books.manage',
       'acc.chart-of-accounts.configure',
+      'acc.chart-of-accounts.deactivate',
       'acc.chart-of-accounts.view',
+      'acc.coa-consolidated.view',
+      'acc.coa-mode.choose',
       'acc.general-ledger.view',
       'acc.journal-entry.approve',
       'acc.journal-entry.create',
@@ -617,16 +624,63 @@ const SYSTEM_ROLES: SystemRole[] = [
     ],
   },
   {
-    code: 'ACCOUNTANT',
-    name: 'Accountant',
+    code: 'HQ_ACCOUNTANT',
+    name: 'Head Office Accountant',
     description:
-      'Manual journal entries and reports; approval belongs to the finance manager.',
+      "The mother's books and adjustments; reads every branch book and the consolidated view (assigned restaurant-wide by the CFO).",
     requires_mfa: false,
     permissions: [
+      'acc.account-mapping.configure',
+      'acc.chart-of-accounts.configure',
       'acc.chart-of-accounts.view',
+      'acc.coa-consolidated.view',
       'acc.general-ledger.view',
+      'acc.journal-entry.approve',
       'acc.journal-entry.create',
       'acc.journal-entry.view',
+      'acc.journal-entry.void',
+      'acc.period.view',
+      'acc.trial-balance.view',
+      'app.restaurant.access',
+      'delivery.commission.manage',
+      'delivery.commission.view',
+      'delivery.fee_policy.manage',
+      'delivery.fee_policy.view',
+      'delivery.price_list.view',
+      'delivery.provider.view',
+      'hr.advance.view',
+      'hr.payroll.view',
+      'inv.balance.view',
+      'inv.item.view',
+      'inv.movement.view',
+      'inv.valuation.view',
+      'inv.voucher.view',
+      'org.branch.view',
+      'org.fx_rate.manage',
+      'org.fx_rate.view',
+      'pur.supplier.view',
+      'tax.calculation_log.view',
+      'tax.compute.preview',
+      'tax.config.view',
+      'tax.exemption.approve',
+      'tax.exemption.view',
+    ],
+  },
+  {
+    code: 'ACCOUNTANT',
+    name: 'Branch Accountant',
+    description:
+      'The books of one branch (assigned on that branch by the CFO): accounts as the mode allows, entries, reports.',
+    requires_mfa: false,
+    permissions: [
+      'acc.account-mapping.configure',
+      'acc.chart-of-accounts.configure',
+      'acc.chart-of-accounts.view',
+      'acc.general-ledger.view',
+      'acc.journal-entry.approve',
+      'acc.journal-entry.create',
+      'acc.journal-entry.view',
+      'acc.journal-entry.void',
       'acc.period.view',
       'acc.trial-balance.view',
       'app.restaurant.access',
@@ -666,6 +720,7 @@ const SYSTEM_ROLES: SystemRole[] = [
       'acc.period.view',
       'acc.trial-balance.view',
       'app.restaurant.access',
+      'apr.policy.view',
       'att.check_in.view',
       'att.leave_ledger.view',
       'att.monthly_sheet.view',
@@ -996,6 +1051,38 @@ interface IdCodeRow {
  */
 const NEW_PERMISSIONS = [
   {
+    code: 'acc.accountants.manage',
+    name: 'Manage Accountants',
+    description:
+      'Create, move between branches and deactivate accountants (CFO).',
+    owner_module: 'ACC',
+  },
+  {
+    code: 'acc.coa-mode.choose',
+    name: 'Choose Chart Mode',
+    description:
+      'Open the chart of the mother or a branch and choose its mode (CFO).',
+    owner_module: 'ACC',
+  },
+  {
+    code: 'acc.coa-consolidated.view',
+    name: 'View Consolidated Chart',
+    description: 'Group view: the mother tree with every branch column.',
+    owner_module: 'ACC',
+  },
+  {
+    code: 'acc.chart-of-accounts.deactivate',
+    name: 'Deactivate Accounts',
+    description: 'Deactivate or reactivate accounts (CFO).',
+    owner_module: 'ACC',
+  },
+  {
+    code: 'acc.branch-books.manage',
+    name: 'Manage Branch Books',
+    description: 'Change the books of every branch from the mother (CFO).',
+    owner_module: 'ACC',
+  },
+  {
     code: 'inv.item.view',
     name: 'View Inventory Items',
     description:
@@ -1136,19 +1223,14 @@ const NEW_PERMISSIONS = [
  * tenant_only; the role / scope screens grant them at restaurant level.
  */
 const TENANT_ONLY = [
-  'acc.account-mapping.configure',
-  'acc.chart-of-accounts.configure',
-  'acc.chart-of-accounts.view',
-  'acc.general-ledger.view',
-  'acc.journal-entry.approve',
-  'acc.journal-entry.create',
-  'acc.journal-entry.view',
-  'acc.journal-entry.void',
+  'acc.accountants.manage',
+  'acc.branch-books.manage',
+  'acc.chart-of-accounts.deactivate',
+  'acc.coa-consolidated.view',
+  'acc.coa-mode.choose',
   'acc.period.approve',
   'acc.period.update',
-  'acc.period.view',
   'acc.settings.configure',
-  'acc.trial-balance.view',
   'att.lateness_policy.configure',
   'att.leave_type.configure',
   'delivery.commission.manage',

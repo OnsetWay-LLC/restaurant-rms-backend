@@ -8,6 +8,8 @@ import { NotificationsModule } from '../../notifications/notifications.module';
 import { RestaurantModule } from '../../organization/restaurant/restaurant.module';
 import { HrAdvancesModule } from '../advances/advances.module';
 
+import { EmployeeStatementController } from './employee-statement.controller';
+import { EmployeeStatementService } from './employee-statement.service';
 import { EndOfServiceService } from './end-of-service.service';
 import { PayrollConfigService } from './payroll-config.service';
 import { PayrollController } from './payroll.controller';
@@ -23,12 +25,13 @@ import { PayrollService } from './payroll.service';
     HrAdvancesModule,
     NotificationsModule,
   ],
-  controllers: [PayrollController],
+  controllers: [PayrollController, EmployeeStatementController],
   providers: [
     PayrollRepository,
     PayrollConfigService,
     PayrollService,
     EndOfServiceService,
+    EmployeeStatementService,
   ],
 })
 export class HrPayrollModule {}

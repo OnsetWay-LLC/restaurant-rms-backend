@@ -34,7 +34,7 @@ export class PeriodsController {
   constructor(private readonly fiscalService: FiscalService) {}
 
   @Get()
-  @RequirePermission('acc.period.view', { scope: 'tenant' })
+  @RequirePermission('acc.period.view', { scope: 'any' })
   listPeriods(@Query() query: ListPeriodsQueryDto): Promise<FiscalYearView> {
     return this.fiscalService.listPeriods(query);
   }

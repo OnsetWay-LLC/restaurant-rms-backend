@@ -1,7 +1,14 @@
+import type { DocumentApprovalState } from '../../approvals/approvals.types';
+
 export const COUNT_TYPES = ['full', 'spot'] as const;
 export type CountType = (typeof COUNT_TYPES)[number];
 
-export const COUNT_STATUSES = ['open', 'posted', 'cancelled'] as const;
+export const COUNT_STATUSES = [
+  'open',
+  'pending_approval',
+  'posted',
+  'cancelled',
+] as const;
 export type CountStatus = (typeof COUNT_STATUSES)[number];
 
 export interface StockCount {
@@ -22,6 +29,11 @@ export interface StockCount {
   cancelled_at: Date | null;
   cancelled_by: string | null;
   cancel_reason: string | null;
+  submitted_at: Date | null;
+  submitted_by: string | null;
+  rejected_at: Date | null;
+  rejected_by: string | null;
+  rejection_reason: string | null;
 }
 
 export interface StockCountView extends StockCount {
@@ -59,6 +71,8 @@ export interface StockCountLineView extends StockCountLine {
 
 export interface StockCountDetail extends StockCountView {
   lines: StockCountLineView[];
+  /* APR — levels, who signed, the full signature history */
+  approval: DocumentApprovalState;
 }
 
 export interface CountWarehouseRow {

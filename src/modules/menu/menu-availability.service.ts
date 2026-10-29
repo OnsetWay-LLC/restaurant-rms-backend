@@ -204,6 +204,54 @@ export class MenuAvailabilityService {
   }
 
   /*
+   * Checklist item #16 — ids of the combos that have a required slot
+   * (min_select >= 1) with no available item in this branch.
+   */
+  private async comboComponentBlock(
+    comboIds: string[],
+    branchId: string,
+  ): Promise<Set<string>> {
+    const slotItems = await this.combosRepository.listSlotItemsForCombos(
+      this.combosRepository.knex,
+      comboIds,
+    );
+
+    if (slotItems.length === 0) return new Set<string>();
+
+    const componentItems = await this.combosRepository.findItems(
+      this.combosRepository.knex,
+      [...new Set(slotItems.map((row) => row.item_id))],
+    );
+    const availability = await this.resolve(componentItems, branchId, 'item');
+    const availableIds = new Set(
+      availability.filter((row) => row.available).map((row) => row.item_id),
+    );
+    const slots = new Map<
+      string,
+      { comboId: string; required: boolean; hasAvailable: boolean }
+    >();
+
+    for (const row of slotItems) {
+      const slot = slots.get(row.slot_id) ?? {
+        comboId: row.combo_id,
+        required: row.required,
+        hasAvailable: false,
+      };
+
+      if (availableIds.has(row.item_id)) slot.hasAvailable = true;
+      slots.set(row.slot_id, slot);
+    }
+
+    const blocked = new Set<string>();
+
+    for (const slot of slots.values()) {
+      if (slot.required && !slot.hasAvailable) blocked.add(slot.comboId);
+    }
+
+    return blocked;
+  }
+
+  /*
    * 2.7 — category windows for rows without a schedule of their own.
    */
   private async inherited(
@@ -325,8 +373,8 @@ export class MenuAvailabilityService {
   }
 
   /*
-   * Batch availability (also used by the branch menu). Combos have no
-   * 86 of their own (they follow their slot items).
+   * Batch availability (also used by the branch menu). A combo has no
+   * 86 of its own — it follows its slot items (checklist item #16).
    */
   async resolve(
     items: AvailabilityRow[],
@@ -346,6 +394,15 @@ export class MenuAvailabilityService {
         : [];
     const inherited = await this.inherited(items, branchId);
 
+    /*
+     * Checklist item #16 — a combo is unavailable once a required
+     * slot (min_select >= 1) has no available item left to fill it.
+     */
+    const blockedCombos =
+      kind === 'combo' && ids.length > 0
+        ? await this.comboComponentBlock(ids, branchId)
+        : new Set<string>();
+
     return items.map((item) => {
       let own = effectiveWindows(windows, item.id, branchId);
 
@@ -357,6 +414,7 @@ export class MenuAvailabilityService {
       if (item.status !== 'active') reason = 'item_not_active';
       else if (item.branch_id && item.branch_id !== branchId)
         reason = 'other_branch';
+      else if (blockedCombos.has(item.id)) reason = 'component_unavailable';
       else if (suspension) reason = 'suspended';
       else if (!inSchedule(own, now.dow, now.time)) reason = 'outside_schedule';
 

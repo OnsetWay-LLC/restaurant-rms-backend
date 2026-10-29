@@ -7,6 +7,8 @@ import {
   MaxLength,
 } from 'class-validator';
 
+import { ACCOUNTING_CLASSES } from '../../../accounting/accounting.constants';
+
 import type { InventoryItemStatus } from '../inventory-items.types';
 
 /*
@@ -36,4 +38,11 @@ export class UpdateInventoryItemDto {
   @IsOptional()
   @IsBoolean()
   allow_negative_stock?: boolean;
+
+  /*
+   * ACC-ENT — the stock / cost accounts of the item (default food).
+   */
+  @IsOptional()
+  @IsIn([...ACCOUNTING_CLASSES])
+  accounting_class?: (typeof ACCOUNTING_CLASSES)[number];
 }

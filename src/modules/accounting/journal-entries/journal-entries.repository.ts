@@ -47,6 +47,19 @@ export class JournalEntriesRepository {
     return `JE-${String(next).padStart(6, '0')}`;
   }
 
+  /* The book's opening-balances entry that is not reversed, if any. */
+  async findActiveOpening(
+    trx: Knex.Transaction,
+    bookBranchId: string,
+  ): Promise<{ id: string } | undefined> {
+    return trx('acc_journal_entries')
+      .withSchema(APP_SCHEMA)
+      .select('id')
+      .where({ book_branch_id: bookBranchId, entry_type: 'opening' })
+      .whereNot('status', 'reversed')
+      .first<{ id: string } | undefined>();
+  }
+
   async insertEntry(
     trx: Knex.Transaction,
     data: Record<string, unknown>,
@@ -145,7 +158,51 @@ export class JournalEntriesRepository {
     return trx<JournalEntry>(ENTRIES)
       .withSchema(APP_SCHEMA)
       .where({ source_module: sourceModule, source_event_id: sourceEventId })
+      .orderBy('entry_number', 'asc')
       .first();
+  }
+
+  /*
+   * ACC-ENT — the entries of one operation across books.
+   */
+  findGroup(groupId: string, trx?: Knex.Transaction): Promise<JournalEntry[]> {
+    const knex = trx ?? this.databaseService.getConnection();
+
+    return knex<JournalEntry>(ENTRIES)
+      .withSchema(APP_SCHEMA)
+      .where({ posting_group_id: groupId })
+      .orderBy('entry_number', 'asc');
+  }
+
+  async branchNames(ids: string[]): Promise<Map<string, string>> {
+    if (ids.length === 0) return new Map();
+
+    const rows = await this.databaseService
+      .getConnection()('branches')
+      .withSchema(APP_SCHEMA)
+      .select<{ id: string; name: string }[]>('id', 'name')
+      .whereIn('id', ids);
+
+    return new Map(rows.map((row) => [row.id, row.name]));
+  }
+
+  /* ids of the 1108 / 2105 (mother ↔ branch current) accounts among these */
+  async findCurrentAccountIds(
+    trx: Knex.Transaction,
+    accountIds: string[],
+  ): Promise<string[]> {
+    if (accountIds.length === 0) {
+      return [];
+    }
+
+    const rows = await trx(`${APP_SCHEMA}.acc_accounts`)
+      .whereIn('id', accountIds)
+      .andWhere((q) => {
+        q.where('code', 'like', '1108%').orWhere('code', 'like', '2105%');
+      })
+      .select<{ id: string }[]>('id');
+
+    return rows.map((row) => row.id);
   }
 
   findLines(
@@ -181,7 +238,13 @@ export class JournalEntriesRepository {
   ): Promise<PostingAccountRow[]> {
     return trx('acc_accounts')
       .withSchema(APP_SCHEMA)
-      .select<PostingAccountRow[]>('id', 'code', 'is_active', 'is_postable')
+      .select<PostingAccountRow[]>(
+        'id',
+        'code',
+        'book_branch_id',
+        'is_active',
+        'is_postable',
+      )
       .whereIn('id', ids);
   }
 
@@ -223,6 +286,14 @@ export class JournalEntriesRepository {
     query: Knex.QueryBuilder,
     filters: JournalEntryListFilters,
   ): void {
+    if (filters.book_branch_ids) {
+      query.whereIn('book_branch_id', filters.book_branch_ids);
+    }
+
+    if (filters.book_branch_id) {
+      query.where('book_branch_id', filters.book_branch_id);
+    }
+
     if (filters.status) {
       query.where('status', filters.status);
     }

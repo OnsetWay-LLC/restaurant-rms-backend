@@ -698,8 +698,17 @@ export class StockMovementsService {
     actorUserId: string,
     scope: DataScope,
     assignments: AuthorizationAssignment[],
+    options?: { supplierReturnOf?: string },
   ): Promise<StockMovement[]> {
     const prepared = await this.prepareNormalMovement(dto);
+
+    /*
+     * PUR — a return to a supplier is an issue whose counter account is
+     * the supplier's (the posting looks at source_type = pur_return).
+     */
+    if (options?.supplierReturnOf && prepared.movement_type === 'issue') {
+      prepared.supplier_id = options.supplierReturnOf;
+    }
 
     return this.postMovement(trx, prepared, {
       clientGeneratedId: randomUUID(),
@@ -717,6 +726,7 @@ export class StockMovementsService {
     trx: Knex.Transaction,
     input: InternalTransferInput,
     actorUserId: string,
+    options?: { allowFrozenWarehouse?: boolean },
   ): Promise<StockMovement[]> {
     const qty = new Decimal(input.qty);
 
@@ -733,8 +743,18 @@ export class StockMovementsService {
       throw this.itemNotFoundOrInactive();
     }
 
-    const from = await this.requireWarehouse(trx, input.from_warehouse_id);
-    const to = await this.requireWarehouse(trx, input.to_warehouse_id);
+    const allowFrozen = options?.allowFrozenWarehouse ?? false;
+
+    const from = await this.requireWarehouse(
+      trx,
+      input.from_warehouse_id,
+      allowFrozen,
+    );
+    const to = await this.requireWarehouse(
+      trx,
+      input.to_warehouse_id,
+      allowFrozen,
+    );
 
     if (input.from_location_id) {
       await this.assertLocation(trx, input.from_location_id, from.id, false);
@@ -1000,6 +1020,7 @@ export class StockMovementsService {
   private async requireWarehouse(
     trx: Knex.Transaction,
     id: string,
+    allowFrozen = false,
   ): Promise<MovementWarehouseRow> {
     const warehouse = await this.stockMovementsRepository.findWarehouse(
       trx,
@@ -1014,9 +1035,11 @@ export class StockMovementsService {
     }
 
     /*
-     * FR-WHS-012 / BR-WHS-16 — no movements on a frozen warehouse.
+     * FR-WHS-012 / BR-WHS-16 — no movements on a frozen warehouse,
+     * except a system relocation ahead of archiving the warehouse
+     * itself (checklist item #1).
      */
-    if (warehouse.status === 'frozen') {
+    if (warehouse.status === 'frozen' && !allowFrozen) {
       throw new ConflictException({
         code: 'WAREHOUSE_FROZEN',
         message: 'Warehouse is frozen. Movements are not allowed.',

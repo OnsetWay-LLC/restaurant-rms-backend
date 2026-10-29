@@ -34,7 +34,8 @@ import type {
 } from './journal-entries.types';
 
 /*
- * FR-ACC-007 / 009 — journal entries (parent only).
+ * FR-ACC-007 / 009 — journal entries. ACC-ENT: every entry belongs to
+ * one book; the book is checked in the service (scope 'any').
  */
 @Controller('accounting/journal-entries')
 @UseGuards(JwtAuthGuard, PermissionGuard)
@@ -42,97 +43,90 @@ export class JournalEntriesController {
   constructor(private readonly journalEntriesService: JournalEntriesService) {}
 
   @Get()
-  @RequirePermission('acc.journal-entry.view', { scope: 'tenant' })
+  @RequirePermission('acc.journal-entry.view', { scope: 'any' })
   listEntries(
     @Query() query: ListJournalEntriesQueryDto,
+    @CurrentUser() currentUser: AuthenticatedUserContext,
   ): Promise<PaginatedJournalEntries> {
-    return this.journalEntriesService.listEntries(query);
+    return this.journalEntriesService.listEntries(query, currentUser);
   }
 
   @Get(':id')
-  @RequirePermission('acc.journal-entry.view', { scope: 'tenant' })
+  @RequirePermission('acc.journal-entry.view', { scope: 'any' })
   getEntry(
     @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() currentUser: AuthenticatedUserContext,
   ): Promise<JournalEntryDetail> {
-    return this.journalEntriesService.getEntry(id);
+    return this.journalEntriesService.getEntry(id, currentUser);
   }
 
   @Post()
-  @RequirePermission('acc.journal-entry.create', { scope: 'tenant' })
+  @RequirePermission('acc.journal-entry.create', { scope: 'any' })
   createEntry(
     @Body() dto: CreateJournalEntryDto,
     @CurrentUser() currentUser: AuthenticatedUserContext,
   ): Promise<JournalEntryDetail> {
-    return this.journalEntriesService.createEntry(dto, currentUser.claims.sub);
+    return this.journalEntriesService.createEntry(dto, currentUser);
   }
 
   @Patch(':id')
-  @RequirePermission('acc.journal-entry.create', { scope: 'tenant' })
+  @RequirePermission('acc.journal-entry.create', { scope: 'any' })
   updateEntry(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateJournalEntryDto,
     @CurrentUser() currentUser: AuthenticatedUserContext,
   ): Promise<JournalEntryDetail> {
-    return this.journalEntriesService.updateEntry(
-      id,
-      dto,
-      currentUser.claims.sub,
-    );
+    return this.journalEntriesService.updateEntry(id, dto, currentUser);
   }
 
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermission('acc.journal-entry.create', { scope: 'tenant' })
-  deleteEntry(@Param('id', ParseUUIDPipe) id: string): Promise<void> {
-    return this.journalEntriesService.deleteEntry(id);
+  @RequirePermission('acc.journal-entry.create', { scope: 'any' })
+  deleteEntry(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() currentUser: AuthenticatedUserContext,
+  ): Promise<void> {
+    return this.journalEntriesService.deleteEntry(id, currentUser);
   }
 
   @Post(':id/actions/submit')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission('acc.journal-entry.create', { scope: 'tenant' })
+  @RequirePermission('acc.journal-entry.create', { scope: 'any' })
   submitEntry(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() currentUser: AuthenticatedUserContext,
   ): Promise<JournalEntryDetail> {
-    return this.journalEntriesService.submitEntry(id, currentUser.claims.sub);
+    return this.journalEntriesService.submitEntry(id, currentUser);
   }
 
   @Post(':id/actions/approve')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission('acc.journal-entry.approve', { scope: 'tenant' })
+  @RequirePermission('acc.journal-entry.approve', { scope: 'any' })
   approveEntry(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() currentUser: AuthenticatedUserContext,
   ): Promise<JournalEntryDetail> {
-    return this.journalEntriesService.approveEntry(id, currentUser.claims.sub);
+    return this.journalEntriesService.approveEntry(id, currentUser);
   }
 
   @Post(':id/actions/reject')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission('acc.journal-entry.approve', { scope: 'tenant' })
+  @RequirePermission('acc.journal-entry.approve', { scope: 'any' })
   rejectEntry(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: RejectJournalEntryDto,
     @CurrentUser() currentUser: AuthenticatedUserContext,
   ): Promise<JournalEntryDetail> {
-    return this.journalEntriesService.rejectEntry(
-      id,
-      dto,
-      currentUser.claims.sub,
-    );
+    return this.journalEntriesService.rejectEntry(id, dto, currentUser);
   }
 
   @Post(':id/actions/reverse')
-  @RequirePermission('acc.journal-entry.void', { scope: 'tenant' })
+  @RequirePermission('acc.journal-entry.void', { scope: 'any' })
   reverseEntry(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ReverseJournalEntryDto,
     @CurrentUser() currentUser: AuthenticatedUserContext,
   ): Promise<JournalEntryDetail> {
-    return this.journalEntriesService.reverseEntry(
-      id,
-      dto,
-      currentUser.claims.sub,
-    );
+    return this.journalEntriesService.reverseEntry(id, dto, currentUser);
   }
 }

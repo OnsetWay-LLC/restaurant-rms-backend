@@ -102,6 +102,17 @@ export class TaxRepository {
     );
   }
 
+  /*
+   * The channels a branch sells on (branches.sales_channels).
+   */
+  async branchSalesChannels(id: string): Promise<string[]> {
+    const row = await first<{ sales_channels: string[] | null }>(
+      this.knex.from(`${S}.branches`).select('sales_channels').where({ id }),
+    );
+
+    return row?.sales_channels ?? [];
+  }
+
   findHeadOffice(): Promise<BranchRow | undefined> {
     return first(
       this.knex
@@ -159,6 +170,21 @@ export class TaxRepository {
         .from(`${S}.tax_branch_config`)
         .select('*')
         .where({ branch_id: branchId }),
+    );
+  }
+
+  /* The other branch that already owns this tax / commercial number. */
+  async findRegistrationOwner(
+    field: 'tax_registration_number' | 'commercial_registration_number',
+    value: string,
+    exceptBranchId: string,
+  ): Promise<{ branch_id: string } | undefined> {
+    return first<{ branch_id: string }>(
+      this.knex
+        .from(`${S}.tax_branch_config`)
+        .select('branch_id')
+        .where(field, value)
+        .whereNot('branch_id', exceptBranchId),
     );
   }
 
