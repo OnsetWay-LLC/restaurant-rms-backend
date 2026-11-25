@@ -20,6 +20,8 @@ import { TaxGroupLookupService } from '../tax/tax-group-lookup.service';
 
 import { MenuCombosRepository } from './menu-combos.repository';
 import { MenuConfigRepository } from './menu-config.repository';
+import { SALES_CHANNELS } from './menu-config.types';
+import { normalizeChannels } from './menu-extras.helpers';
 import { removeMenuImage, saveMenuImage } from './menu-image-storage';
 import { MenuLocaleService } from './menu-locale.service';
 import type { MenuSettings } from './menu-locale.service';
@@ -185,6 +187,17 @@ export class MenuItemsService {
       dto.descriptions,
       { field: 'descriptions', required: false, maxLength: 500 },
     );
+    const badges = this.locale.mergeTranslations(
+      settings,
+      {},
+      dto.badge_label,
+      dto.badge_labels,
+      { field: 'badge_labels', required: false, maxLength: 40 },
+    );
+    const channels =
+      dto.channels === undefined
+        ? [...SALES_CHANNELS]
+        : normalizeChannels(dto.channels);
     const currencyPrices = this.locale.mergeCurrencyPrices(
       settings,
       {},
@@ -215,7 +228,10 @@ export class MenuItemsService {
           status,
           sort_order: dto.sort_order ?? 0,
           is_featured: dto.is_featured ?? false,
-          badge_label: dto.badge_label?.trim() || null,
+          badge_label: badges?.primary ?? null,
+          badge_labels: badges?.map ?? {},
+          channels,
+          builder: dto.builder ?? null,
           archived_at: status === 'archived' ? new Date() : null,
           created_by: actorUserId,
         });
@@ -279,8 +295,23 @@ export class MenuItemsService {
       );
     if (dto.sort_order !== undefined) data.sort_order = dto.sort_order;
     if (dto.is_featured !== undefined) data.is_featured = dto.is_featured;
-    if (dto.badge_label !== undefined)
-      data.badge_label = dto.badge_label?.trim() || null;
+
+    const badges = this.locale.mergeTranslations(
+      settings,
+      item.badge_labels,
+      dto.badge_label,
+      dto.badge_labels,
+      { field: 'badge_labels', required: false, maxLength: 40 },
+    );
+
+    if (badges) {
+      data.badge_label = badges.primary;
+      data.badge_labels = badges.map;
+    }
+
+    if (dto.channels !== undefined)
+      data.channels = normalizeChannels(dto.channels);
+    if (dto.builder !== undefined) data.builder = dto.builder;
 
     const categoryId = dto.category_id ?? item.category_id;
     const category = await this.loadCategory(categoryId);

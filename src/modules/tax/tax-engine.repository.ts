@@ -7,6 +7,7 @@ import type {
   CalculationLogDetail,
   CalculationLogRow,
 } from './tax-engine.types';
+import type { SpecialRule } from './special-tax';
 import type { TaxGroup } from './tax.types';
 
 const S = 'app';
@@ -198,6 +199,63 @@ export class TaxEngineRepository {
     );
 
     return new Set(result.rows.map((row) => row.combo_id));
+  }
+
+  /*
+   * X5: the special tax rule of each tagged menu item on a date (the tags
+   * and dated rates of the tax return setup). `rate` is null when the group
+   * has no rate on that day, so the engine can refuse instead of dropping
+   * the tax silently.
+   */
+  async specialRulesFor(
+    itemIds: string[],
+    country: string,
+    on: string,
+  ): Promise<
+    Map<
+      string,
+      {
+        group_code: string;
+        calc_method: SpecialRule['calc_method'];
+        rate: string | null;
+      }
+    >
+  > {
+    if (itemIds.length === 0) return new Map();
+
+    const result = await this.knex.raw<{
+      rows: {
+        item_id: string;
+        group_code: string;
+        calc_method: SpecialRule['calc_method'];
+        rate: string | null;
+      }[];
+    }>(
+      `SELECT t.item_id::text AS item_id, g.code AS group_code, g.calc_method,
+              r.rate_value::text AS rate
+         FROM ${S}.tax_special_item_tags t
+         JOIN ${S}.tax_special_groups g
+           ON g.id = t.special_group_id AND g.is_active AND g.country_code = ?
+         LEFT JOIN LATERAL (
+           SELECT rate_value FROM ${S}.tax_special_group_rates
+            WHERE group_id = g.id AND cancelled_at IS NULL AND effective_from <= ?::date
+              AND (effective_to IS NULL OR effective_to >= ?::date)
+            ORDER BY effective_from DESC LIMIT 1
+         ) r ON true
+        WHERE t.scope = 'menu_item' AND t.item_id = ANY (?::uuid[])`,
+      [country, on, on, itemIds],
+    );
+
+    return new Map(
+      result.rows.map((row) => [
+        row.item_id,
+        {
+          group_code: row.group_code,
+          calc_method: row.calc_method,
+          rate: row.rate,
+        },
+      ]),
+    );
   }
 
   async insertLog(

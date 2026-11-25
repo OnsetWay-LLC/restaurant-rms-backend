@@ -308,6 +308,32 @@ export class GoodsReceiptsRepository {
     return result.rows;
   }
 
+  /* the journal entries posted for the stock movements of a receipt */
+  async findJournalEntries(
+    receiptId: string,
+  ): Promise<{ id: string; entry_number: string; status: string }[]> {
+    const result = await this.db.raw<{
+      rows: { id: string; entry_number: string; status: string }[];
+    }>(
+      `SELECT DISTINCT e.id, e.entry_number, e.status
+         FROM ${APP}.acc_journal_entries e
+         JOIN ${APP}.inv_stock_movements m
+           ON m.movement_group_id::text = e.source_event_id::text
+         JOIN ${APP}.pur_goods_receipt_lines l
+           ON l.movement_group_id = COALESCE(
+                (SELECT o.movement_group_id
+                   FROM ${APP}.inv_stock_movements o
+                  WHERE o.id = m.reversed_movement_id),
+                m.movement_group_id)
+        WHERE e.source_module = 'INV'
+          AND l.receipt_id = ?
+        ORDER BY e.entry_number`,
+      [receiptId],
+    );
+
+    return result.rows;
+  }
+
   async replaceLines(
     trx: Knex.Transaction,
     receiptId: string,

@@ -1,11 +1,14 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { Knex } from 'knex';
 
+import { NtfChannelsService } from './channels/ntf-channels.service';
+import { NtfDeliveryService } from './channels/ntf-delivery.service';
+import type { NewDelivery } from './channels/ntf-delivery.service';
 import { isLockedType, NOTIFICATION_TYPES } from './notification-types';
 import { NotificationsStreamBus } from './notifications-stream.bus';
 import type { StreamSignal } from './notifications-stream.bus';
 import { NotificationsRepository } from './notifications.repository';
-import type { NotifyInput } from './notifications.types';
+import type { NotifyInput, NotifyResult } from './notifications.types';
 
 type Db = Knex | Knex.Transaction;
 
@@ -32,13 +35,15 @@ export class NotificationsService {
   constructor(
     private readonly repository: NotificationsRepository,
     private readonly bus: NotificationsStreamBus,
+    private readonly channels: NtfChannelsService,
+    private readonly deliveries: NtfDeliveryService,
   ) {}
 
   get knex(): Knex {
     return this.repository.knex;
   }
 
-  async notify(db: Db, input: NotifyInput): Promise<void> {
+  async notify(db: Db, input: NotifyInput): Promise<NotifyResult> {
     const def = NOTIFICATION_TYPES[input.type];
 
     if (!def) {
@@ -69,7 +74,14 @@ export class NotificationsService {
     for (const id of input.excludeUserIds ?? []) {
       if (id) users.delete(id);
     }
-    if (users.size === 0) return;
+    const result: NotifyResult = {
+      notification_id: null,
+      in_app: 0,
+      email: { queued: 0, skipped: 0 },
+      push: { queued: 0, skipped: 0 },
+    };
+
+    if (users.size === 0) return result;
 
     const locked = isLockedType(input.type);
     const preferences = new Map(
@@ -78,18 +90,44 @@ export class NotificationsService {
         row,
       ]),
     );
-    const receivers = [...users].filter((userId) => {
-      if (locked) return true;
+    /* a muted type reaches nobody on any channel (the locked types cannot be muted) */
+    const unmuted = [...users].filter(
+      (userId) =>
+        locked || !preferences.get(userId)?.muted_types.includes(input.type),
+    );
+    const inAppWanted = input.deliver?.in_app !== false;
+    const receivers = inAppWanted
+      ? unmuted.filter((userId) => {
+          if (locked) return true;
 
-      const pref = preferences.get(userId);
+          const pref = preferences.get(userId);
 
-      if (!pref) return true;
-      if (pref.muted_types.includes(input.type)) return false;
+          if (!pref) return true;
 
-      return pref.categories[def.category]?.in_app !== false;
-    });
+          return pref.categories[def.category]?.in_app !== false;
+        })
+      : [];
+    const readiness = await this.channels.readiness();
+    const queue: NewDelivery[] = [];
+    const wants = (
+      userId: string,
+      channel: 'email' | 'push',
+    ): { want: boolean; forced: boolean } => {
+      const forced = input.deliver?.[channel] === true;
+      const chosen =
+        preferences.get(userId)?.categories[def.category]?.[channel] === true;
 
-    if (receivers.length === 0) return;
+      return { want: forced || chosen, forced };
+    };
+
+    if (
+      receivers.length === 0 &&
+      !unmuted.some(
+        (userId) => wants(userId, 'email').want || wants(userId, 'push').want,
+      )
+    ) {
+      return result;
+    }
 
     const notificationId = await this.repository.insertNotification(db, {
       type: input.type,
@@ -105,7 +143,39 @@ export class NotificationsService {
       dedupe_key: input.dedupeKey ?? null,
     });
 
-    if (!notificationId) return;
+    if (!notificationId) return result;
+
+    result.notification_id = notificationId;
+    result.in_app = receivers.length;
+
+    for (const userId of unmuted) {
+      for (const channel of ['email', 'push'] as const) {
+        const choice = wants(userId, channel);
+
+        if (!choice.want) continue;
+
+        if (readiness[channel]) {
+          queue.push({
+            notification_id: notificationId,
+            user_id: userId,
+            channel,
+            status: 'pending',
+          });
+          result[channel].queued += 1;
+        } else if (choice.forced) {
+          queue.push({
+            notification_id: notificationId,
+            user_id: userId,
+            channel,
+            status: 'skipped',
+            last_error: 'CHANNEL_NOT_CONFIGURED',
+          });
+          result[channel].skipped += 1;
+        }
+      }
+    }
+
+    await this.deliveries.enqueue(db, queue);
 
     const fresh: Record<string, unknown>[] = [];
     const signals: StreamSignal[] = [];
@@ -134,19 +204,25 @@ export class NotificationsService {
     }
 
     this.bus.publishAfterCommit(db, signals);
+
+    return result;
   }
 
   /*
    * For events outside a transaction: a notification problem never
-   * breaks the action itself.
+   * breaks the action itself. Returns what was done (null = it failed).
    */
-  async notifySafe(input: NotifyInput): Promise<void> {
+  async notifySafe(input: NotifyInput): Promise<NotifyResult | null> {
     try {
-      await this.repository.knex.transaction((trx) => this.notify(trx, input));
+      return await this.repository.knex.transaction((trx) =>
+        this.notify(trx, input),
+      );
     } catch (error) {
       this.logger.error(
         `Notification ${input.type} failed: ${(error as Error).message}`,
       );
+
+      return null;
     }
   }
 

@@ -17,7 +17,8 @@ export const ADVANCE_STATUSES: AdvanceStatus[] = [
   'cancelled',
 ];
 
-export type PlanType = 'installments' | 'single_payment' | 'manual_cash';
+export type PlanType =
+  'installments' | 'single_payment' | 'manual_cash' | 'percent_salary';
 
 export interface AdvanceRequest {
   id: string;
@@ -31,6 +32,13 @@ export interface AdvanceRequest {
   plan_type: PlanType | null;
   installments_count: number | null;
   first_due_month: string | null;
+  percent_of_salary: string | null;
+  percentage_base: 'gross' | 'net' | null;
+  eligibility_status: string | null;
+  eligibility_reasons: unknown;
+  eligibility_override_reason: string | null;
+  eligibility_override_by: string | null;
+  eligibility_override_at: Date | null;
   remaining_balance: string;
   manager_decided_by: string | null;
   manager_decided_at: Date | null;
@@ -110,4 +118,8 @@ export interface DueInstallment {
   installment_number: number;
   due_month: string;
   outstanding: string;
+  /* FR-ADV-006: set for a "percent of salary" advance */
+  percent_of_salary: string | null;
+  percentage_base: 'gross' | 'net' | null;
+  advance_remaining: string;
 }

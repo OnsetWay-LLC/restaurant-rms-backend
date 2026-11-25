@@ -9,8 +9,12 @@ import {
   Patch,
   Post,
   Query,
+  Res,
+  StreamableFile,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
+import { createReadStream } from 'node:fs';
 
 import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
 import type { DataScope } from '../../../auth/authorization/data-scope';
@@ -29,6 +33,7 @@ import {
   RecordRfqQuoteDto,
 } from './dto/record-rfq-quote.dto';
 import { UpdateRfqDto } from './dto/update-rfq.dto';
+import { RfqAttachmentsService } from './rfq-attachments.service';
 import { RfqInvitationsService } from './rfq-invitations.service';
 import { RfqsService } from './rfqs.service';
 import type { PaginatedRfqs, RfqComparison, RfqView } from './rfqs.types';
@@ -42,6 +47,7 @@ export class RfqsController {
   constructor(
     private readonly rfqs: RfqsService,
     private readonly invitations: RfqInvitationsService,
+    private readonly attachments: RfqAttachmentsService,
   ) {}
 
   @Get()
@@ -51,6 +57,32 @@ export class RfqsController {
     @CurrentDataScope() scope: DataScope,
   ): Promise<PaginatedRfqs> {
     return this.rfqs.list(query, scope);
+  }
+
+  /* a supplier's attached file — always downloaded as an attachment */
+  @Get(':id/attachments/:attachmentId/download')
+  @RequirePermission('pur.rfq.view', { scope: 'any' })
+  async download(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('attachmentId', ParseUUIDPipe) attachmentId: string,
+    @CurrentDataScope() scope: DataScope,
+    @CurrentUser() currentUser: AuthenticatedUserContext,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<StreamableFile> {
+    const file = await this.attachments.prepareDownload(
+      id,
+      attachmentId,
+      scope,
+      currentUser.claims.sub,
+    );
+
+    response.set({
+      'Content-Type': file.mime,
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+      'X-Content-Type-Options': 'nosniff',
+    });
+
+    return new StreamableFile(createReadStream(file.path));
   }
 
   @Get(':id')

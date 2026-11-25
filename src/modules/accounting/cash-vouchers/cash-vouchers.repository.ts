@@ -24,6 +24,8 @@ interface ViewRow {
   reference: string | null;
   description: string | null;
   journal_entry_id: string;
+  source_return_id: string | null;
+  debit_note_id: string | null;
   created_by: string | null;
   created_at: Date;
   cash_id: string;
@@ -78,6 +80,8 @@ function toView(row: ViewRow): CashVoucherView {
     description: row.description,
     status: row.entry_status === 'reversed' ? 'voided' : 'posted',
     journal_entry_id: row.journal_entry_id,
+    source_return_id: row.source_return_id,
+    debit_note_id: row.debit_note_id,
     journal_entry_number: row.entry_number,
     void_reason: row.reversal_reason,
     voided_at: row.reversed_at,
@@ -240,6 +244,8 @@ export class CashVouchersRepository {
         'v.reference',
         'v.description',
         'v.journal_entry_id',
+        'v.source_return_id',
+        'v.debit_note_id',
         'v.created_by',
         'v.created_at',
         'ca.id as cash_id',

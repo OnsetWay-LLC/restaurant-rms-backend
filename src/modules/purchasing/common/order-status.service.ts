@@ -31,6 +31,12 @@ export class PurchaseOrderStatusService {
     orderId: string,
     actorUserId: string | null,
   ): Promise<string> {
+    /* FOR UPDATE is not allowed together with GROUP BY: lock first */
+    await trx.raw(
+      `SELECT id FROM ${APP}.pur_purchase_orders WHERE id = ? FOR UPDATE`,
+      [orderId],
+    );
+
     const result = await trx.raw<{ rows: OrderProgressRow[] }>(
       `
       SELECT o.status, o.sent_at,
@@ -42,7 +48,6 @@ export class PurchaseOrderStatusService {
         LEFT JOIN ${APP}.pur_purchase_order_lines l ON l.order_id = o.id
        WHERE o.id = ?
        GROUP BY o.id
-       FOR UPDATE OF o
       `,
       [orderId],
     );

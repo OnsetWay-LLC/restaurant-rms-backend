@@ -91,7 +91,9 @@ export class InvoiceMatchService {
         .minus(receiptLine.qty_returned)
         .minus(invoicedBefore)
         .minus(consumed);
-      const qty = new Decimal(line.qty);
+      /* the received quantity covers the paid and the free goods */
+      const paidQty = new Decimal(line.qty);
+      const qty = paidQty.plus(line.free_qty);
       const allowedExcess = available.abs().times(qtyTolerance).dividedBy(100);
       const qtyVariance = qty.minus(available);
       const qtyOk = qtyVariance.lte(allowedExcess);
@@ -107,7 +109,7 @@ export class InvoiceMatchService {
         : price.minus(reference).dividedBy(reference).times(100);
       const pctRounded = pct.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
       /* FR-PUR-011 — within the percentage OR the fixed amount of the line */
-      const amountDiff = price.minus(reference).abs().times(qty);
+      const amountDiff = price.minus(reference).abs().times(paidQty);
       const priceOk =
         pct.abs().lte(priceTolerance) ||
         (amountTolerance.gt(0) && amountDiff.lte(amountTolerance));

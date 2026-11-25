@@ -4,9 +4,12 @@ import {
   InternalServerErrorException,
 } from '@nestjs/common';
 
+import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
+
 import type { UpdateInventorySettingsDto } from './dto/update-inventory-settings.dto';
 
 import { InventorySettingsRepository } from './inventory-settings.repository';
+import { assertOwnerForNegativeStock } from './negative-stock-guard';
 
 import type {
   InventorySettings,
@@ -38,15 +41,21 @@ export class InventorySettingsService {
   async updateSettings(
     dto: UpdateInventorySettingsDto,
     actorUserId: string,
+    user: AuthenticatedUserContext,
   ): Promise<InventorySettings> {
     const changes: UpdateInventorySettingsRecord = {};
 
     if (dto.allow_negative_stock !== undefined) {
+      assertOwnerForNegativeStock(user);
       changes.allow_negative_stock = dto.allow_negative_stock;
     }
 
     if (dto.near_expiry_alert_days !== undefined) {
       changes.near_expiry_alert_days = dto.near_expiry_alert_days;
+    }
+
+    if (dto.auto_voucher_for_movements !== undefined) {
+      changes.auto_voucher_for_movements = dto.auto_voucher_for_movements;
     }
 
     if (Object.keys(changes).length === 0) {

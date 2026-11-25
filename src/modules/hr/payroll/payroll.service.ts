@@ -14,8 +14,13 @@ import { BooksService } from '../../accounting/books/books.service';
 import { FiscalService } from '../../accounting/fiscal/fiscal.service';
 import { PostingService } from '../../accounting/journal-entries/posting.service';
 import { MappingsService } from '../../accounting/mappings/mappings.service';
+import type { RuleGroup } from '../../accounting/posting-rules/posting-rules.service';
+import { RulePostingService } from '../../accounting/posting-rules/rule-posting.service';
+import { ActivationGuardService } from '../../glue/activation-guard.service';
 import { AdvanceDeductionsService } from '../advances/advance-deductions.service';
 import type { DueInstallment } from '../advances/advances.types';
+import { applyDueContractSalaries } from '../contracts/contracts.repository';
+import { TipDistributionsService } from '../tips/tip-distributions.service';
 
 import { CreatePayrollRunDto } from './dto/create-payroll-run.dto';
 import { LinesQueryDto } from './dto/lines-query.dto';
@@ -28,6 +33,7 @@ import type {
   PayrollEmployeeRow,
   PayrollLineView,
   PayrollRun,
+  PayrollSkippedEmployee,
 } from './payroll.types';
 
 const ZERO = new Decimal(0);
@@ -99,6 +105,9 @@ export class PayrollService {
     private readonly fiscalService: FiscalService,
     private readonly advanceDeductions: AdvanceDeductionsService,
     private readonly notifications: NotificationsService,
+    private readonly tipDistributions: TipDistributionsService,
+    private readonly rulePosting: RulePostingService,
+    private readonly activationGuard: ActivationGuardService,
   ) {}
 
   async create(
@@ -117,6 +126,8 @@ export class PayrollService {
     }
 
     assertBranchInScope(scope, headOffice.id);
+    /* Z1_GLUE: the payroll is run by the head office; refused when its HRM module is not active (enforce_activation) */
+    await this.activationGuard.assert(headOffice.id, 'HRM');
 
     const monthStart = `${dto.period}-01`;
 
@@ -205,12 +216,14 @@ export class PayrollService {
     run: PayrollRun;
     lines_calculated: number;
     warnings: { employee_id: string; employee_code: string; code: string }[];
+    skipped: PayrollSkippedEmployee[];
   }> {
     const warnings: {
       employee_id: string;
       employee_code: string;
       code: string;
     }[] = [];
+    let skipped: PayrollSkippedEmployee[] = [];
 
     await this.payrollRepository.knex.transaction(async (trx) => {
       const run = await this.lockRun(trx, id);
@@ -233,7 +246,10 @@ export class PayrollService {
         });
       }
 
-      const employees = await this.payrollRepository.listPayrollEmployees(
+      /* G1: a renewal that started meanwhile changes the salary before it is read */
+      await applyDueContractSalaries(trx);
+
+      const allEmployees = await this.payrollRepository.listPayrollEmployees(
         trx,
         start,
         end,
@@ -247,25 +263,39 @@ export class PayrollService {
 
       /*
        * BR-HRM-06 — the approved monthly sheet is the only source.
+       * G1: an employee without an approved sheet is skipped (and listed in
+       * `skipped`); the run is made for the others. Nobody approved at all:
+       * nothing to run, so the old error stays.
        */
-      const notApproved = employees.filter(
+      const notApproved = allEmployees.filter(
         (employee) => sheets.get(employee.id)?.status !== 'approved',
       );
 
-      if (notApproved.length > 0) {
+      skipped = notApproved.map((employee) => ({
+        employee_id: employee.id,
+        employee_code: employee.employee_code,
+        full_name: employee.full_name,
+        branch_id: employee.branch_id,
+        sheet_status: sheets.get(employee.id)?.status ?? 'missing',
+        reason: 'ATTENDANCE_NOT_APPROVED',
+      }));
+
+      if (
+        allEmployees.length > 0 &&
+        notApproved.length === allEmployees.length
+      ) {
         throw new UnprocessableEntityException({
           code: 'ATTENDANCE_NOT_APPROVED',
           message:
             'Approve the monthly attendance sheets of these employees first.',
-          employees: notApproved.map((employee) => ({
-            employee_id: employee.id,
-            employee_code: employee.employee_code,
-            full_name: employee.full_name,
-            branch_id: employee.branch_id,
-            sheet_status: sheets.get(employee.id)?.status ?? 'missing',
-          })),
+          employees: skipped,
         });
       }
+
+      const skippedIds = new Set(notApproved.map((employee) => employee.id));
+      const employees = allEmployees.filter(
+        (employee) => !skippedIds.has(employee.id),
+      );
 
       const deductions = await this.payrollRepository.listPendingDeductions(
         trx,
@@ -276,6 +306,11 @@ export class PayrollService {
         start,
       );
       const dueAdvances = await this.advanceDeductions.listDue(trx, start);
+      /* FR-HRM-018: approved tip / service-charge shares of this month */
+      const tipShares = await this.tipDistributions.listApprovedForMonth(
+        trx,
+        start,
+      );
       const allowances = new Map(
         (
           await this.payrollRepository.listContractAllowances(trx, start, end)
@@ -319,6 +354,7 @@ export class PayrollService {
           advances: dueAdvances.filter(
             (row) => row.employee_id === employee.id,
           ),
+          tips: tipShares.filter((row) => row.employee_id === employee.id),
         });
 
         for (const code of line.warnings) {
@@ -366,7 +402,7 @@ export class PayrollService {
 
     const run = await this.getRun(id);
 
-    return { run, lines_calculated: run.employee_count, warnings };
+    return { run, lines_calculated: run.employee_count, warnings, skipped };
   }
 
   async submit(id: string, actorUserId: string): Promise<PayrollRun> {
@@ -466,6 +502,18 @@ export class PayrollService {
       /*
        * FR-HRM-013 — advance installments actually deducted.
        */
+      await this.tipDistributions.markApplied(
+        trx,
+        id,
+        lines.flatMap((line) =>
+          line.components
+            .filter(
+              (component) => component.code === 'tips' && component.source_id,
+            )
+            .map((component) => component.source_id as string),
+        ),
+      );
+
       await this.advanceDeductions.apply(
         trx,
         id,
@@ -696,6 +744,7 @@ export class PayrollService {
         is_recurring: boolean;
       }[];
       advances: DueInstallment[];
+      tips: { id: string; amount: string }[];
     },
   ) {
     const warnings: string[] = [];
@@ -799,7 +848,30 @@ export class PayrollService {
       });
     }
 
-    const earnings = base.plus(allowances).plus(overtime).plus(bonus);
+    /*
+     * FR-HRM-018 — tips / service charge: a separate earning, outside the
+     * social security base.
+     */
+    let tipsTotal = ZERO;
+
+    for (const share of input.tips) {
+      const amount = new Decimal(share.amount);
+
+      tipsTotal = tipsTotal.plus(amount);
+      components.push({
+        code: 'tips',
+        type: 'earning',
+        label: 'Tips and service charge',
+        amount: money(amount),
+        source_id: share.id,
+      });
+    }
+
+    const earnings = base
+      .plus(allowances)
+      .plus(overtime)
+      .plus(bonus)
+      .plus(tipsTotal);
     const deductions = attendance.plus(penalty);
     const gross = earnings.minus(deductions);
 
@@ -839,10 +911,30 @@ export class PayrollService {
      * the next payroll takes it.
      */
     let advances = ZERO;
+    const percentTaken = new Set<string>();
 
     for (const due of input.advances) {
       const available = Decimal.max(ZERO, net.minus(advances));
-      const outstanding = new Decimal(due.outstanding);
+      let outstanding = new Decimal(due.outstanding);
+
+      /*
+       * FR-ADV-006 — "percent of salary" plan: one installment a month =
+       * percent of this month's gross (or net) pay, never more than the
+       * balance left.
+       */
+      if (due.percent_of_salary) {
+        if (percentTaken.has(due.advance_id)) continue;
+
+        percentTaken.add(due.advance_id);
+        outstanding = Decimal.min(
+          round(
+            (due.percentage_base === 'net' ? net : grossR)
+              .times(due.percent_of_salary)
+              .dividedBy(100),
+          ),
+          new Decimal(due.advance_remaining),
+        );
+      }
       const take = Decimal.min(outstanding, available);
 
       if (take.lessThan(outstanding)) {
@@ -930,6 +1022,7 @@ export class PayrollService {
         advances: Decimal;
         net: Decimal;
         penalty: Decimal;
+        tips: Decimal;
       }
     >();
 
@@ -940,6 +1033,7 @@ export class PayrollService {
         advances: ZERO,
         net: ZERO,
         penalty: ZERO,
+        tips: ZERO,
       };
 
       byBranch.set(line.branch_id, {
@@ -948,6 +1042,9 @@ export class PayrollService {
         advances: totals.advances.plus(line.advance_deduction_amount),
         net: totals.net.plus(line.net_pay),
         penalty: totals.penalty.plus(line.penalty_amount),
+        tips: line.components
+          .filter((component) => component.code === 'tips')
+          .reduce((sum, component) => sum.plus(component.amount), totals.tips),
       });
     }
 
@@ -977,9 +1074,31 @@ export class PayrollService {
             trx,
           )
         : null;
-      const expense = penaltyAccountId
-        ? totals.expense.plus(totals.penalty)
-        : totals.expense;
+      /*
+       * FR-HRM-018 — the tips were collected from customers into tips
+       * payable (POS), so paying them out clears that liability instead of
+       * being a salaries expense. Without the mapping they stay in expense.
+       */
+      const tipsAccountId = totals.tips.greaterThan(0)
+        ? await this.mappingsService.findAccountId(
+            'tips_payable',
+            branchId,
+            trx,
+          )
+        : null;
+      const tipsDebit = tipsAccountId ? totals.tips : ZERO;
+      const expense = (
+        penaltyAccountId ? totals.expense.plus(totals.penalty) : totals.expense
+      ).minus(tipsDebit);
+
+      if (tipsAccountId && tipsDebit.greaterThan(0)) {
+        entryLines.push({
+          account_id: tipsAccountId,
+          branch_id: branchId,
+          debit: money(tipsDebit),
+          description: `Tips paid ${period}`,
+        });
+      }
 
       if (penaltyAccountId) {
         entryLines.push({
@@ -1045,20 +1164,109 @@ export class PayrollService {
 
     if (entryLines.length < 2) return null;
 
-    const entry = await this.postingService.postEntry(
-      trx,
-      {
-        entry_date: monthEnd(run.period_month),
-        entry_type: 'payroll',
-        description: `Payroll ${period}`,
-        source_module: 'HRM',
-        source_event_id: run.id,
-        /* ACC-FX: salaries are in the branch currency */
-        amounts_in: 'branch_currency',
-        lines: entryLines,
-      },
-      actorUserId,
-    );
+    /*
+     * Z1_GLUE: a single-branch restaurant (the only branch is the mother) may
+     * post the run through a configurable rule (event hr.payroll, switch
+     * posting_rules_enabled). X1_REMAINING: several branches use the same rule
+     * per branch (groups); no matching rule = the fixed lines.
+     */
+    let byRule: Awaited<ReturnType<RulePostingService['tryPost']>> = null;
+
+    if (byBranch.size === 1) {
+      for (const [onlyBranchId, only] of byBranch) {
+        if (onlyBranchId !== motherId) continue;
+
+        byRule = await this.rulePosting.tryPost(
+          trx,
+          {
+            event_key: 'hr.payroll',
+            book_branch_id: motherId,
+            entry_date: monthEnd(run.period_month),
+            entry_type: 'payroll',
+            description: `Payroll ${period}`,
+            source_module: 'HRM',
+            source_event_id: run.id,
+            amounts: {
+              expense: money(only.expense),
+              social_security: money(only.ss),
+              advances: money(only.advances),
+              net: money(only.net),
+              penalty: money(only.penalty),
+              tips: money(only.tips),
+            },
+            line_branch_id: onlyBranchId,
+          },
+          actorUserId,
+        );
+      }
+    } else if (byBranch.size > 1) {
+      /*
+       * X1_REMAINING: a run over several branches goes through the same rule,
+       * one group per branch. The books of the keys mirror the fixed lines
+       * above: expense / penalty income in the expense book of the branch,
+       * social security and net salaries payable in the mother, advances and
+       * tips payable in the branch.
+       */
+      const groups: RuleGroup[] = [];
+
+      for (const [groupBranchId, group] of byBranch) {
+        const expenseBook =
+          settings.payroll_posting_mode === 'mother' ? motherId : groupBranchId;
+
+        groups.push({
+          amounts: {
+            expense: money(group.expense),
+            social_security: money(group.ss),
+            advances: money(group.advances),
+            net: money(group.net),
+            penalty: money(group.penalty),
+            tips: money(group.tips),
+          },
+          default_book_id: groupBranchId,
+          line_branch_id: groupBranchId,
+          key_books: {
+            salaries_expense: expenseBook,
+            employee_penalty_income: expenseBook,
+            social_security_payable: motherId,
+            salaries_payable: motherId,
+            employee_advances: groupBranchId,
+            tips_payable: groupBranchId,
+          },
+        });
+      }
+
+      byRule = await this.rulePosting.tryPostGroups(
+        trx,
+        {
+          event_key: 'hr.payroll',
+          rule_book_branch_id: motherId,
+          entry_date: monthEnd(run.period_month),
+          entry_type: 'payroll',
+          description: `Payroll ${period}`,
+          source_module: 'HRM',
+          source_event_id: run.id,
+          groups,
+        },
+        actorUserId,
+      );
+    }
+
+    const entry =
+      byRule ??
+      (await this.postingService.postEntry(
+        trx,
+        {
+          entry_date: monthEnd(run.period_month),
+          entry_type: 'payroll',
+          description: `Payroll ${period}`,
+          source_module: 'HRM',
+          source_event_id: run.id,
+          /* ACC-FX: salaries are in the branch currency */
+          amounts_in: 'branch_currency',
+          lines: entryLines,
+        },
+        actorUserId,
+      ));
 
     return entry.id;
   }

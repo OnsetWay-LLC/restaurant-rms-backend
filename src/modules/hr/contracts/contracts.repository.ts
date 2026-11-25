@@ -16,6 +16,32 @@ import type {
 const APP_SCHEMA = 'app';
 const TABLE_NAME = 'hr_contracts';
 
+/*
+ * G1 — a renewal that starts in the future changes the employee's base salary
+ * only when it starts (salary_applied_at stays empty until then). Safe to
+ * call often; the payroll calls it before it reads the salaries.
+ */
+export async function applyDueContractSalaries(
+  db: Knex | Knex.Transaction,
+): Promise<void> {
+  await db.raw(
+    `UPDATE ${APP_SCHEMA}.hr_employees e
+        SET base_salary = c.base_salary, updated_at = now()
+       FROM ${APP_SCHEMA}.${TABLE_NAME} c
+      WHERE c.employee_id = e.id
+        AND c.status = 'active'
+        AND c.salary_applied_at IS NULL
+        AND c.start_date <= current_date`,
+  );
+  await db.raw(
+    `UPDATE ${APP_SCHEMA}.${TABLE_NAME}
+        SET salary_applied_at = now()
+      WHERE status = 'active'
+        AND salary_applied_at IS NULL
+        AND start_date <= current_date`,
+  );
+}
+
 export interface ExpiringContractFilters {
   within_days: number;
   branch_id?: string;
@@ -58,6 +84,7 @@ export class ContractsRepository {
    * expired. No scheduler yet: run before every read / write.
    */
   async expireDue(): Promise<void> {
+    await applyDueContractSalaries(this.knex);
     await this.knex(TABLE_NAME)
       .withSchema(APP_SCHEMA)
       .where({ status: 'active' })
@@ -135,7 +162,15 @@ export class ContractsRepository {
     employeeId: string,
     baseSalary: string,
     actorUserId: string,
+    contractId?: string,
   ): Promise<void> {
+    if (contractId) {
+      await trx(TABLE_NAME)
+        .withSchema(APP_SCHEMA)
+        .where({ id: contractId })
+        .update({ salary_applied_at: this.knex.fn.now() });
+    }
+
     await trx('hr_employees')
       .withSchema(APP_SCHEMA)
       .where({ id: employeeId })

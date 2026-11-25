@@ -16,6 +16,12 @@ import {
  * unit_cost are required.
  */
 export class GoodsReceiptLineDto {
+  /* X4: a purchasing barcode instead of item_id / uom_id (resolved by the service) */
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  barcode?: string;
+
   @IsOptional()
   @IsUUID()
   order_line_id?: string;
@@ -76,4 +82,13 @@ export class GoodsReceiptLineDto {
   @IsString()
   @MaxLength(40)
   reject_reason_code?: string;
+
+  /*
+   * N1_PAY: weighed delivery - the reading from GET devices/scales/:id/weigh.
+   * accepted + rejected must match the weighed net (item tolerance) and the
+   * line unit must be a weight unit. Items marked require_scale need it.
+   */
+  @IsOptional()
+  @IsUUID()
+  scale_reading_id?: string;
 }

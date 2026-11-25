@@ -8,6 +8,9 @@ import { NotificationsModule } from '../../notifications/notifications.module';
 import { RestaurantModule } from '../../organization/restaurant/restaurant.module';
 
 import { AdvanceDeductionsService } from './advance-deductions.service';
+import { AdvanceExtrasController } from './advance-extras.controller';
+import { AdvanceFollowupService } from './advance-followup.service';
+import { AdvancePolicyService } from './advance-policy.service';
 import { AdvancesController } from './advances.controller';
 import { AdvancesRepository } from './advances.repository';
 import { AdvancesService } from './advances.service';
@@ -20,8 +23,14 @@ import { AdvancesService } from './advances.service';
     NotificationsModule,
     AccountingModule,
   ],
-  controllers: [AdvancesController],
-  providers: [AdvancesRepository, AdvancesService, AdvanceDeductionsService],
+  controllers: [AdvancesController, AdvanceExtrasController],
+  providers: [
+    AdvancesRepository,
+    AdvancesService,
+    AdvanceDeductionsService,
+    AdvancePolicyService,
+    AdvanceFollowupService,
+  ],
   exports: [AdvanceDeductionsService],
 })
 export class HrAdvancesModule {}

@@ -110,12 +110,14 @@ export class ContractsService {
         status: isPast ? 'expired' : 'active',
       });
 
-      if (!isPast) {
+      /* G1: a contract that starts later changes the salary on its start date */
+      if (!isPast && dto.start_date <= today()) {
         await this.contractsRepository.syncEmployeeSalary(
           trx,
           employeeId,
           created.base_salary,
           actorUserId,
+          created.id,
         );
       }
 
@@ -243,12 +245,14 @@ export class ContractsService {
           status: isPast ? 'expired' : 'active',
         });
 
-        if (!isPast) {
+        /* G1: the new salary applies from the new contract's start date, not before */
+        if (!isPast && dto.start_date <= today()) {
           await this.contractsRepository.syncEmployeeSalary(
             trx,
             employee.id,
             created.base_salary,
             actorUserId,
+            created.id,
           );
         }
 

@@ -5,6 +5,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import Decimal from 'decimal.js';
 import type { Knex } from 'knex';
 
 import type { AuthenticatedUserContext } from '../../auth/authenticated-user.types';
@@ -52,6 +53,12 @@ export const LEGACY_REJECT_PERMISSION: Record<ApprovalDocumentType, string> = {
   pur_invoice: 'pur.invoice.approve',
 };
 
+function toAmount(value: number | string | null | undefined): string | null {
+  return value === undefined || value === null
+    ? null
+    : new Decimal(value).toFixed(3);
+}
+
 interface LevelMatch {
   by: ApprovalMatchedBy;
   roleCode: string | null;
@@ -60,6 +67,51 @@ interface LevelMatch {
 interface SignOptions {
   /* the old rule blocked the requester (transfers); policies always do */
   forbidSelfInPermissionMode: boolean;
+}
+
+/*
+ * FR-TRF-004 / 005 — a module can tell the inbox (which only knows the
+ * pending rows) the value and the extra levels of one of its documents.
+ */
+export interface DocumentApprovalExtras {
+  amount?: string | null;
+  extraLevels?: ApprovalLevelRow[];
+}
+
+export type DocumentExtrasLoader = (
+  db: Db,
+  documentId: string,
+) => Promise<DocumentApprovalExtras>;
+
+/*
+ * FR-TRF-004 — a level with a value range applies when
+ * min_amount <= amount < max_amount (an open end = no limit).
+ */
+function levelAppliesToAmount(
+  level: ApprovalLevelRow,
+  amount: Decimal,
+): boolean {
+  if (
+    level.min_amount !== undefined &&
+    level.min_amount !== null &&
+    amount.lt(level.min_amount)
+  ) {
+    return false;
+  }
+
+  if (
+    level.max_amount !== undefined &&
+    level.max_amount !== null &&
+    amount.gte(level.max_amount)
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+function renumberLevels(levels: ApprovalLevelRow[]): ApprovalLevelRow[] {
+  return levels.map((level, index) => ({ ...level, level_no: index + 1 }));
 }
 
 /*
@@ -75,7 +127,19 @@ interface SignOptions {
  */
 @Injectable()
 export class ApprovalsService {
+  private readonly extrasLoaders = new Map<
+    ApprovalDocumentType,
+    DocumentExtrasLoader
+  >();
+
   constructor(private readonly repository: ApprovalsRepository) {}
+
+  registerExtrasLoader(
+    type: ApprovalDocumentType,
+    loader: DocumentExtrasLoader,
+  ): void {
+    this.extrasLoaders.set(type, loader);
+  }
 
   static actorFrom(user: AuthenticatedUserContext): ApprovalActor {
     return {
@@ -123,6 +187,66 @@ export class ApprovalsService {
   }
 
   /*
+   * FR-TRF-004 / 005 — the chain of ONE document: the policy levels whose
+   * value range contains doc.amount, then the levels the module added
+   * (doc.extraLevels). Without an amount range and without extra levels
+   * this is exactly resolve().
+   *
+   * Levels are renumbered 1..n, so decisions (level_no = position) keep
+   * working when a tier is skipped.
+   */
+  async resolveFor(db: Db, doc: ApprovalDocument): Promise<ResolvedPolicy> {
+    const base = await this.resolve(db, doc.type, doc.voucherTypeId);
+    const extras = doc.extraLevels ?? [];
+    const hasAmount = doc.amount !== undefined && doc.amount !== null;
+
+    let levels = base.levels;
+
+    if (base.mode === 'policy' && hasAmount) {
+      const amount = new Decimal(doc.amount ?? 0);
+
+      levels = base.levels.filter((level) =>
+        levelAppliesToAmount(level, amount),
+      );
+    }
+
+    if (extras.length === 0) {
+      if (levels.length === base.levels.length) {
+        return base;
+      }
+
+      return levels.length === 0
+        ? { mode: 'none', policy: base.policy, levels: [] }
+        : {
+            mode: 'policy',
+            policy: base.policy,
+            levels: renumberLevels(levels),
+          };
+    }
+
+    if (base.mode === 'permission') {
+      /* the module's old single-permission step stays the first level */
+      levels = [
+        {
+          id: 'legacy',
+          policy_id: '',
+          level_no: 1,
+          name: 'Standard approval',
+          role_codes: [],
+          user_ids: [],
+          permission_code: LEGACY_APPROVE_PERMISSION[doc.type],
+        },
+      ];
+    }
+
+    return {
+      mode: 'policy',
+      policy: base.policy,
+      levels: renumberLevels([...levels, ...extras]),
+    };
+  }
+
+  /*
    * true → the document must go through submit / approve before it
    * moves stock.
    */
@@ -146,7 +270,7 @@ export class ApprovalsService {
     reason: string | null,
     options: SignOptions,
   ): Promise<SignResult> {
-    const resolved = await this.resolve(trx, doc.type, doc.voucherTypeId);
+    const resolved = await this.resolveFor(trx, doc);
     const round =
       (await this.repository.rejectedCount(trx, doc.type, doc.id)) + 1;
     const decisions = await this.repository.findDecisions(
@@ -268,7 +392,7 @@ export class ApprovalsService {
     db: Db,
     doc: ApprovalDocument,
   ): Promise<string[] | null> {
-    const resolved = await this.resolve(db, doc.type, doc.voucherTypeId);
+    const resolved = await this.resolveFor(db, doc);
 
     if (resolved.mode !== 'policy') {
       return null;
@@ -282,11 +406,17 @@ export class ApprovalsService {
     );
     const level =
       resolved.levels[Math.min(signed.length, resolved.levels.length - 1)];
+
+    /* the module's own permission holders (no role / user list) */
+    if (level.permission_code) {
+      return null;
+    }
+
     const users = await this.repository.approverUserIds(
       db,
       level.role_codes,
       level.user_ids,
-      doc.branchId,
+      level.scope_branch_id ?? doc.branchId,
     );
     const exclude = new Set([
       ...doc.requesterIds.filter((id): id is string => Boolean(id)),
@@ -305,7 +435,7 @@ export class ApprovalsService {
     doc: ApprovalDocument,
     isPending: boolean,
   ): Promise<DocumentApprovalState> {
-    const resolved = await this.resolve(db, doc.type, doc.voucherTypeId);
+    const resolved = await this.resolveFor(db, doc);
     const history = await this.repository.findDecisions(db, doc.type, doc.id);
     const round =
       history.filter((row) => row.decision === 'rejected').length + 1;
@@ -388,15 +518,34 @@ export class ApprovalsService {
 
     for (const row of pending) {
       const key = `${row.document_type}:${row.voucher_type_id ?? '-'}`;
-      let resolved = cache.get(key);
+      const loader = this.extrasLoaders.get(row.document_type);
+      let resolved: ResolvedPolicy | undefined;
 
-      if (!resolved) {
-        resolved = await this.resolve(
-          db,
-          row.document_type,
-          row.voucher_type_id,
-        );
-        cache.set(key, resolved);
+      if (loader) {
+        /* FR-TRF-004 / 005 — the chain depends on this document */
+        const extras = await loader(db, row.document_id);
+
+        resolved = await this.resolveFor(db, {
+          type: row.document_type,
+          id: row.document_id,
+          number: row.document_number,
+          branchId: row.branch_id,
+          voucherTypeId: row.voucher_type_id,
+          requesterIds: [row.created_by, row.submitted_by],
+          amount: extras.amount ?? null,
+          extraLevels: extras.extraLevels,
+        });
+      } else {
+        resolved = cache.get(key);
+
+        if (!resolved) {
+          resolved = await this.resolve(
+            db,
+            row.document_type,
+            row.voucher_type_id,
+          );
+          cache.set(key, resolved);
+        }
       }
 
       const requesters = [row.created_by, row.submitted_by];
@@ -516,8 +665,25 @@ export class ApprovalsService {
           name: level.name?.trim() || null,
           role_codes: level.role_codes ?? [],
           user_ids: level.user_ids ?? [],
+          min_amount: toAmount(level.min_amount),
+          max_amount: toAmount(level.max_amount),
         }))
       : [];
+
+    const badRange = levels.find(
+      (level) =>
+        level.min_amount !== null &&
+        level.max_amount !== null &&
+        new Decimal(level.min_amount).gte(level.max_amount),
+    );
+
+    if (badRange) {
+      throw new UnprocessableEntityException({
+        code: 'APPROVAL_LEVEL_RANGE_INVALID',
+        message: 'min_amount must be lower than max_amount.',
+        level_no: badRange.level_no,
+      });
+    }
 
     if (dto.requires_approval && levels.length === 0) {
       throw new UnprocessableEntityException({
@@ -618,8 +784,21 @@ export class ApprovalsService {
   private matchLevel(
     level: ApprovalLevelRow,
     actor: ApprovalActor,
-    branchId: string | null,
+    documentBranchId: string | null,
   ): LevelMatch | null {
+    /* FR-TRF-005 — a module level can be tied to another branch */
+    const branchId = level.scope_branch_id ?? documentBranchId;
+
+    if (level.permission_code) {
+      return hasPermissionForBranch(
+        actor.assignments,
+        level.permission_code,
+        documentBranchId,
+      )
+        ? { by: 'permission', roleCode: null }
+        : null;
+    }
+
     if (level.user_ids.includes(actor.userId)) {
       return { by: 'user', roleCode: null };
     }

@@ -330,6 +330,8 @@ export interface ConsolidatedEntity {
   is_mother: boolean;
   mode: string;
   linked_to_mother: boolean;
+  /* O1: company_owned | franchise | managed_third_party */
+  contract_type: string;
 }
 
 export interface ConsolidatedNode {
@@ -370,4 +372,6 @@ export interface ConsolidatedView {
   entities: ConsolidatedEntity[];
   accounts: ConsolidatedNode[];
   checks: ConsolidationCheck[];
+  /* O1: the ownership scope that was applied */
+  ownership_scope: 'owned' | 'all' | 'franchise';
 }

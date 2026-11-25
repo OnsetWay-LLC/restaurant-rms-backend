@@ -7,6 +7,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 
@@ -56,8 +57,11 @@ export class BranchesController {
   @RequirePermission('org.branch.view', {
     scope: 'tenant',
   })
-  getAllBranches(): Promise<Branch[]> {
-    return this.branchesService.getAllBranches();
+  getAllBranches(
+    @Query('contract_type') contractType?: string,
+    @Query('status') status?: string,
+  ): Promise<Branch[]> {
+    return this.branchesService.getAllBranches(contractType, status);
   }
 
   /*
@@ -116,8 +120,26 @@ export class BranchesController {
 
     @Body()
     updateBranchDto: UpdateBranchDto,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
   ): Promise<Branch> {
-    return this.branchesService.updateBranch(id, updateBranchDto);
+    return this.branchesService.updateBranch(
+      id,
+      updateBranchDto,
+      currentUser.claims.sub,
+    );
+  }
+
+  @Post(':id/restore')
+  @RequirePermission('org.branch.update', {
+    scope: 'tenant',
+  })
+  restoreBranch(
+    @Param('id', new ParseUUIDPipe())
+    id: string,
+  ): Promise<Branch> {
+    return this.branchesService.restoreBranch(id);
   }
 
   /*

@@ -21,6 +21,7 @@ import type {
 } from './menu-config.types';
 import { TaxGroupLookupService } from '../tax/tax-group-lookup.service';
 
+import { assertItemChannel } from './menu-extras.helpers';
 import { MenuLocaleService } from './menu-locale.service';
 import { categoryTaxGroup } from './menu-tax.helpers';
 import { MenuRepository } from './menu.repository';
@@ -213,6 +214,7 @@ export class MenuPricingService {
     }
 
     assertChannelEnabled(branch, channel);
+    assertItemChannel(item, channel);
 
     const [result] = await this.resolvePrices([item], branch, channel);
 

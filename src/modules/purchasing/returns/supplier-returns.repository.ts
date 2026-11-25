@@ -172,7 +172,8 @@ export class SupplierReturnsRepository {
               l.qty::text AS qty, l.unit_cost::text AS unit_cost,
               l.tax_group_code, l.tax_rate::text AS tax_rate,
               l.net_amount::text AS net_amount, l.tax_amount::text AS tax_amount,
-              l.reason, l.batch_no, l.movement_group_id
+              l.reason, l.batch_no, l.movement_group_id,
+              l.cost_amount::text AS cost_amount, l.posted_tax::text AS posted_tax
          FROM ${S}.pur_return_lines l
          LEFT JOIN ${S}.inv_items i ON i.id = l.item_id
         WHERE l.return_id = ?
@@ -273,6 +274,86 @@ export class SupplierReturnsRepository {
     );
 
     return result.rows;
+  }
+
+  /* debit note, live refunds and the entries of a posted return */
+  async postingInfo(
+    id: string,
+    db: Db = this.knex,
+  ): Promise<{
+    debit_note_id: string | null;
+    refunded: string;
+    journal_entries: { id: string; entry_number: string }[];
+  }> {
+    const note = await db.raw<{ rows: { id: string }[] }>(
+      `SELECT id FROM ${S}.pur_debit_notes
+        WHERE return_id = ? AND status = 'posted' LIMIT 1`,
+      [id],
+    );
+    const refunded = await db.raw<{ rows: { total: string }[] }>(
+      `SELECT COALESCE(SUM(v.amount), 0)::text AS total
+         FROM ${S}.acc_cash_vouchers v
+         JOIN ${S}.acc_journal_entries je ON je.id = v.journal_entry_id
+        WHERE v.source_return_id = ? AND je.status <> 'reversed'`,
+      [id],
+    );
+    const entries = await db.raw<{
+      rows: { id: string; entry_number: string }[];
+    }>(
+      `SELECT DISTINCT je.id, je.entry_number
+         FROM ${S}.pur_return_lines l
+         JOIN ${S}.acc_journal_entries je
+           ON je.source_module = 'INV'
+          AND je.source_event_id::text = l.movement_group_id::text
+        WHERE l.return_id = ? AND l.movement_group_id IS NOT NULL
+        ORDER BY je.entry_number`,
+      [id],
+    );
+
+    return {
+      debit_note_id: note.rows[0]?.id ?? null,
+      refunded: refunded.rows[0]?.total ?? '0',
+      journal_entries: entries.rows,
+    };
+  }
+
+  /* the credits a posted return gave to invoices are taken back */
+  async releaseInvoiceCredits(
+    trx: Knex.Transaction,
+    returnId: string,
+  ): Promise<void> {
+    await trx.raw(
+      `UPDATE ${S}.pur_invoices i
+          SET credited_amount = GREATEST(i.credited_amount - c.total, 0)
+         FROM (SELECT invoice_id, SUM(amount) AS total
+                 FROM ${S}.pur_invoice_credits
+                WHERE return_id = ? AND invoice_id IS NOT NULL
+                GROUP BY invoice_id) c
+        WHERE i.id = c.invoice_id`,
+      [returnId],
+    );
+    await trx('pur_invoice_credits')
+      .withSchema(S)
+      .where({ return_id: returnId })
+      .delete();
+  }
+
+  async cancelDebitNotesOfReturn(
+    trx: Knex.Transaction,
+    returnId: string,
+    reason: string,
+    actorUserId: string,
+  ): Promise<void> {
+    await trx('pur_debit_notes')
+      .withSchema(S)
+      .where({ return_id: returnId, status: 'posted' })
+      .update({
+        status: 'cancelled',
+        cancelled_at: new Date(),
+        cancelled_by: actorUserId,
+        cancel_reason: reason.slice(0, 500),
+        updated_at: new Date(),
+      });
   }
 
   async addReturned(

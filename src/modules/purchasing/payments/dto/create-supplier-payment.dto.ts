@@ -16,6 +16,7 @@ import { CASH_VOUCHER_METHODS } from '../../../accounting/cash-vouchers/cash-vou
 import type { CashVoucherMethod } from '../../../accounting/cash-vouchers/cash-vouchers.types';
 
 export const MONEY_PATTERN = /^\d{1,14}(\.\d{1,4})?$/;
+export const RATE_PATTERN = /^\d{1,10}(\.\d{1,8})?$/;
 
 export class PaymentAllocationDto {
   @IsUUID()
@@ -49,6 +50,18 @@ export class CreateSupplierPaymentDto {
   @MaxLength(100)
   reference?: string;
 
+  /*
+   * BR-PUR-13 — only for foreign-currency invoices: 1 unit of the invoice
+   * currency = settlement_rate units of the book currency on the payment
+   * date. Left out, the FX table decides.
+   */
+  @IsOptional()
+  @Matches(RATE_PATTERN, {
+    message:
+      'settlement_rate must be a positive number with at most 8 decimals',
+  })
+  settlement_rate?: string;
+
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(200)
@@ -80,4 +93,16 @@ export class PayInvoiceDto {
   @IsString()
   @MaxLength(100)
   reference?: string;
+
+  /*
+   * BR-PUR-13 — only for foreign-currency invoices: 1 unit of the invoice
+   * currency = settlement_rate units of the book currency on the payment
+   * date. Left out, the FX table decides.
+   */
+  @IsOptional()
+  @Matches(RATE_PATTERN, {
+    message:
+      'settlement_rate must be a positive number with at most 8 decimals',
+  })
+  settlement_rate?: string;
 }

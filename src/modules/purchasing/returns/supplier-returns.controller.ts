@@ -132,6 +132,18 @@ export class SupplierReturnsController {
     return this.returns.post(id, user, scope);
   }
 
+  @Post(':id/actions/reverse')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('pur.return.post', { scope: 'any' })
+  reverse(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CancelSupplierReturnDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+    @CurrentDataScope() scope: DataScope,
+  ): Promise<SupplierReturnView> {
+    return this.returns.reverse(id, dto, user, scope);
+  }
+
   @Post(':id/actions/cancel')
   @HttpCode(HttpStatus.OK)
   @RequirePermission('pur.return.create', { scope: 'any' })

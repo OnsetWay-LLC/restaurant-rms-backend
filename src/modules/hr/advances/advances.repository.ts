@@ -226,6 +226,9 @@ export class AdvancesRepository {
           'l.installment_number',
           'l.due_month',
           db.raw('(l.expected_amount - l.paid_amount)::text AS outstanding'),
+          'a.percent_of_salary',
+          'a.percentage_base',
+          'a.remaining_balance as advance_remaining',
         )
         .where('l.status', 'upcoming')
         .where('l.due_month', '<=', monthStart)

@@ -171,7 +171,9 @@ export class RfqsService {
         supplier_name: quote.supplier_name,
         valid_until: quote.valid_until,
         payment_terms_days: quote.payment_terms_days,
-        subtotal: fmt(subtotal),
+        subtotal: fmt(
+          quote.lines.length === 0 ? new Decimal(quote.subtotal) : subtotal,
+        ),
         lines_quoted: quote.lines.length,
         covers_all_lines: quote.lines.length >= lines.length,
         expired: quote.valid_until !== null && quote.valid_until < today,
@@ -403,11 +405,25 @@ export class RfqsService {
         });
       }
 
+      const inputLines = dto.lines ?? [];
+      const attached = await this.repository.countAttachments(
+        trx,
+        id,
+        dto.supplier_id,
+      );
+
+      if (inputLines.length === 0 && attached === 0) {
+        throw new UnprocessableEntityException({
+          code: 'RFQ_QUOTE_EMPTY',
+          message: 'Send the prices (lines) or attach a file.',
+        });
+      }
+
       const rfqLines = await this.repository.findLines(id, trx);
       const byId = new Map(rfqLines.map((line) => [line.id, line]));
       const seen = new Set<string>();
 
-      for (const [index, line] of dto.lines.entries()) {
+      for (const [index, line] of inputLines.entries()) {
         if (!byId.has(line.rfq_line_id)) {
           throw new UnprocessableEntityException({
             code: 'RFQ_LINE_NOT_FOUND',
@@ -428,19 +444,50 @@ export class RfqsService {
       }
 
       const today = await this.repository.today(trx);
-      const codes = dto.lines.map((line) =>
-        line.tax_group_code?.trim()
-          ? line.tax_group_code.trim().toUpperCase()
-          : null,
+      /*
+       * A line without a tax group takes the supplier agreement's group,
+       * else the restaurant's default purchase tax group.
+       */
+      const agreedGroups = await this.repository.findAgreedTaxGroups(
+        trx,
+        dto.supplier_id,
+        [
+          ...new Set(
+            inputLines
+              .filter((line) => !line.tax_group_code?.trim())
+              .map(
+                (line) =>
+                  (byId.get(line.rfq_line_id) as { item_id: string }).item_id,
+              ),
+          ),
+        ],
       );
+      const defaultGroup = (await this.settings.get()).default_tax_group_code;
+      const codes = inputLines.map((line) => {
+        const given = line.tax_group_code?.trim();
+
+        if (given) return given.toUpperCase();
+
+        const itemId = (byId.get(line.rfq_line_id) as { item_id: string })
+          .item_id;
+        const fallback = agreedGroups.get(itemId) ?? defaultGroup;
+
+        return fallback ? fallback.trim().toUpperCase() : null;
+      });
 
       this.tax.requireCodes(codes);
 
       /* checks that the tax groups exist and have a rate */
       await this.tax.ratesFor(codes, rfq.branch_id, today);
 
+      let quoteMode: 'lines' | 'file' | 'both' = 'file';
+
+      if (inputLines.length > 0) {
+        quoteMode = attached > 0 ? 'both' : 'lines';
+      }
+
       let subtotal = new Decimal(0);
-      const lines: QuoteLineInsert[] = dto.lines.map((line, index) => {
+      const lines: QuoteLineInsert[] = inputLines.map((line, index) => {
         const rfqLine = byId.get(line.rfq_line_id) as { qty: string };
 
         subtotal = subtotal.plus(
@@ -463,7 +510,15 @@ export class RfqsService {
           valid_until: dto.valid_until ?? null,
           payment_terms_days: dto.payment_terms_days ?? null,
           notes: dto.notes?.trim() || null,
-          subtotal: fmt(subtotal.toDecimalPlaces(MONEY_DP)),
+          subtotal:
+            inputLines.length > 0
+              ? fmt(subtotal.toDecimalPlaces(MONEY_DP))
+              : fmt(new Decimal(dto.total_amount ?? 0)),
+          quote_mode: quoteMode,
+          total_amount:
+            dto.total_amount === undefined
+              ? null
+              : new Decimal(dto.total_amount).toFixed(MONEY_DP),
           created_by: actorUserId,
         },
         lines,
@@ -903,14 +958,33 @@ export class RfqsService {
   }
 
   private async detail(id: string): Promise<RfqView> {
-    const [view, suppliers, lines, quotes, events] = await Promise.all([
-      this.requireView(id),
-      this.repository.findSupplierViews(id),
-      this.repository.findLineViews(id),
-      this.repository.findQuotes(id),
-      this.events.list('rfq', id),
-    ]);
+    const [view, suppliers, lines, quotes, events, attachments] =
+      await Promise.all([
+        this.requireView(id),
+        this.repository.findSupplierViews(id),
+        this.repository.findLineViews(id),
+        this.repository.findQuotes(id),
+        this.events.list('rfq', id),
+        this.repository.findAttachments(id),
+      ]);
 
-    return { ...view, suppliers, lines, quotes, events };
+    return {
+      ...view,
+      suppliers: suppliers.map((supplier) => ({
+        ...supplier,
+        attachments: attachments
+          .filter((file) => file.supplier_id === supplier.supplier_id)
+          .map((file) => ({
+            id: file.id,
+            file_name: file.file_name,
+            size_bytes: file.size_bytes,
+            content_type: file.content_type,
+            uploaded_at: file.uploaded_at,
+          })),
+      })),
+      lines,
+      quotes,
+      events,
+    };
   }
 }

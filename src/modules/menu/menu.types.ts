@@ -1,3 +1,5 @@
+import type { SalesChannel } from './menu-config.types';
+
 export type CategoryStatus = 'active' | 'inactive';
 export type ItemStatus = 'draft' | 'active' | 'inactive' | 'archived';
 
@@ -76,6 +78,19 @@ export interface MenuItem {
   sort_order: number;
   is_featured: boolean;
   badge_label: string | null;
+  /*
+   * { language: text } up to 40 characters; `badge_label` = the first
+   * language.
+   */
+  badge_labels: Translations;
+  /*
+   * Sales channels the item is sold on (default: all six).
+   */
+  channels: SalesChannel[];
+  /*
+   * "Build your plate" dish type (null = a normal item).
+   */
+  builder: string | null;
   image_path: string | null;
   image_mime: string | null;
   archived_at: Date | null;
@@ -148,6 +163,14 @@ export interface ModifierOption {
   is_default: boolean;
   sort_order: number;
   status: CategoryStatus;
+  /*
+   * The dish layer this option adds (builder items): a ready-made art
+   * key defined by the frontend, how many times it repeats (1-5) and
+   * an uploaded layer image link.
+   */
+  layer_art: string | null;
+  layer_count: number | null;
+  layer_image_url: string | null;
   created_at: Date;
   updated_at: Date | null;
 }

@@ -308,8 +308,11 @@ export class SupplierStatementsService {
 
   /* ------------------------------ internals ----------------------- */
 
-  private async requireStatement(id: string): Promise<StatementRow> {
-    const row = await this.knex<StatementRow>('pur_supplier_statements')
+  private async requireStatement(
+    id: string,
+    db: Knex | Knex.Transaction = this.knex,
+  ): Promise<StatementRow> {
+    const row = await db<StatementRow>('pur_supplier_statements')
       .withSchema(APP)
       .where({ id })
       .first();
@@ -395,6 +398,29 @@ export class SupplierStatementsService {
           AND p.created_at::date BETWEEN (?::date - 30) AND (?::date + 30)`,
       [supplierId, lo, hi],
     );
+    /*
+     * P2: one payment voucher allocated to several invoices is ONE payment on
+     * the supplier's statement: its candidate carries the sum of the allocations
+     * (the id is that of its first allocation, so using it reserves that row).
+     */
+    const voucherPayments = await rows<{
+      id: string;
+      voucher_number: string | null;
+      amount: string;
+      d: string;
+    }>(
+      `SELECT (array_agg(p.id::text ORDER BY p.created_at, p.id))[1] AS id,
+              cv.voucher_number, SUM(p.amount)::text AS amount,
+              MIN(p.created_at::date)::text AS d
+         FROM ${APP}.pur_invoice_payments p
+         JOIN ${APP}.pur_invoices i ON i.id = p.invoice_id
+         JOIN ${APP}.acc_cash_vouchers cv ON cv.id = p.cash_voucher_id
+        WHERE i.supplier_id = ? AND p.voided_at IS NULL
+          AND p.created_at::date BETWEEN (?::date - 30) AND (?::date + 30)
+        GROUP BY p.cash_voucher_id, cv.voucher_number
+       HAVING COUNT(*) > 1`,
+      [supplierId, lo, hi],
+    );
     const notes = await rows<{
       id: string;
       debit_note_number: string;
@@ -420,6 +446,15 @@ export class SupplierStatementsService {
         amount: r.total,
         date: r.d,
         target: { invoice_id: r.id },
+      })),
+      /* voucher totals first: a reference hit must find the whole payment */
+      ...voucherPayments.map<MatchCandidate>((r) => ({
+        id: r.id,
+        kind: 'payment',
+        refs: r.voucher_number ? [r.voucher_number] : [],
+        amount: r.amount,
+        date: r.d,
+        target: { payment_id: r.id },
       })),
       ...payments.map<MatchCandidate>((r) => ({
         id: r.id,
@@ -447,7 +482,7 @@ export class SupplierStatementsService {
   }
 
   private async runMatch(trx: Knex.Transaction, id: string): Promise<void> {
-    const statement = await this.requireStatement(id);
+    const statement = await this.requireStatement(id, trx);
     const lines = await trx<LineRow>('pur_supplier_statement_lines')
       .withSchema(APP)
       .where({ statement_id: id })

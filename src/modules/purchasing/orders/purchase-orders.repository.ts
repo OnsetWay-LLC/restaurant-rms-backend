@@ -54,6 +54,10 @@ export interface OrderLineInsert {
   tax_amount: string;
   line_total: string;
   notes: string | null;
+  supplier_item_id: string | null;
+  agreed_price: string | null;
+  price_diff: string | null;
+  price_source: 'agreed' | 'agreed_expired' | 'manual' | null;
 }
 
 const LIST_SELECT = [

@@ -79,7 +79,7 @@ export class SupplyLinksPolicyService implements OnApplicationBootstrap {
       ),
       desired AS (
         SELECT 'supplier'::text AS source_type, NULL::uuid AS src, p.id AS dst
-        FROM wh p WHERE p.warehouse_type = 'parent'
+        FROM wh p WHERE p.warehouse_type IN ('parent', 'store')
         UNION ALL
         SELECT 'warehouse', p.id, c.id
         FROM wh p CROSS JOIN wh c

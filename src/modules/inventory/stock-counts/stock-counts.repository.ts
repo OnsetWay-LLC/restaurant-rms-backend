@@ -4,6 +4,8 @@ import type { Knex } from 'knex';
 import { applyBranchScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 import { DatabaseService } from '../../../database/database.service';
+import { ActivationGuardService } from '../../glue/activation-guard.service';
+import { NumberingGlueService } from '../../glue/numbering-glue.service';
 
 import type {
   CountBatchRow,
@@ -33,7 +35,11 @@ interface CountRow {
 
 @Injectable()
 export class StockCountsRepository {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly numberingGlue: NumberingGlueService,
+    private readonly activationGuard: ActivationGuardService,
+  ) {}
 
   get db(): Knex {
     return this.databaseService.getConnection();
@@ -50,7 +56,19 @@ export class StockCountsRepository {
   /*
    * CNT-000001… serialized with an advisory lock (no sequence).
    */
-  async nextNumber(trx: Knex.Transaction): Promise<string> {
+  async nextNumber(
+    trx: Knex.Transaction,
+    branchId?: string | null,
+  ): Promise<string> {
+    await this.activationGuard.assert(branchId, 'INV', null, trx);
+
+    /* Z1_GLUE: central numbering settings (prefix / digits) while numbering_central is on */
+    return this.numberingGlue.issue(trx, 'inv_count', null, () =>
+      this.legacyNextNumber(trx),
+    );
+  }
+
+  private async legacyNextNumber(trx: Knex.Transaction): Promise<string> {
     await trx.raw("SELECT pg_advisory_xact_lock(hashtext('inv_count_number'))");
 
     const result = await trx.raw<{ rows: MaxNumberRow[] }>(`

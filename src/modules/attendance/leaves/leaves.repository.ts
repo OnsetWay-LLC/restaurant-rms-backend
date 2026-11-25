@@ -513,13 +513,23 @@ export class LeavesRepository {
     previousMonth: string,
   ): Promise<string[]> {
     const result = await this.knex.raw<{ rows: { employee_id: string }[] }>(
-      `SELECT DISTINCT employee_id FROM ${S}.att_short_leave_requests
-        WHERE branch_id = ? AND request_date >= ?::date
-          AND request_date < (?::date + interval '1 month')
+      `SELECT DISTINCT r.employee_id FROM ${S}.att_short_leave_requests r
+         JOIN ${S}.hr_employees e ON e.id = r.employee_id
+        WHERE r.branch_id = ? AND e.branch_id = ? AND r.request_date >= ?::date
+          AND r.request_date < (?::date + interval '1 month')
        UNION
-       SELECT employee_id FROM ${S}.att_short_leave_periods
-        WHERE branch_id = ? AND period_month = ?::date AND carried_out_minutes > 0`,
-      [branchId, monthStart, monthStart, branchId, previousMonth],
+       SELECT p.employee_id FROM ${S}.att_short_leave_periods p
+         JOIN ${S}.hr_employees e ON e.id = p.employee_id
+        WHERE p.branch_id = ? AND e.branch_id = ? AND p.period_month = ?::date AND p.carried_out_minutes > 0`,
+      [
+        branchId,
+        branchId,
+        monthStart,
+        monthStart,
+        branchId,
+        branchId,
+        previousMonth,
+      ],
     );
 
     return result.rows.map((row) => row.employee_id);

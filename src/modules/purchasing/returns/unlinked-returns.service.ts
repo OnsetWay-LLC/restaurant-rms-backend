@@ -13,9 +13,6 @@ import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.
 import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 import { BooksService } from '../../accounting/books/books.service';
-import { SupplierAccountsService } from '../../accounting/inventory-posting/supplier-accounts.service';
-import { PostingService } from '../../accounting/journal-entries/posting.service';
-import { MappingsService } from '../../accounting/mappings/mappings.service';
 import type { CreateStockMovementDto } from '../../inventory/stock-movements/dto/create-stock-movement.dto';
 import { StockMovementsService } from '../../inventory/stock-movements/stock-movements.service';
 import { DebitNotesService } from '../debit-notes/debit-notes.service';
@@ -26,7 +23,6 @@ import { PurchaseTaxService } from '../common/purchase-tax.service';
 import {
   MONEY_DP,
   PUR_RETURN_SOURCE_TYPE,
-  PUR_SOURCE_MODULE,
 } from '../common/purchasing.constants';
 
 import type {
@@ -67,9 +63,6 @@ export class UnlinkedReturnsService {
     private readonly settings: PurchaseSettingsService,
     private readonly taxService: PurchaseTaxService,
     private readonly stockMovements: StockMovementsService,
-    private readonly postingService: PostingService,
-    private readonly mappingsService: MappingsService,
-    private readonly supplierAccounts: SupplierAccountsService,
     private readonly books: BooksService,
     private readonly debitNotes: DebitNotesService,
   ) {}
@@ -324,9 +317,15 @@ export class UnlinkedReturnsService {
       const lines = await this.repository.findLines(id, trx);
       let tax = new Decimal(0);
       let net = new Decimal(0);
+      let costTotal = new Decimal(0);
 
       for (const line of lines) {
         const qty = new Decimal(line.qty);
+
+        /* the whole VAT of an unlinked return posts inside the stock entry */
+        await this.repository.updateLine(trx, line.id, {
+          posted_tax: new Decimal(line.tax_amount).toFixed(MONEY_DP),
+        });
         const batchId = line.batch_no
           ? await this.repository.findBatchId(trx, line.item_id, line.batch_no)
           : null;
@@ -360,25 +359,31 @@ export class UnlinkedReturnsService {
           throw this.withLineNo(error, line.line_no);
         }
 
+        const lineCost = rows
+          .reduce((sum, row) => sum.plus(row.total_cost ?? 0), new Decimal(0))
+          .abs();
+
+        costTotal = costTotal.plus(lineCost);
         await this.repository.updateLine(trx, line.id, {
           movement_group_id: rows[0]?.movement_group_id ?? null,
+          cost_amount: lineCost.toFixed(MONEY_DP),
         });
         net = net.plus(line.net_amount);
         tax = tax.plus(line.tax_amount);
       }
 
-      let taxEntryId: string | null = null;
-
-      if (tax.gt(0)) {
-        taxEntryId = await this.postTaxReversal(trx, header, tax, actorUserId);
-      }
+      const postedInfo = await this.repository.postingInfo(id, trx);
+      const mainEntry = postedInfo.journal_entries[0]?.id ?? null;
 
       await this.applyCredit(trx, header, net.plus(tax), actorUserId);
       await this.repository.updateHeader(trx, id, {
         status: 'posted',
         posted_at: new Date(),
         posted_by: actorUserId,
-        tax_journal_entry_id: taxEntryId,
+        tax_journal_entry_id: tax.gt(0) ? mainEntry : null,
+        journal_entry_id: mainEntry,
+        cost_amount: costTotal.toFixed(MONEY_DP),
+        posted_tax: tax.toFixed(MONEY_DP),
       });
       await this.debitNotes.createForPostedReturn(
         trx,
@@ -537,68 +542,6 @@ export class UnlinkedReturnsService {
         created_by: actorUserId,
       });
     }
-  }
-
-  private async postTaxReversal(
-    trx: Knex.Transaction,
-    header: ReturnHeaderRow,
-    tax: Decimal,
-    actorUserId: string,
-  ): Promise<string> {
-    const supplier = await this.repository.findSupplier(
-      header.supplier_id,
-      trx,
-    );
-
-    if (!supplier) {
-      throw new NotFoundException({
-        code: 'SUPPLIER_NOT_FOUND',
-        message: 'Supplier was not found.',
-      });
-    }
-
-    const bookId = header.branch_id;
-    const payableId = await this.supplierAccounts.requireSupplierAccount(
-      trx,
-      supplier,
-      bookId,
-      actorUserId,
-    );
-    const inputVatId = await this.mappingsService.resolveAccountId(
-      'input_vat',
-      bookId,
-      trx,
-    );
-    const value = fmt(tax);
-    const description = `${header.return_number} — input VAT reversal (supplier return)`;
-    const entry = await this.postingService.postEntry(
-      trx,
-      {
-        entry_date: header.return_date,
-        entry_type: 'purchase',
-        description,
-        source_module: PUR_SOURCE_MODULE,
-        source_event_id: header.id,
-        amounts_in: 'branch_currency',
-        lines: [
-          {
-            account_id: payableId,
-            branch_id: bookId,
-            debit: value,
-            description,
-          },
-          {
-            account_id: inputVatId,
-            branch_id: bookId,
-            credit: value,
-            description,
-          },
-        ],
-      },
-      actorUserId,
-    );
-
-    return entry.id;
   }
 
   private async lock(

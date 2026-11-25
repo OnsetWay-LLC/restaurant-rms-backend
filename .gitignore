@@ -63,3 +63,13 @@ jwt-public.pem
 
 # Public uploads (menu images; server disk storage)
 /uploads/
+
+# local artifacts: zips and command output
+*.zip
+build.txt
+lint.txt
+mig.txt
+seed.txt
+/exports-branch
+/exports-jobs
+.claude/settings.local.json

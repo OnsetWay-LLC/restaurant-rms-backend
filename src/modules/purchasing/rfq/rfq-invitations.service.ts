@@ -12,6 +12,7 @@ import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 import { DatabaseService } from '../../../database/database.service';
 import { MailService } from '../../../mail/mail.service';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { PurchaseSettingsService } from '../common/purchase-settings.service';
 
 import type { PublicRfqQuoteDto } from './dto/public-rfq-quote.dto';
@@ -25,7 +26,7 @@ export function hashRfqToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
-interface InviteRow {
+export interface InviteRow {
   rfq_id: string;
   supplier_id: string;
   token_expires_at: Date | null;
@@ -50,6 +51,7 @@ export class RfqInvitationsService {
     private readonly settings: PurchaseSettingsService,
     private readonly mail: MailService,
     private readonly config: ConfigService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /* emails every invited supplier of a sent RFQ; failures are recorded, never thrown */
@@ -111,7 +113,11 @@ export class RfqInvitationsService {
     }
 
     if (!target.email) {
-      await table().update({ email_status: 'failed', email_to: null });
+      await table().update({
+        email_status: 'failed',
+        email_to: null,
+        email_error: 'SUPPLIER_EMAIL_MISSING',
+      });
 
       return;
     }
@@ -120,15 +126,15 @@ export class RfqInvitationsService {
     const expires = new Date(
       Date.now() + settings.rfq_link_valid_days * 86_400_000,
     );
-    const base = (
-      this.config.get<string>('FRONTEND_RFQ_BASE_URL') ?? ''
-    ).replace(/\/+$/, '');
+    const base = this.rfqBaseUrl();
 
     if (!base) {
-      this.logger.warn(
-        'FRONTEND_RFQ_BASE_URL is not configured; RFQ email skipped.',
-      );
-      await table().update({ email_status: 'failed', email_to: target.email });
+      this.logger.warn('RFQ_BASE_URL is not configured; RFQ email skipped.');
+      await table().update({
+        email_status: 'failed',
+        email_to: target.email,
+        email_error: 'RFQ_BASE_URL_NOT_CONFIGURED',
+      });
 
       return;
     }
@@ -149,10 +155,48 @@ export class RfqInvitationsService {
         sent_at: new Date(),
         viewed_at: null,
         responded_at: null,
+        email_error: null,
       });
-    } catch {
-      await table().update({ email_status: 'failed', email_to: target.email });
+    } catch (error) {
+      this.logger.error(
+        `RFQ ${rfq.rfq_number} email to ${target.email} failed: ` +
+          (error instanceof Error ? error.message : String(error)),
+      );
+      await table().update({
+        email_status: 'failed',
+        email_to: target.email,
+        email_error: this.errorCode(error),
+      });
     }
+  }
+
+  /*
+   * Link prefix of the public RFQ page. RFQ_BASE_URL is the address of the
+   * restaurant app (e.g. http://192.168.1.126:8080/apps/restaurant); the
+   * link becomes <RFQ_BASE_URL>/public/rfq-responses/<token>. The old
+   * FRONTEND_RFQ_BASE_URL (already the full prefix) still works.
+   */
+  private rfqBaseUrl(): string {
+    const app = (this.config.get<string>('RFQ_BASE_URL') ?? '')
+      .trim()
+      .replace(/\/+$/, '');
+
+    if (app) {
+      return `${app}/public/rfq-responses`;
+    }
+
+    return (this.config.get<string>('FRONTEND_RFQ_BASE_URL') ?? '')
+      .trim()
+      .replace(/\/+$/, '');
+  }
+
+  private errorCode(error: unknown): string {
+    const response = (
+      error as { getResponse?: () => unknown } | undefined
+    )?.getResponse?.();
+    const code = (response as { code?: string } | undefined)?.code;
+
+    return (code ?? 'EMAIL_DELIVERY_FAILED').slice(0, 100);
   }
 
   /* supplier email, else the primary contact, else any contact with an email */
@@ -199,6 +243,54 @@ export class RfqInvitationsService {
 
   /* ------------------------------ public side --------------------- */
 
+  /* the invitation behind a link token (valid, not expired) */
+  inviteOf(token: string): Promise<InviteRow> {
+    return this.resolve(token);
+  }
+
+  /*
+   * Tells the creator of the RFQ that a supplier answered or attached a
+   * file. A notification problem never breaks the supplier's action.
+   */
+  async notifyOwner(
+    rfqId: string,
+    supplierName: string,
+    event: 'supplier_replied' | 'supplier_file_uploaded',
+  ): Promise<void> {
+    const rfq = await this.db
+      .getConnection()('pur_rfqs')
+      .withSchema(APP)
+      .select('rfq_number', 'status', 'branch_id', 'created_by')
+      .where({ id: rfqId })
+      .first<
+        | {
+            rfq_number: string;
+            status: string;
+            branch_id: string;
+            created_by: string | null;
+          }
+        | undefined
+      >();
+
+    if (!rfq?.created_by) return;
+
+    await this.notifications.notifySafe({
+      type: 'pur.document_status',
+      params: {
+        document_type: 'rfq',
+        number: rfq.rfq_number,
+        event,
+        status: rfq.status,
+        note: null,
+        supplier_name: supplierName,
+      },
+      entity: { kind: 'pur_rfq', id: rfqId, label: rfq.rfq_number },
+      branchId: rfq.branch_id,
+      actorUserId: null,
+      recipients: { userIds: [rfq.created_by] },
+    });
+  }
+
   private async resolve(token: string): Promise<InviteRow> {
     const row = await this.db
       .getConnection()
@@ -244,7 +336,10 @@ export class RfqInvitationsService {
       });
     }
 
-    if (invite.email_status === 'sent') {
+    if (
+      invite.email_status === 'sent' ||
+      invite.email_status === 'no_response'
+    ) {
       await knex('pur_rfq_suppliers')
         .withSchema(APP)
         .where({ rfq_id: invite.rfq_id, supplier_id: invite.supplier_id })
@@ -256,6 +351,11 @@ export class RfqInvitationsService {
     const mine = quotes.find(
       (quote) => quote.supplier_id === invite.supplier_id,
     );
+    const attachments = await knex('pur_rfq_attachments')
+      .withSchema(APP)
+      .select('id', 'file_name', 'size_bytes', 'content_type', 'uploaded_at')
+      .where({ rfq_id: invite.rfq_id, supplier_id: invite.supplier_id })
+      .orderBy('uploaded_at', 'asc');
     const profile = await knex('restaurant_profile')
       .withSchema(APP)
       .select('name')
@@ -277,8 +377,11 @@ export class RfqInvitationsService {
         uom_symbol: line.uom_symbol,
         notes: line.notes,
       })),
+      my_attachments: attachments,
       my_quote: mine
         ? {
+            quote_mode: mine.quote_mode,
+            total_amount: mine.total_amount,
             valid_until: mine.valid_until,
             payment_terms_days: mine.payment_terms_days,
             notes: mine.notes,
@@ -309,6 +412,11 @@ export class RfqInvitationsService {
       .withSchema(APP)
       .where({ rfq_id: invite.rfq_id, supplier_id: invite.supplier_id })
       .update({ responded_at: new Date(), email_status: 'responded' });
+    await this.notifyOwner(
+      invite.rfq_id,
+      invite.supplier_name,
+      'supplier_replied',
+    );
 
     return { ok: true };
   }

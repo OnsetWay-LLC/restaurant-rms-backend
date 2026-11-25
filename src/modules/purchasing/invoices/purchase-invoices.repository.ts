@@ -56,7 +56,7 @@ const VIEW_SELECT = `
               FROM ${APP}.pur_invoice_orders io
               JOIN ${APP}.pur_purchase_orders po ON po.id = io.order_id
              WHERE io.invoice_id = i.id), '[]'::json) AS orders,
-  (i.total - i.paid_amount - i.credited_amount)::text AS balance,
+  (CASE WHEN i.status = 'reversed' THEN 0 ELSE i.total - i.paid_amount - i.credited_amount END)::text AS balance,
   ${PAYMENT_STATUS} AS payment_status
 `;
 
@@ -68,7 +68,8 @@ const VIEW_FROM = `
 
 const RECEIPT_LINE_SELECT = `
   l.id, l.receipt_id, r.grn_number AS receipt_number, r.status AS receipt_status,
-  r.branch_id AS receipt_branch_id, r.supplier_id, r.order_id, l.order_line_id,
+  r.branch_id AS receipt_branch_id, r.warehouse_id AS receipt_warehouse_id,
+  r.supplier_id, r.order_id, l.order_line_id,
   l.item_id, l.uom_id, l.qty_received::text, l.qty_returned::text,
   l.qty_invoiced::text, l.unit_cost::text, l.tax_group_code, l.tax_rate::text
 `;

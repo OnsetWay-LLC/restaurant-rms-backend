@@ -92,13 +92,23 @@ export class RecipeBookController {
     @Body() dto: CreateRecipeDto,
     @CurrentUser() user: AuthenticatedUserContext,
   ): Promise<RecipeDetail> {
-    return this.service.create(dto, user.claims.sub);
+    return this.service.create(
+      dto,
+      user.claims.sub,
+      user.authorization.assignments,
+    );
   }
 
   @Get(':id')
   @RequirePermission('rcp.recipe.view', { scope: 'any' })
-  get(@Param('id', ParseUUIDPipe) id: string): Promise<RecipeDetail> {
-    return this.service.get(id);
+  get(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<RecipeDetail> {
+    return this.service.get(id, {
+      assignments: user.authorization.assignments,
+      userId: user.claims.sub,
+    });
   }
 
   @Patch(':id')
@@ -222,6 +232,7 @@ export class RecipeBookController {
       id,
       versionId,
       user.authorization.assignments,
+      user.claims.sub,
     );
   }
 

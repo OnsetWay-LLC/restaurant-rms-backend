@@ -13,8 +13,8 @@ import { NotificationsService } from '../../notifications/notifications.service'
 import {
   MAPPING_KEYS,
   MAPPING_KEY_LABELS,
-  MAPPING_KEY_TYPES,
   keysForBook,
+  OPTIONAL_KEYS,
 } from '../accounting.constants';
 import type { MappingKey } from '../accounting.constants';
 import { AccountsRepository } from '../accounts/accounts.repository';
@@ -148,21 +148,6 @@ export class MappingsService {
       });
     }
 
-    const allowedTypes = MAPPING_KEY_TYPES[key];
-
-    if (
-      account.account_type !== 'other' &&
-      !(allowedTypes as string[]).includes(account.account_type)
-    ) {
-      throw new UnprocessableEntityException({
-        code: 'MAPPING_ACCOUNT_TYPE_MISMATCH',
-        message: `${key} must be mapped to an account of type: ${allowedTypes.join(' / ')}.`,
-        mapping_key: key,
-        account_type: account.account_type,
-        allowed_types: allowedTypes,
-      });
-    }
-
     await this.mappingsRepository.knex.transaction(async (trx) => {
       await this.mappingsRepository.upsert(
         trx,
@@ -203,19 +188,16 @@ export class MappingsService {
   }
 
   /*
-   * Used by the postings: the account of a key in a book (the book is
-   * opened with the mother's mode when needed).
-   * Unmapped → 422 ACCOUNT_MAPPING_MISSING (BR-ACC-03).
+   * Like resolveAccountId, but an unmapped key gives null (an optional
+   * line of an entry).
    */
-  /*
-   * For optional accounts: the mapped account, or null (no 422) when
-   * the book has none.
-   */
-  findAccountId(
+  async findAccountId(
     mappingKey: MappingKey,
     bookBranchId: string,
     trx: Knex.Transaction,
   ): Promise<string | null> {
+    await this.booksService.ensureBook(trx, bookBranchId);
+
     return this.mappingsRepository.resolveAccountId(
       mappingKey,
       bookBranchId,
@@ -223,6 +205,11 @@ export class MappingsService {
     );
   }
 
+  /*
+   * Used by the postings: the account of a key in a book (the book is
+   * opened with the mother's mode when needed).
+   * Unmapped → 422 ACCOUNT_MAPPING_MISSING (BR-ACC-03).
+   */
   async resolveAccountId(
     mappingKey: MappingKey,
     bookBranchId: string,
@@ -261,7 +248,7 @@ export class MappingsService {
       await this.mappingsRepository.findByBook(book.branch_id, trx)
     ).map((row) => row.mapping_key);
     const missing = keysForBook(book.is_mother).filter(
-      (key) => !mapped.includes(key),
+      (key) => !mapped.includes(key) && !OPTIONAL_KEYS.includes(key),
     );
 
     if (missing.length > 0) {

@@ -19,6 +19,8 @@ import { CreateLeaveTypeDto } from './dto/create-leave-type.dto';
 import { LedgerQueryDto } from './dto/ledger-query.dto';
 import { UpdateLeaveTypeDto } from './dto/update-leave-type.dto';
 
+import { prorateEntitlement } from './leave-proration';
+import { LeaveRolloverService } from './leave-rollover.service';
 import { LeavesRepository } from './leaves.repository';
 import type {
   LeaveBalance,
@@ -46,6 +48,7 @@ export class LeaveBalancesService {
   constructor(
     private readonly leavesRepository: LeavesRepository,
     private readonly attendanceRepository: AttendanceRepository,
+    private readonly rollover: LeaveRolloverService,
   ) {}
 
   /* ------------------------------ leave types --------------------- */
@@ -180,6 +183,7 @@ export class LeaveBalancesService {
           dto.year,
           dto.allocated_days ?? Number(type.annual_days),
           actorUserId,
+          dto.allocated_days === undefined,
         ),
       );
     } catch (error) {
@@ -223,6 +227,7 @@ export class LeaveBalancesService {
           dto.year,
           days,
           actorUserId,
+          dto.allocated_days === undefined,
         );
       }
     });
@@ -561,8 +566,33 @@ export class LeaveBalancesService {
     year: number,
     days: number,
     actorUserId: string,
+    prorate = false,
   ): Promise<LeaveEntitlement> {
-    const allocated = new Decimal(days);
+    let allocated = new Decimal(days);
+    let reason: string | null = null;
+
+    /*
+     * FR-ATT-018 / BR-ATT-28 — the default (type) days of an employee hired
+     * during the year are pro-rated; an explicit allocated_days is kept.
+     */
+    if (prorate) {
+      const hire = await trx('hr_employees')
+        .withSchema('app')
+        .where({ id: employeeId })
+        .select<{ hire_date: string | null }[]>('hire_date')
+        .first();
+      const prorated = prorateEntitlement(
+        allocated,
+        hire?.hire_date ?? null,
+        year,
+      );
+
+      if (!prorated.eq(allocated)) {
+        reason = `Pro-rata for hire date ${hire?.hire_date ?? ''}`;
+        allocated = prorated;
+      }
+    }
+
     const row = await this.leavesRepository.insertEntitlement(trx, {
       employee_id: employeeId,
       leave_type_id: type.id,
@@ -580,11 +610,21 @@ export class LeaveBalancesService {
       balance_after: allocated,
       reference_type: 'entitlement',
       reference_id: row.id,
-      reason: null,
+      reason,
       created_by: actorUserId,
     });
 
-    return row;
+    /* FR-ATT-022: days left from last year are added (carry-over policy) */
+    await this.rollover.carryIntoEntitlement(trx, row, type, actorUserId);
+
+    return (
+      (await this.leavesRepository.findEntitlement(
+        trx,
+        employeeId,
+        type.id,
+        year,
+      )) ?? row
+    );
   }
 
   private async writeLedger(

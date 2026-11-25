@@ -6,6 +6,7 @@ import type { DataScope } from '../../../auth/authorization/data-scope';
 import { DatabaseService } from '../../../database/database.service';
 
 import type {
+  RfqAttachmentView,
   RfqLineRow,
   RfqLineView,
   RfqListFilters,
@@ -161,6 +162,30 @@ export class RfqsRepository {
 
   /* ------------------------------ lines / suppliers --------------- */
 
+  /*
+   * Tax group of the supplier's active agreement per item.
+   */
+  async findAgreedTaxGroups(
+    db: Db,
+    supplierId: string,
+    itemIds: string[],
+  ): Promise<Map<string, string>> {
+    const rows = await db('pur_supplier_items')
+      .withSchema(APP)
+      .select<{ item_id: string; tax_group_code: string }[]>(
+        'item_id',
+        'tax_group_code',
+      )
+      .where({ supplier_id: supplierId, is_active: true })
+      .whereIn('item_id', itemIds)
+      .whereNotNull('tax_group_code')
+      .orderBy('is_preferred', 'asc')
+      .orderBy('id', 'asc');
+
+    /* the preferred / latest row wins (later rows overwrite) */
+    return new Map(rows.map((row) => [row.item_id, row.tax_group_code]));
+  }
+
   findLines(id: string, db: Db = this.db): Promise<RfqLineRow[]> {
     return db<RfqLineRow>('pur_rfq_lines')
       .withSchema(APP)
@@ -229,6 +254,37 @@ export class RfqsRepository {
     }
   }
 
+  async countAttachments(
+    db: Db,
+    rfqId: string,
+    supplierId: string,
+  ): Promise<number> {
+    const row = await db('pur_rfq_attachments')
+      .withSchema(APP)
+      .where({ rfq_id: rfqId, supplier_id: supplierId })
+      .count('id as count')
+      .first<{ count: string } | undefined>();
+
+    return Number(row?.count ?? 0);
+  }
+
+  findAttachments(
+    id: string,
+  ): Promise<(RfqAttachmentView & { supplier_id: string })[]> {
+    return this.db('pur_rfq_attachments')
+      .withSchema(APP)
+      .select(
+        'id',
+        'supplier_id',
+        'file_name',
+        'size_bytes',
+        'content_type',
+        'uploaded_at',
+      )
+      .where({ rfq_id: id })
+      .orderBy('uploaded_at', 'asc');
+  }
+
   findSupplierViews(id: string): Promise<RfqSupplierView[]> {
     return this.db
       .from(`${APP}.pur_rfq_suppliers as rs`)
@@ -238,10 +294,17 @@ export class RfqsRepository {
         's.code',
         's.name',
         'rs.email_to',
+        'rs.email_error',
         'rs.email_status',
         'rs.sent_at',
         'rs.viewed_at',
         'rs.responded_at',
+        this.db.raw(
+          `(SELECT q.quote_mode FROM ${APP}.pur_rfq_quotes q WHERE q.rfq_id = rs.rfq_id AND q.supplier_id = rs.supplier_id) AS quote_mode`,
+        ),
+        this.db.raw(
+          `(SELECT q.total_amount FROM ${APP}.pur_rfq_quotes q WHERE q.rfq_id = rs.rfq_id AND q.supplier_id = rs.supplier_id) AS total_amount`,
+        ),
         this.db.raw(
           `EXISTS (SELECT 1 FROM ${APP}.pur_rfq_quotes q WHERE q.rfq_id = rs.rfq_id AND q.supplier_id = rs.supplier_id) AS has_quote`,
         ),
@@ -265,6 +328,8 @@ export class RfqsRepository {
         'q.payment_terms_days',
         'q.notes',
         'q.subtotal',
+        'q.quote_mode',
+        'q.total_amount',
         'q.received_at',
       ])
       .where('q.rfq_id', id)
@@ -331,9 +396,11 @@ export class RfqsRepository {
       quoteId = row.id;
     }
 
-    await trx('pur_rfq_quote_lines')
-      .withSchema(APP)
-      .insert(lines.map((line) => ({ ...line, quote_id: quoteId })));
+    if (lines.length > 0) {
+      await trx('pur_rfq_quote_lines')
+        .withSchema(APP)
+        .insert(lines.map((line) => ({ ...line, quote_id: quoteId })));
+    }
 
     return quoteId;
   }

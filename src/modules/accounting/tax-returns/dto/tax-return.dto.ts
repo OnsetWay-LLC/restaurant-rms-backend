@@ -17,8 +17,11 @@ import {
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export class TaxReturnQueryDto {
-  @IsIn(['JO_GST', 'JO_SPECIAL'])
-  form!: 'JO_GST' | 'JO_SPECIAL';
+  /* the code of a return template: JO_GST, JO_SPECIAL, GENERIC_VAT or one the owner created */
+  @Matches(/^[A-Z][A-Z0-9_]{1,39}$/, {
+    message: 'form must be a template code',
+  })
+  form!: string;
 
   @IsOptional()
   @IsUUID()
@@ -65,7 +68,9 @@ export class ListTaxReturnsQueryDto {
   book_branch_id?: string;
 
   @IsOptional()
-  @IsIn(['JO_GST', 'JO_SPECIAL'])
+  @Matches(/^[A-Z][A-Z0-9_]{1,39}$/, {
+    message: 'form_code must be a template code',
+  })
   form_code?: string;
 
   @IsOptional()
@@ -82,8 +87,8 @@ export class RecordFilingDto {
 }
 
 export class InputReviewItemDto {
-  @IsIn(['invoice', 'supplier_return'])
-  document_type!: 'invoice' | 'supplier_return';
+  @IsIn(['invoice', 'supplier_return', 'customs_declaration'])
+  document_type!: 'invoice' | 'supplier_return' | 'customs_declaration';
 
   @IsUUID()
   document_id!: string;
@@ -105,4 +110,11 @@ export class SetInputReviewsDto {
   @ValidateNested({ each: true })
   @Type(() => InputReviewItemDto)
   items!: InputReviewItemDto[];
+}
+
+/* GET /accounting/tax-returns/:id/export */
+export class ExportTaxReturnQueryDto {
+  @IsOptional()
+  @IsIn(['csv'])
+  format?: 'csv';
 }

@@ -68,4 +68,9 @@ export interface SubstituteView extends Omit<
   cost_delta_pct: string | null;
   /* usable in availability only when approved */
   usable: boolean;
+  /*
+   * Q2 - true only when the substitute waits for approval, the viewer holds
+   * an approver role and did not add it.
+   */
+  can_approve: boolean;
 }

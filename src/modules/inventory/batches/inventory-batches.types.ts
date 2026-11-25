@@ -109,6 +109,11 @@ export interface BatchDetail extends InventoryBatch {
   status: BatchStatus;
 
   warehouses: BatchWarehouseBalance[];
+
+  /* Where the batch came from (first incoming movement). */
+  receive_kind: 'opening' | 'supplier' | 'transfer' | 'adjustment' | null;
+  supplier_id: string | null;
+  supplier_name: string | null;
 }
 
 export interface BatchItemRow {

@@ -32,6 +32,42 @@ export class InventoryBatchesRepository {
       .first();
   }
 
+  /*
+   * First incoming movement of the batch → how it entered the stock.
+   */
+  async findReceiveInfo(batchId: string): Promise<{
+    movement_type: string;
+    supplier_id: string | null;
+    supplier_name: string | null;
+    qty_signed: string;
+  } | null> {
+    const row = await this.databaseService
+      .getConnection()
+      .from(`${APP_SCHEMA}.inv_stock_movements as m`)
+      .leftJoin(`${APP_SCHEMA}.pur_suppliers as s`, 's.id', 'm.supplier_id')
+      .select(
+        'm.movement_type',
+        'm.supplier_id',
+        's.name as supplier_name',
+        'm.qty_signed',
+      )
+      .where('m.batch_id', batchId)
+      .where('m.qty_signed', '>', 0)
+      .orderBy('m.server_received_at', 'asc')
+      .orderBy('m.id', 'asc')
+      .first<
+        | {
+            movement_type: string;
+            supplier_id: string | null;
+            supplier_name: string | null;
+            qty_signed: string;
+          }
+        | undefined
+      >();
+
+    return row ?? null;
+  }
+
   findItemInfo(itemId: string): Promise<BatchItemRow | undefined> {
     return this.databaseService
       .getConnection()<BatchItemRow>('inv_items')

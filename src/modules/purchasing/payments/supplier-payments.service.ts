@@ -12,7 +12,13 @@ import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 
 import { CashVouchersService } from '../../accounting/cash-vouchers/cash-vouchers.service';
+import { FxRatesService } from '../../accounting/fx/fx-rates.service';
+import { JournalEntriesService } from '../../accounting/journal-entries/journal-entries.service';
+import { PostingService } from '../../accounting/journal-entries/posting.service';
+import { MappingsService } from '../../accounting/mappings/mappings.service';
 import { PurchaseEventsService } from '../common/document-events.service';
+import { PUR_SOURCE_MODULE } from '../common/purchasing.constants';
+import { realizedFxDifference } from '../invoices/invoice-fx';
 import { PurchaseInvoicesRepository } from '../invoices/purchase-invoices.repository';
 import type { PurchaseInvoiceRow } from '../invoices/purchase-invoices.types';
 
@@ -51,6 +57,10 @@ export class SupplierPaymentsService {
     private readonly invoices: PurchaseInvoicesRepository,
     private readonly cashVouchers: CashVouchersService,
     private readonly events: PurchaseEventsService,
+    private readonly fxRates: FxRatesService,
+    private readonly postingService: PostingService,
+    private readonly mappings: MappingsService,
+    private readonly journalEntries: JournalEntriesService,
   ) {}
 
   /* ------------------------------ create ---------------------------- */
@@ -116,6 +126,13 @@ export class SupplierPaymentsService {
         });
       }
 
+      const fx = await this.prepareFx(
+        trx,
+        [...locked.values()],
+        [...bookIds][0],
+        dto.voucher_date,
+        dto.settlement_rate,
+      );
       const voucher = await this.cashVouchers.createWithin(
         trx,
         {
@@ -133,15 +150,93 @@ export class SupplierPaymentsService {
         user,
       );
 
+      let fxTotal = new Decimal(0);
+
       for (const allocation of dto.allocations) {
+        const invoice = locked.get(allocation.invoice_id) as PurchaseInvoiceRow;
+        const realized =
+          fx && invoice.exchange_rate
+            ? realizedFxDifference(
+                allocation.amount,
+                invoice.exchange_rate,
+                fx.rate,
+              )
+            : null;
+
+        fxTotal = fxTotal.plus(realized?.difference ?? 0);
         await this.allocateWithin(
           trx,
-          locked.get(allocation.invoice_id) as PurchaseInvoiceRow,
+          invoice,
           voucher.id,
           voucher.voucher_number,
           allocation.amount,
           actorUserId,
+          realized && fx
+            ? {
+                settlement_rate: fx.rate.toFixed(8),
+                cash_paid: realized.cash_paid.toFixed(4),
+                fx_diff: realized.difference.toFixed(4),
+              }
+            : undefined,
         );
+      }
+
+      /* BR-PUR-13 — the realized exchange difference of the settlement */
+      if (fx && !fxTotal.isZero()) {
+        const bookId = [...bookIds][0];
+        const gainLoss = await this.mappings.resolveAccountId(
+          'fx_gain_loss',
+          bookId,
+          trx,
+        );
+        const description = `${voucher.voucher_number} — exchange difference`;
+        const amount = fxTotal.abs().toFixed(4);
+        const gain = fxTotal.gt(0);
+        const entry = await this.postingService.postEntry(
+          trx,
+          {
+            entry_date: dto.voucher_date,
+            entry_type: 'payment',
+            description,
+            source_module: PUR_SOURCE_MODULE,
+            source_event_id: voucher.id,
+            amounts_in: 'branch_currency',
+            lines: [
+              gain
+                ? {
+                    account_id: dto.cash_account_id,
+                    branch_id: bookId,
+                    debit: amount,
+                    description,
+                  }
+                : {
+                    account_id: gainLoss,
+                    branch_id: bookId,
+                    debit: amount,
+                    description,
+                  },
+              gain
+                ? {
+                    account_id: gainLoss,
+                    branch_id: bookId,
+                    credit: amount,
+                    description,
+                  }
+                : {
+                    account_id: dto.cash_account_id,
+                    branch_id: bookId,
+                    credit: amount,
+                    description,
+                  },
+            ],
+          },
+          actorUserId,
+        );
+
+        await trx('pur_invoice_payments')
+          .withSchema(APP)
+          .where({ cash_voucher_id: voucher.id })
+          .update({ fx_entry_id: entry.id });
       }
 
       return voucher.id;
@@ -168,6 +263,7 @@ export class SupplierPaymentsService {
         voucher_date: dto.voucher_date,
         payment_method: dto.payment_method,
         reference: dto.reference,
+        settlement_rate: dto.settlement_rate,
         allocations: [{ invoice_id: invoiceId, amount: dto.amount }],
       },
       user,
@@ -194,6 +290,14 @@ export class SupplierPaymentsService {
 
       assertBranchInScope(scope, invoice.branch_id);
       this.assertPayable(invoice, invoice.supplier_id, dto.amount);
+
+      if (invoice.currency_code) {
+        throw new UnprocessableEntityException({
+          code: 'FX_ALLOCATE_UNSUPPORTED',
+          message:
+            'A foreign-currency invoice is paid through a payment (with its settlement rate), not by allocating an old voucher.',
+        });
+      }
 
       /* lock the voucher so two allocations cannot take the same remainder */
       const voucher = await this.lockVoucher(trx, dto.cash_voucher_id);
@@ -286,6 +390,23 @@ export class SupplierPaymentsService {
     await this.cashVouchers.void(voucherId, { reason }, user, {
       allocationsHandled: true,
     });
+
+    /* BR-PUR-13 — the exchange-difference entry of the payment goes too */
+    const fxEntries = await this.invoices
+      .db('pur_invoice_payments')
+      .withSchema(APP)
+      .where({ cash_voucher_id: voucherId })
+      .whereNull('voided_at')
+      .whereNotNull('fx_entry_id')
+      .distinct<{ fx_entry_id: string }[]>('fx_entry_id');
+
+    for (const row of fxEntries) {
+      await this.journalEntries.reverseEntry(
+        row.fx_entry_id,
+        { reason: `Void of payment: ${reason}`.slice(0, 400) },
+        user,
+      );
+    }
 
     await this.invoices.transaction(async (trx) => {
       const rows = await trx('pur_invoice_payments')
@@ -423,6 +544,7 @@ export class SupplierPaymentsService {
     voucherNumber: string,
     amount: string,
     actorUserId: string,
+    fx?: { settlement_rate: string; cash_paid: string; fx_diff: string },
   ): Promise<void> {
     await trx('pur_invoice_payments')
       .withSchema(APP)
@@ -431,6 +553,9 @@ export class SupplierPaymentsService {
         cash_voucher_id: voucherId,
         amount: new Decimal(amount).toFixed(4),
         created_by: actorUserId,
+        settlement_rate: fx?.settlement_rate ?? null,
+        cash_paid: fx?.cash_paid ?? null,
+        fx_diff: fx?.fx_diff ?? null,
       });
     await this.invoices.update(trx, invoice.id, {
       paid_amount: new Decimal(invoice.paid_amount).plus(amount).toFixed(4),
@@ -442,6 +567,73 @@ export class SupplierPaymentsService {
       note: `${voucherNumber}: ${new Decimal(amount).toFixed(4)}`,
       actorUserId,
     });
+  }
+
+  /*
+   * BR-PUR-13 — the settlement rate of a payment of foreign-currency
+   * invoices. All invoices of one payment must share the currency.
+   */
+  private async prepareFx(
+    trx: Knex.Transaction,
+    invoices: PurchaseInvoiceRow[],
+    bookId: string,
+    voucherDate: string,
+    given: string | undefined,
+  ): Promise<{ rate: Decimal; currency: string } | null> {
+    const currencies = new Set(
+      invoices.map((invoice) => invoice.currency_code),
+    );
+    const foreign = invoices.filter((invoice) => invoice.currency_code);
+
+    if (foreign.length === 0) {
+      if (given !== undefined) {
+        throw new UnprocessableEntityException({
+          code: 'SETTLEMENT_RATE_NOT_APPLICABLE',
+          message: 'settlement_rate is only for foreign-currency invoices.',
+        });
+      }
+
+      return null;
+    }
+
+    if (currencies.size > 1) {
+      throw new UnprocessableEntityException({
+        code: 'MIXED_CURRENCIES',
+        message:
+          'One payment cannot cover invoices of different currencies (or a foreign and a book-currency invoice).',
+      });
+    }
+
+    const currency = (foreign[0].currency_code as string).toUpperCase();
+
+    if (given !== undefined) {
+      return { rate: new Decimal(given), currency };
+    }
+
+    const branch = await trx('branches')
+      .withSchema(APP)
+      .select('currency_code')
+      .where({ id: bookId })
+      .first<{ currency_code: string | null } | undefined>();
+    const bookCurrency = (branch?.currency_code ?? 'JOD').toUpperCase();
+    const resolved = await this.fxRates.resolve(
+      trx,
+      currency,
+      bookCurrency,
+      voucherDate,
+    );
+
+    if (!resolved) {
+      throw new UnprocessableEntityException({
+        code: 'FX_RATE_MISSING',
+        message: `There is no ${currency}/${bookCurrency} exchange rate on or before ${voucherDate}. Send settlement_rate or add the rate.`,
+        from_currency: currency,
+        to_currency: bookCurrency,
+        date: voucherDate,
+      });
+    }
+
+    return { rate: new Decimal(resolved.rate), currency };
   }
 
   private async lockVoucher(
@@ -468,7 +660,10 @@ export class SupplierPaymentsService {
     const row = await trx('pur_invoice_payments')
       .withSchema(APP)
       .where({ cash_voucher_id: voucherId })
-      .whereNull('voided_at')
+      /* Z2_FIN: money cut by a bounced cheque is dead, not free to re-allocate */
+      .where((qb) => {
+        void qb.whereNull('voided_at').orWhere('bounce_open', true);
+      })
       .sum<{ total: string | null }[]>({ total: 'amount' });
 
     return new Decimal(row[0]?.total ?? 0);
@@ -494,7 +689,10 @@ export class SupplierPaymentsService {
     const vouchers = await this.invoices.db.raw<{
       rows: Omit<
         SupplierPaymentView,
-        'allocations' | 'allocated_amount' | 'unallocated_amount'
+        | 'allocations'
+        | 'allocated_amount'
+        | 'unallocated_amount'
+        | 'bounced_amount'
       >[];
     }>(
       `SELECT v.id AS voucher_id, v.voucher_number, v.voucher_date::text AS voucher_date,
@@ -508,10 +706,16 @@ export class SupplierPaymentsService {
       ids,
     );
     const allocations = await this.invoices.db.raw<{
-      rows: (SupplierPaymentAllocationView & { cash_voucher_id: string })[];
+      rows: (SupplierPaymentAllocationView & {
+        cash_voucher_id: string;
+        bounced: boolean;
+      })[];
     }>(
       `SELECT p.id, p.cash_voucher_id, p.invoice_id, i.invoice_number, i.supplier_invoice_no,
-              p.amount::text AS amount, (p.voided_at IS NOT NULL) AS voided
+              p.amount::text AS amount, (p.voided_at IS NOT NULL) AS voided,
+              (p.voided_at IS NOT NULL AND p.bounce_open) AS bounced,
+              p.settlement_rate::text AS settlement_rate, p.cash_paid::text AS cash_paid,
+              p.fx_diff::text AS fx_diff
          FROM ${APP}.pur_invoice_payments p
          JOIN ${APP}.pur_invoices i ON i.id = p.invoice_id
         WHERE p.cash_voucher_id IN (${marks})
@@ -531,13 +735,21 @@ export class SupplierPaymentsService {
           .filter((a) => !a.voided)
           .reduce((sum, a) => sum.plus(a.amount), new Decimal(0));
 
+        const dead = own
+          .filter((a) => a.bounced)
+          .reduce((sum, a) => sum.plus(a.amount), new Decimal(0));
+
         return {
           ...row,
           allocated_amount: live.toFixed(4),
+          bounced_amount: dead.toFixed(4),
           unallocated_amount:
             row.status === 'voided'
               ? '0.0000'
-              : new Decimal(row.amount).minus(live).toFixed(4),
+              : Decimal.max(
+                  new Decimal(row.amount).minus(live).minus(dead),
+                  0,
+                ).toFixed(4),
           allocations: own.map((allocation) => {
             const copy: Partial<typeof allocation> = { ...allocation };
 

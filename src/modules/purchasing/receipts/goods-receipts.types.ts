@@ -78,9 +78,17 @@ export interface GoodsReceiptView extends GoodsReceiptRow {
   total_cost: string;
 }
 
+export interface ReceiptJournalEntryRef {
+  id: string;
+  entry_number: string;
+  status: string;
+}
+
 export interface GoodsReceiptDetail extends GoodsReceiptView {
   lines: GoodsReceiptLineView[];
   events: DocumentEventRow[];
+  /* the stock journal entries of this receipt (and of its reversals) */
+  journal_entries: ReceiptJournalEntryRef[];
 }
 
 export interface PaginatedReceipts {

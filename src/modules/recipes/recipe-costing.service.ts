@@ -42,8 +42,9 @@ function money(value: Decimal): string {
  *   cost (moving_avg_cost);
  * - an ingredient that is the product of an active prep recipe is
  *   costed from that recipe (cost tree, bottom up);
- * - cost per unit = total ÷ actual output (total_output_qty), else
- *   ÷ yield_qty;
+ * - cost per unit = total ÷ yield_qty (P3/E1: the same output quantity the
+ *   production batch uses to scale the ingredients; total_output_qty is the
+ *   measured yield test and is not a costing denominator);
  * - food cost % = cost per portion ÷ selling price, per channel.
  * The cost is computed live on every read (no queue needed); snapshots
  * keep it at approval and on a manual recalculation.
@@ -172,6 +173,7 @@ export class RecipeCostingService {
       rows.push({
         recipe_id: recipe.id,
         recipe_name: recipe.name,
+        recipe_names: recipe.names,
         is_branch_copy: recipe.branch_id !== null,
         menu_item_id: recipe.menu_item_id as string,
         menu_item_name: recipe.menu_item_name,
@@ -417,11 +419,12 @@ export class RecipeCostingService {
       warnings.push('COST_MISSING');
     if (lines.length === 0) warnings.push('NO_INGREDIENTS');
 
-    const output = new Decimal(version.total_output_qty ?? version.yield_qty);
+    const output = new Decimal(version.yield_qty);
 
     return {
       recipe_id: recipe.id,
       recipe_name: recipe.name,
+      recipe_names: recipe.names,
       recipe_type: recipe.recipe_type,
       version_id: version.id,
       version_no: version.version_no,

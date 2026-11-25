@@ -167,6 +167,22 @@ export class CreateComboDto {
   @MaxLength(40)
   badge_label?: string;
 
+  /*
+   * Sales channels (default: all six; at least one). Checked by the
+   * service: 422 CHANNELS_REQUIRED / INVALID_CHANNEL.
+   */
+  @IsOptional()
+  @IsArray()
+  channels?: string[] | null;
+
+  /*
+   * { "ar": "...", "en": "..." } up to 40 characters per language, same
+   * rules as `names`; `badge_label` = the first language.
+   */
+  @IsOptional()
+  @IsObject()
+  badge_labels?: Record<string, string | null>;
+
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(20)
@@ -260,6 +276,22 @@ export class UpdateComboDto {
   @IsString()
   @MaxLength(40)
   badge_label?: string | null;
+
+  /*
+   * Sales channels (default: all six; at least one). Checked by the
+   * service: 422 CHANNELS_REQUIRED / INVALID_CHANNEL.
+   */
+  @IsOptional()
+  @IsArray()
+  channels?: string[] | null;
+
+  /*
+   * { "ar": "...", "en": "..." } up to 40 characters per language, same
+   * rules as `names`; `badge_label` = the first language.
+   */
+  @IsOptional()
+  @IsObject()
+  badge_labels?: Record<string, string | null>;
 }
 
 export class UpdateComboSlotDto {

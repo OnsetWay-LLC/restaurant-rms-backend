@@ -141,6 +141,21 @@ export class ReportsRepository {
   }
 
   /*
+   * O1 - contract type of the given branches (consolidation scope).
+   */
+  async contractTypesByBranch(
+    branchIds: string[],
+  ): Promise<{ id: string; contract_type: string }[]> {
+    if (branchIds.length === 0) return [];
+
+    return this.databaseService
+      .getConnection()('branches')
+      .withSchema(APP)
+      .select<{ id: string; contract_type: string }[]>('id', 'contract_type')
+      .whereIn('id', branchIds);
+  }
+
+  /*
    * ACC-ENT — net (debit − credit) per account of several books in a
    * date range (consolidated view).
    */

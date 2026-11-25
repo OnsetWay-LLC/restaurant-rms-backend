@@ -59,6 +59,7 @@ export const MAPPING_KEYS = [
   'card_clearing',
   'wallet_clearing',
   'delivery_app_clearing',
+  'cheques_under_collection',
   'accounts_receivable',
   'employee_advances',
   'inventory_food',
@@ -90,6 +91,8 @@ export const MAPPING_KEYS = [
   'returns_after_shift',
   'cash_over',
   'employee_penalty_income',
+  'income_tax_expense',
+  'income_tax_payable',
   'cogs_food',
   'cogs_beverage',
   'cogs_packaging',
@@ -101,6 +104,17 @@ export const MAPPING_KEYS = [
   'card_commission',
   'cash_short',
   'fx_gain_loss',
+  /* LOY — loyalty points (2104005 · 4301004 · 4401005 · 5204001) */
+  'loyalty_liability',
+  'loyalty_redemption_discount',
+  'loyalty_expired_income',
+  'loyalty_rewards_cost',
+  /* PRM — promotion cost (6302002) · SAL — bad debt write-off (6304001) */
+  'promotion_expense',
+  'bad_debt_expense',
+  /* HR — end-of-service provision */
+  'eos_expense',
+  'eos_provision',
 ] as const;
 
 export type MappingKey = (typeof MAPPING_KEYS)[number];
@@ -110,6 +124,18 @@ export type MappingKey = (typeof MAPPING_KEYS)[number];
  * 1108 account per branch instead).
  */
 export const BRANCH_ONLY_KEYS: readonly MappingKey[] = ['head_office_current'];
+
+/*
+ * Accounts of optional features: a scratch chart is not blocked from
+ * posting when they are unmapped (the feature that needs one fails on
+ * its own with ACCOUNT_MAPPING_MISSING).
+ */
+export const OPTIONAL_KEYS: readonly MappingKey[] = [
+  'eos_expense',
+  'eos_provision',
+  'income_tax_expense',
+  'income_tax_payable',
+];
 
 export function keysForBook(isMother: boolean): MappingKey[] {
   return MAPPING_KEYS.filter(
@@ -130,6 +156,7 @@ export const MAPPING_KEY_TYPES: Record<MappingKey, AccountType[]> = {
   card_clearing: ['asset'],
   wallet_clearing: ['asset'],
   delivery_app_clearing: ['asset'],
+  cheques_under_collection: ['asset'],
   accounts_receivable: ['asset'],
   employee_advances: ['asset'],
   inventory_food: ['asset'],
@@ -161,6 +188,8 @@ export const MAPPING_KEY_TYPES: Record<MappingKey, AccountType[]> = {
   returns_after_shift: ['revenue', 'expense'],
   cash_over: ['revenue'],
   employee_penalty_income: ['revenue'],
+  income_tax_expense: ['expense'],
+  income_tax_payable: ['liability'],
   cogs_food: ['expense'],
   cogs_beverage: ['expense'],
   cogs_packaging: ['expense'],
@@ -172,6 +201,14 @@ export const MAPPING_KEY_TYPES: Record<MappingKey, AccountType[]> = {
   card_commission: ['expense'],
   cash_short: ['expense'],
   fx_gain_loss: ['expense', 'revenue'],
+  loyalty_liability: ['liability'],
+  loyalty_redemption_discount: ['revenue', 'expense'],
+  loyalty_expired_income: ['revenue'],
+  loyalty_rewards_cost: ['expense'],
+  promotion_expense: ['expense'],
+  bad_debt_expense: ['expense'],
+  eos_expense: ['expense'],
+  eos_provision: ['liability'],
 };
 
 export const MAPPING_KEY_LABELS: Record<MappingKey, string> = {
@@ -180,6 +217,7 @@ export const MAPPING_KEY_LABELS: Record<MappingKey, string> = {
   card_clearing: 'Card collections',
   wallet_clearing: 'E-wallets and instant transfers',
   delivery_app_clearing: 'Delivery app collections',
+  cheques_under_collection: 'Cheques under collection',
   accounts_receivable: 'Customer receivables (credit sales)',
   employee_advances: 'Employee advances',
   inventory_food: 'Food inventory',
@@ -211,6 +249,8 @@ export const MAPPING_KEY_LABELS: Record<MappingKey, string> = {
   returns_after_shift: 'Returns after shift close',
   cash_over: 'Cash over',
   employee_penalty_income: 'Employee penalties (income)',
+  income_tax_expense: 'Income tax expense',
+  income_tax_payable: 'Income tax payable',
   cogs_food: 'Cost of food sold',
   cogs_beverage: 'Cost of beverages sold',
   cogs_packaging: 'Cost of packaging',
@@ -222,6 +262,14 @@ export const MAPPING_KEY_LABELS: Record<MappingKey, string> = {
   card_commission: 'Card commissions',
   cash_short: 'Cash shortage',
   fx_gain_loss: 'Exchange rate differences',
+  loyalty_liability: 'Loyalty points liability',
+  loyalty_redemption_discount: 'Points redemption discount',
+  loyalty_expired_income: 'Expired points income',
+  loyalty_rewards_cost: 'Loyalty rewards cost',
+  promotion_expense: 'Promotion expense (free items)',
+  bad_debt_expense: 'Bad debt expense',
+  eos_expense: 'End-of-service expense',
+  eos_provision: 'End-of-service provision',
 };
 
 /*

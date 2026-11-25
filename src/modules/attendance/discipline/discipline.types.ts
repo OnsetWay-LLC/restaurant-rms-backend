@@ -91,6 +91,8 @@ export interface MonthlySheet {
   hr_approved_by: string | null;
   hr_approved_at: Date | null;
   rejection_reason: string | null;
+  /* G1: why a sheet with scheduled days and no day worked was approved */
+  zero_work_reason?: string | null;
   generated_by: string | null;
   generated_at: Date;
 }

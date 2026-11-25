@@ -10,6 +10,7 @@ export const RETURN_STATUSES = [
   'approved',
   'posted',
   'cancelled',
+  'reversed',
 ] as const;
 export type ReturnStatus = (typeof RETURN_STATUSES)[number];
 
@@ -31,6 +32,9 @@ export interface ReturnLineView {
   reason: string | null;
   batch_no: string | null;
   movement_group_id: string | null;
+  /* stock cost and the input VAT posted inside the entry */
+  cost_amount: string | null;
+  posted_tax: string;
 }
 
 export interface ReturnEventView {
@@ -71,6 +75,17 @@ export interface SupplierReturnView {
   approved_at: Date | null;
   approval_note: string | null;
   tax_journal_entry_id: string | null;
+  /* posting links (null until posted) */
+  stock_movement_group_id: string | null;
+  journal_entry_id: string | null;
+  journal_entries: { id: string; entry_number: string }[];
+  debit_note_id: string | null;
+  /* stock cost of the goods that went back */
+  cost_amount: string | null;
+  /* input VAT reversed with it (the invoiced part) */
+  tax_amount: string | null;
+  refunded_amount: string;
+  refundable_amount: string;
   posted_at: Date | null;
   posted_by: string | null;
   cancelled_at: Date | null;
@@ -129,6 +144,9 @@ export interface ReturnHeaderRow {
   approved_at: Date | null;
   approval_note: string | null;
   tax_journal_entry_id: string | null;
+  cost_amount: string | null;
+  posted_tax: string | null;
+  journal_entry_id: string | null;
   posted_at: Date | null;
   posted_by: string | null;
   cancelled_at: Date | null;

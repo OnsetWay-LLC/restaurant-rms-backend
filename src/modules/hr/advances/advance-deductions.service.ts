@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import Decimal from 'decimal.js';
 import type { Knex } from 'knex';
 
+import { AdvanceFollowupService } from './advance-followup.service';
 import { AdvancesRepository } from './advances.repository';
 import { AdvancesService } from './advances.service';
 import type { DueInstallment } from './advances.types';
@@ -17,6 +18,7 @@ export class AdvanceDeductionsService {
   constructor(
     private readonly advancesRepository: AdvancesRepository,
     private readonly advancesService: AdvancesService,
+    private readonly followup: AdvanceFollowupService,
   ) {}
 
   listDue(
@@ -63,16 +65,38 @@ export class AdvanceDeductionsService {
       });
 
       const paid = new Decimal(line.paid_amount).plus(take);
+      /*
+       * FR-ADV-006: a "percent of salary" installment is whatever the month's
+       * salary gave, so the line is closed at the amount really taken and the
+       * following installments are rebuilt from the balance left.
+       */
+      const isPercent = request.plan_type === 'percent_salary';
 
       await this.advancesRepository.updateLine(trx, line.id, {
         paid_amount: paid.toFixed(4),
-        status: paid.greaterThanOrEqualTo(line.expected_amount)
-          ? 'paid'
-          : 'upcoming',
+        ...(isPercent ? { expected_amount: paid.toFixed(4) } : {}),
+        status:
+          isPercent || paid.greaterThanOrEqualTo(line.expected_amount)
+            ? 'paid'
+            : 'upcoming',
         payroll_run_id: payrollRunId,
       });
 
       await this.advancesService.reduceBalance(trx, request, take);
+
+      if (isPercent) {
+        const run = await trx('hr_payroll_runs')
+          .withSchema('app')
+          .where({ id: payrollRunId })
+          .select<{ period_month: string }[]>('period_month')
+          .first();
+        const base =
+          run && run.period_month > line.due_month
+            ? run.period_month
+            : line.due_month;
+
+        await this.followup.regenerateProjection(trx, request, base);
+      }
     }
   }
 }

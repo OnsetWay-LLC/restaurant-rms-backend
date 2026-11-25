@@ -18,6 +18,8 @@ export const JOURNAL_ENTRY_TYPES = [
   'payment',
   /* PUR — supplier invoices and credit notes */
   'purchase',
+  /* POS — sale invoices */
+  'sale',
   /* one opening-balances entry per book (entered by hand) */
   'opening',
   /* fiscal year close: results to retained earnings */

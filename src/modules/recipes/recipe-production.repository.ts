@@ -137,6 +137,7 @@ export class RecipeProductionRepository {
       'p.production_no',
       'p.recipe_id',
       'r.name as recipe_name',
+      'r.names as recipe_names',
       'p.version_id',
       'v.version_no',
       'p.branch_id',
@@ -209,6 +210,26 @@ export class RecipeProductionRepository {
       reversed_by: actorUserId,
       reverse_reason: reason,
     });
+  }
+
+  /*
+   * E1 — a closed production order whose batch is reversed gets a history
+   * row (the yield report leaves it out, the order detail warns).
+   */
+  async noteReversedBatchOrders(
+    db: Db,
+    batchId: string,
+    reason: string,
+    actorUserId: string,
+  ): Promise<void> {
+    await db.raw(
+      `INSERT INTO ${S}.prd_status_history
+              (order_id, from_status, to_status, action, reason, actor_id)
+       SELECT o.id, o.status, o.status, 'batch_reversed', ?, ?
+         FROM ${S}.prd_orders o
+        WHERE o.production_batch_id = ?`,
+      [`Batch reversed: ${reason}`.slice(0, 500), actorUserId, batchId],
+    );
   }
 
   async baseCurrency(db: Db): Promise<string> {

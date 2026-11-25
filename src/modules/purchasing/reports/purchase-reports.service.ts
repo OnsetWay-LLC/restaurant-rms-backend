@@ -799,7 +799,8 @@ export class PurchaseReportsService {
   /*
    * Every input-tax line behind the VAT return, traceable to its
    * document: posted purchase invoices (+) and posted supplier returns
-   * (−), with the tax group, its treatment (standard / zero-rated /
+   * (−) and posted manual debit notes (−; the ones created by a return are
+   * the return itself), with the tax group, its treatment (standard / zero-rated /
    * exempt), the rate and the amounts. The summary is grouped by
    * treatment, group and rate so the return can be prepared by
    * classification and period.
@@ -818,6 +819,11 @@ export class PurchaseReportsService {
       this.branch('r.branch_id', scope, query.branch_id),
       this.eq('r.supplier_id', query.supplier_id),
       this.range('r.return_date', query.from, query.to),
+    );
+    const dnWhere = this.join(
+      this.branch('d.branch_id', scope, query.branch_id),
+      this.eq('d.supplier_id', query.supplier_id),
+      this.range('d.note_date', query.from, query.to),
     );
 
     const body = `
@@ -845,8 +851,19 @@ export class PurchaseReportsService {
         JOIN ${S}.pur_suppliers s ON s.id = r.supplier_id
         LEFT JOIN ${S}.tax_groups g ON g.code = l.tax_group_code
        WHERE true ${retWhere.sql}
+      UNION ALL
+      SELECT 'debit_note', d.id, d.debit_note_number, d.note_date::text,
+             d.posted_at::text, d.journal_entry_id,
+             d.supplier_id, s.name, d.branch_id,
+             d.tax_group_code, COALESCE(g.tax_treatment, 'unknown'),
+             d.tax_rate::text,
+             (-d.subtotal)::text, (-d.tax_total)::text
+        FROM ${S}.pur_debit_notes d
+        JOIN ${S}.pur_suppliers s ON s.id = d.supplier_id
+        LEFT JOIN ${S}.tax_groups g ON g.code = d.tax_group_code
+       WHERE d.kind = 'manual' AND d.status = 'posted' ${dnWhere.sql}
       ORDER BY document_date, document_number`;
-    const params = [...invWhere.params, ...retWhere.params];
+    const params = [...invWhere.params, ...retWhere.params, ...dnWhere.params];
 
     const summary = await this.rows<{
       tax_treatment: string;

@@ -14,6 +14,7 @@ import type { AuthorizationAssignment } from '../../../auth/authorization/author
 import { hasPermissionForBranch } from '../../../auth/authorization/permission-check';
 import { PostingService } from '../../accounting/journal-entries/posting.service';
 import { MappingsService } from '../../accounting/mappings/mappings.service';
+import { assertDifferentApprover } from '../../attendance/approval-sod';
 
 import { NotificationsService } from '../../notifications/notifications.service';
 
@@ -23,6 +24,8 @@ import { HrApproveAdvanceDto } from './dto/hr-approve-advance.dto';
 import { ListAdvancesQueryDto } from './dto/list-advances-query.dto';
 import { RecordRepaymentDto } from './dto/record-repayment.dto';
 
+import { AdvancePolicyService } from './advance-policy.service';
+import { buildPercentSchedule } from './advance-schedule';
 import { AdvancesRepository } from './advances.repository';
 import type {
   AdvanceDetail,
@@ -73,6 +76,7 @@ export class AdvancesService {
     private readonly postingService: PostingService,
     private readonly mappingsService: MappingsService,
     private readonly notifications: NotificationsService,
+    private readonly policyService: AdvancePolicyService,
   ) {}
 
   /* ------------------------------ request ------------------------- */
@@ -133,9 +137,57 @@ export class AdvancesService {
       });
     }
 
+    /*
+     * FR-ADV-003 / BR-ADV-04 — automatic eligibility check. With no active
+     * policy nothing is checked. A "block" policy refuses a not_eligible
+     * request unless a holder of hr.advance.override_eligibility gives a
+     * reason (stored on the request); a "warn" policy only records it.
+     */
+    const eligibility = await this.policyService.evaluate(
+      this.advancesRepository.knex,
+      employee.id,
+      dto.amount,
+    );
+    let eligibilityStatus: string = eligibility.status;
+    let overrideReason: string | null = null;
+
+    if (eligibility.status === 'not_eligible') {
+      const reason = dto.override_reason?.trim() || null;
+      const canOverride = hasPermissionForBranch(
+        actor.assignments,
+        'hr.advance.override_eligibility',
+        employee.branch_id,
+      );
+
+      if (reason && canOverride) {
+        overrideReason = reason;
+        eligibilityStatus = 'overridden';
+      } else if (eligibility.enforcement === 'block') {
+        if (reason) {
+          throw new ForbiddenException({
+            code: 'OVERRIDE_NOT_ALLOWED',
+            message: 'You are not allowed to override the eligibility check.',
+          });
+        }
+
+        throw new UnprocessableEntityException({
+          code: 'ADVANCE_NOT_ELIGIBLE',
+          message:
+            'The employee is not eligible for this advance under the policy.',
+          reasons: eligibility.reasons,
+          max_allowed_amount: eligibility.max_allowed_amount,
+        });
+      }
+    }
+
     try {
       const id = await this.advancesRepository.knex.transaction(async (trx) => {
         const newId = await this.advancesRepository.insertRequest(trx, {
+          eligibility_status: eligibilityStatus,
+          eligibility_reasons: JSON.stringify(eligibility.reasons),
+          eligibility_override_reason: overrideReason,
+          eligibility_override_by: overrideReason ? actor.userId : null,
+          eligibility_override_at: overrideReason ? new Date() : null,
           request_number: await this.advancesRepository.nextRequestNumber(trx),
           employee_id: employee.id,
           branch_id: employee.branch_id,
@@ -288,6 +340,64 @@ export class AdvancesService {
 
       this.assertStatus(request, ['pending_hr']);
       await this.assertNotOwn(actor, request);
+      /* G1: the HR stage is done by someone other than the manager stage */
+      await assertDifferentApprover(
+        trx,
+        request.manager_decided_by,
+        actor.userId,
+      );
+
+      /* BR-ADV-07 / FR-ADV-006 — plan limits of the policy */
+      const policy = await this.policyService.findEffective(
+        trx,
+        request.branch_id,
+      );
+
+      if (
+        policy &&
+        dto.plan_type === 'installments' &&
+        (dto.installments_count ?? 1) > policy.max_installments
+      ) {
+        throw new UnprocessableEntityException({
+          code: 'INSTALLMENTS_EXCEED_POLICY',
+          message: `The policy allows at most ${policy.max_installments} installments.`,
+        });
+      }
+
+      if (
+        policy &&
+        dto.plan_type === 'percent_salary' &&
+        new Decimal(dto.percent_of_salary ?? 0).greaterThan(
+          policy.max_percent_of_salary,
+        )
+      ) {
+        throw new UnprocessableEntityException({
+          code: 'PERCENT_EXCEEDS_POLICY',
+          message: `The policy allows at most ${policy.max_percent_of_salary}% of the salary.`,
+        });
+      }
+
+      /* FR-ADV-006 — projected schedule (the payroll takes the real % each month) */
+      const percentSchedule =
+        dto.plan_type === 'percent_salary' && firstDue
+          ? buildPercentSchedule(
+              new Decimal(request.amount),
+              new Decimal(dto.percent_of_salary ?? 0),
+              new Decimal(
+                await this.policyService.baseSalary(trx, request.employee_id),
+              ),
+              firstDue,
+              1,
+            )
+          : null;
+
+      if (dto.plan_type === 'percent_salary' && !percentSchedule) {
+        throw new UnprocessableEntityException({
+          code: 'PLAN_INVALID',
+          message:
+            'The percent is too low (more than 60 months) or the salary is zero.',
+        });
+      }
 
       const count =
         dto.plan_type === 'installments'
@@ -299,8 +409,16 @@ export class AdvancesService {
       await this.advancesRepository.updateRequest(trx, id, {
         status: 'approved',
         plan_type: dto.plan_type,
-        installments_count: count || null,
+        installments_count: count || percentSchedule?.length || null,
         first_due_month: firstDue,
+        percent_of_salary:
+          dto.plan_type === 'percent_salary'
+            ? new Decimal(dto.percent_of_salary ?? 0).toFixed(2)
+            : null,
+        percentage_base:
+          dto.plan_type === 'percent_salary'
+            ? (policy?.percentage_base ?? 'gross')
+            : null,
         hr_decided_by: actor.userId,
         hr_decided_at: new Date(),
         hr_note: dto.note?.trim() || null,
@@ -316,7 +434,16 @@ export class AdvancesService {
         resolve: false,
       });
 
-      if (count > 0 && firstDue) {
+      if (percentSchedule) {
+        await this.advancesRepository.insertLines(
+          trx,
+          percentSchedule.map((item) => ({
+            advance_id: id,
+            employee_id: request.employee_id,
+            ...item,
+          })),
+        );
+      } else if (count > 0 && firstDue) {
         /*
          * FR-ADV-005 / BR-ADV-06 — equal installments, the rounding
          * remainder goes to the last one; the sum equals the amount.

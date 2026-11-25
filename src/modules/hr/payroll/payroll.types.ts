@@ -1,6 +1,16 @@
 export type PayrollStatus =
   'draft' | 'pending_approval' | 'posted' | 'cancelled';
 
+/* G1: an employee left out of a payroll run (no approved monthly sheet) */
+export interface PayrollSkippedEmployee {
+  employee_id: string;
+  employee_code: string;
+  full_name: string;
+  branch_id: string;
+  sheet_status: string;
+  reason: string;
+}
+
 export interface PayrollSettings {
   id: number;
   day_divisor: number;

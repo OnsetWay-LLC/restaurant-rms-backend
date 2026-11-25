@@ -3,6 +3,7 @@ import {
   HttpException,
   Injectable,
   NotFoundException,
+  OnModuleInit,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import Decimal from 'decimal.js';
@@ -34,6 +35,10 @@ import type { UpdateTransferDto } from './dto/update-transfer.dto';
 
 import { lineBalance } from './transfer-calc';
 import { TransfersRepository } from './transfers.repository';
+import {
+  parentApprovalLevels,
+  TrfSettingsService,
+} from './trf-settings.service';
 
 import type {
   SourceStockItem,
@@ -77,6 +82,8 @@ interface PreparedLine {
 
 interface Shortage {
   line_id: string | null;
+  /* every line of that item (the shortage is per item over all its lines) */
+  line_ids?: string[];
   item_id: string;
   requested_qty: string;
   available_qty: string;
@@ -88,14 +95,25 @@ interface Shortage {
  * cancel before goods issue. Vouchers: TransferVouchersService.
  */
 @Injectable()
-export class TransfersService {
+export class TransfersService implements OnModuleInit {
   constructor(
     private readonly transfersRepository: TransfersRepository,
     private readonly uomConversionService: UomConversionService,
     private readonly notifications: NotificationsService,
     private readonly supplyLinks: SupplyLinksPolicyService,
     private readonly approvals: ApprovalsService,
+    private readonly trfSettings: TrfSettingsService,
   ) {}
+
+  /*
+   * FR-TRF-004 / 005 — the approvals inbox asks for the value and the
+   * extra (parent-branch) level of each pending transfer.
+   */
+  onModuleInit(): void {
+    this.approvals.registerExtrasLoader('trf_transfer', (db, id) =>
+      this.trfSettings.extrasOf(db, id),
+    );
+  }
 
   /*
    * FR-TRF-001 / 002 — draft (with optional lines).
@@ -416,7 +434,17 @@ export class TransfersService {
        * APR — the owner switched approval off for transfers: submitted
        * and approved in one step (stock stays reserved for the issue).
        */
-      const mode = (await this.approvals.resolve(trx, 'trf_transfer')).mode;
+      /*
+       * FR-TRF-004 / 005 — value + parent-branch snapshot, then the chain
+       * of THIS request (value tiers + mandatory parent-branch level).
+       */
+      const snapshot = await this.trfSettings.snapshotForApproval(
+        trx,
+        transfer,
+      );
+      const mode = (
+        await this.approvals.resolveFor(trx, this.approvalDocument(snapshot))
+      ).mode;
 
       if (mode === 'none') {
         await this.transfersRepository.updateTransfer(trx, transfer.id, {
@@ -570,6 +598,8 @@ export class TransfersService {
       number: transfer.transfer_number,
       branchId: transfer.source_branch_id,
       requesterIds: [transfer.created_by, transfer.submitted_by],
+      amount: transfer.estimated_value ?? null,
+      extraLevels: parentApprovalLevels(transfer),
     };
   }
 
@@ -894,7 +924,7 @@ export class TransfersService {
       branchId: string | null,
       recipients: NotifyInput['recipients'],
       extra: Partial<NotifyInput> = {},
-    ): Promise<void> =>
+    ): Promise<unknown> =>
       this.notifications.notify(trx, {
         type,
         params,
@@ -1015,8 +1045,13 @@ export class TransfersService {
     const today = await fetchRestaurantToday(trx);
     const shortages: Shortage[] = [];
     const totals = new Map<string, Decimal>();
+    const lineIdsByItem = new Map<string, string[]>();
 
     for (const line of lines) {
+      lineIdsByItem.set(line.item_id, [
+        ...(lineIdsByItem.get(line.item_id) ?? []),
+        line.id,
+      ]);
       totals.set(
         line.item_id,
         (totals.get(line.item_id) ?? new Decimal(0)).plus(line.requested_qty),
@@ -1067,8 +1102,11 @@ export class TransfersService {
       const available = usable.minus(reserved);
 
       if (available.lt(requested)) {
+        const itemLineIds = lineIdsByItem.get(itemId) ?? [];
+
         shortages.push({
-          line_id: null,
+          line_id: itemLineIds[0] ?? null,
+          line_ids: itemLineIds,
           item_id: itemId,
           requested_qty: requested.toFixed(4),
           available_qty: Decimal.max(available, 0).toFixed(4),

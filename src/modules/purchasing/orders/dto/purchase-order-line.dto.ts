@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   IsNotEmpty,
   IsNumber,
   IsOptional,
@@ -6,6 +7,7 @@ import {
   IsUUID,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 
 /*
@@ -13,9 +15,21 @@ import {
  * unit WITHOUT tax; the tax is added from the tax group.
  */
 export class PurchaseOrderLineDto {
+  /*
+   * X4: send `barcode` instead of item_id / uom_id. The service fills
+   * item_id / uom_id from the purchasing barcode before validation, so
+   * downstream code always sees both (typed as required).
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  barcode?: string;
+
+  @ValidateIf((line: PurchaseOrderLineDto) => !line.barcode)
   @IsUUID()
   item_id!: string;
 
+  @ValidateIf((line: PurchaseOrderLineDto) => !line.barcode)
   @IsUUID()
   uom_id!: string;
 
@@ -43,4 +57,9 @@ export class PurchaseOrderLineDto {
   @IsString()
   @MaxLength(500)
   notes?: string;
+
+  /* FR-PUR-002: confirm the use of an expired agreed price */
+  @IsOptional()
+  @IsBoolean()
+  confirm_expired_price?: boolean;
 }

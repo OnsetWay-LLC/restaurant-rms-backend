@@ -170,6 +170,33 @@ export class StockMovementsRepository {
    * TRF — the shelf of a system warehouse (one shelf, created by the
    * migration).
    */
+  async isStoreWarehouse(
+    trx: Knex.Transaction,
+    warehouseId: string,
+  ): Promise<boolean> {
+    const row = await trx('warehouses')
+      .withSchema(APP_SCHEMA)
+      .select('id')
+      .where({ id: warehouseId, warehouse_type: 'store' })
+      .first<{ id: string } | undefined>();
+
+    return !!row;
+  }
+
+  /*
+   * Non-system, non-archived warehouses of a branch (id + type).
+   */
+  async findBranchWarehouses(
+    trx: Knex.Transaction,
+    branchId: string,
+  ): Promise<{ id: string; warehouse_type: string }[]> {
+    return trx('warehouses')
+      .withSchema(APP_SCHEMA)
+      .select('id', 'warehouse_type')
+      .where({ branch_id: branchId, is_system: false })
+      .whereNull('archived_at');
+  }
+
   async findFirstActiveLocation(
     trx: Knex.Transaction,
     warehouseId: string,
@@ -562,7 +589,44 @@ export class StockMovementsRepository {
       .limit(filters.limit)
       .offset(filters.offset)) as StockMovement[];
 
-    return rows;
+    return this.withReceiveInfo(rows);
+  }
+
+  /*
+   * Adds receive_kind + supplier_name (read-only) to the listed rows.
+   */
+  private async withReceiveInfo(
+    rows: StockMovement[],
+  ): Promise<StockMovement[]> {
+    const supplierIds = [
+      ...new Set(rows.map((row) => row.supplier_id).filter((id) => !!id)),
+    ] as string[];
+
+    const names = new Map<string, string>();
+
+    if (supplierIds.length > 0) {
+      const suppliers = await this.databaseService
+        .getConnection()('pur_suppliers')
+        .withSchema(APP_SCHEMA)
+        .select('id', 'name')
+        .whereIn('id', supplierIds);
+
+      for (const supplier of suppliers as { id: string; name: string }[]) {
+        names.set(supplier.id, supplier.name);
+      }
+    }
+
+    return rows.map((row) => ({
+      ...row,
+      receive_kind: receiveKindOf(
+        row.movement_type,
+        row.supplier_id,
+        row.qty_signed,
+      ),
+      supplier_name: row.supplier_id
+        ? (names.get(row.supplier_id) ?? null)
+        : null,
+    }));
   }
 
   async countMovements(filters: StockMovementListFilters): Promise<number> {
@@ -706,4 +770,23 @@ export class StockMovementsRepository {
 
     return rows;
   }
+}
+
+/*
+ * Where received stock came from: a receipt with a supplier → supplier,
+ * without one → opening stock; incoming transfer / positive adjustment.
+ */
+export function receiveKindOf(
+  movementType: string,
+  supplierId: string | null,
+  qtySigned: string,
+): 'opening' | 'supplier' | 'transfer' | 'adjustment' | null {
+  if (movementType === 'receive') return supplierId ? 'supplier' : 'opening';
+
+  if (Number(qtySigned) > 0) {
+    if (movementType === 'transfer') return 'transfer';
+    if (movementType === 'adjustment') return 'adjustment';
+  }
+
+  return null;
 }

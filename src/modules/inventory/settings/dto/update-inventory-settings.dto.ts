@@ -13,4 +13,8 @@ export class UpdateInventorySettingsDto {
   @Min(0)
   @Max(3650)
   near_expiry_alert_days?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  auto_voucher_for_movements?: boolean;
 }

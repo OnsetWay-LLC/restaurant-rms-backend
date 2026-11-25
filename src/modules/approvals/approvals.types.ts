@@ -42,6 +42,20 @@ export interface ApprovalLevelRow {
   name: string | null;
   role_codes: string[];
   user_ids: string[];
+  /*
+   * FR-TRF-004 — value tier (pg numeric → string). The level applies to
+   * a document whose amount is >= min_amount and < max_amount; both
+   * null = always.
+   */
+  min_amount?: string | null;
+  max_amount?: string | null;
+  /*
+   * FR-TRF-005 — run-time levels added by a module (not stored in
+   * apr_policy_levels): the roles are matched in this branch instead of
+   * the document branch, or by a module permission.
+   */
+  scope_branch_id?: string | null;
+  permission_code?: string | null;
 }
 
 export interface ApprovalLevelView extends ApprovalLevelRow {
@@ -91,6 +105,13 @@ export interface ApprovalDocument {
   voucherTypeId?: string | null;
   /* created_by / submitted_by — they cannot sign their own document */
   requesterIds: (string | null)[];
+  /*
+   * FR-TRF-004 / 005 — optional: the document value (picks the value
+   * tiers of the policy) and levels the module requires on top of the
+   * policy. Documents that send neither behave as before.
+   */
+  amount?: string | null;
+  extraLevels?: ApprovalLevelRow[];
 }
 
 /*

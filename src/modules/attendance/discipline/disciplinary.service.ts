@@ -11,6 +11,7 @@ import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 
 import { NotificationsService } from '../../notifications/notifications.service';
+import { assertCreatorNotApprover } from '../approval-sod';
 import { AttendanceRepository } from '../attendance.repository';
 
 import { CreateDisciplinaryDto } from './dto/create-disciplinary.dto';
@@ -212,6 +213,11 @@ export class DisciplinaryService {
           code: 'CANNOT_APPROVE_OWN_REQUEST',
           message: 'You cannot decide on your own penalty or incentive.',
         });
+      }
+
+      /* G1: the person who recorded it cannot approve it (unless allow_self_approval) */
+      if (decision === 'approve') {
+        await assertCreatorNotApprover(trx, action.created_by, actorUserId);
       }
 
       if (action.status !== 'pending_approval') {

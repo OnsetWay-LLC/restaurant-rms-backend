@@ -18,8 +18,12 @@ import { InventoryLocationsModule } from './modules/inventory/locations/location
 import { InventoryStockCountsModule } from './modules/inventory/stock-counts/stock-counts.module';
 import { InventoryReorderModule } from './modules/inventory/reorder/reorder.module';
 import { InventoryVouchersModule } from './modules/inventory/vouchers/vouchers.module';
+import { InventoryWaveModule } from './modules/inventory/inventory-wave/inventory-wave.module';
 import { AccountingModule } from './modules/accounting/accounting.module';
+import { TaxReturnOutputModule } from './modules/accounting/tax-engine/tax-return-output.module';
 import { PurchasingModule } from './modules/purchasing/purchasing.module';
+import { CrmModule } from './modules/crm/crm.module';
+import { PosModule } from './modules/pos/pos.module';
 import { TransfersModule } from './modules/transfers/transfers.module';
 import { PositionsModule } from './modules/hr/positions/positions.module';
 import { EmployeesModule } from './modules/hr/employees/employees.module';
@@ -36,6 +40,32 @@ import { TaxModule } from './modules/tax/tax.module';
 import { DeliveryModule } from './modules/delivery/delivery.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { ApprovalsModule } from './modules/approvals/approvals.module';
+import { LoyaltyModule } from './modules/loyalty/loyalty.module';
+import { PromotionsModule } from './modules/promotions/promotions.module';
+import { SalesModule } from './modules/sales/sales.module';
+import { MarketingModule } from './modules/marketing/marketing.module';
+import { EinvoicingModule } from './modules/einvoicing/einvoicing.module';
+import { QrModule } from './modules/pos/qr/qr.module';
+import { SystemToolsModule } from './modules/system-tools/system-tools.module';
+import { DashboardModule } from './modules/dashboard/dashboard.module';
+import { ReportsRegistryModule } from './modules/reports-registry/reports-registry.module';
+import { BankingModule } from './modules/banking/banking.module';
+import { PaymentsModule } from './modules/payments/payments.module';
+import { QualityModule } from './modules/quality/quality.module';
+import { ReceiptsModule } from './modules/receipts/receipts.module';
+import { FranchiseModule } from './modules/franchise/franchise.module';
+import { GeoModule } from './modules/geo/geo.module';
+import { DirectChannelsModule } from './modules/direct-channels/direct-channels.module';
+import { MapModule } from './modules/map/map.module';
+import { PlanningModule } from './modules/planning/planning.module';
+import { KdsModule } from './modules/kds/kds.module';
+import { GlueCoreModule } from './modules/glue/glue-core.module';
+import { GlueModule } from './modules/glue/glue.module';
+import { InventoryHubModule } from './modules/inventory/inventory-hub/inventory-hub.module';
+import { GeoMarketingModule } from './modules/geo-marketing/geo-marketing.module';
+import { RatingsModule } from './modules/ratings/ratings.module';
+import { ReportsExtraModule } from './modules/accounting/reports-extra/reports-extra.module';
+import { DocumentNumberingModule } from './modules/document-numbering/document-numbering.module';
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -57,8 +87,14 @@ import { ApprovalsModule } from './modules/approvals/approvals.module';
     InventoryStockCountsModule,
     InventoryReorderModule,
     InventoryVouchersModule,
+    InventoryWaveModule,
     AccountingModule,
+    TaxReturnOutputModule,
+    ReceiptsModule,
+    FranchiseModule,
     PurchasingModule,
+    CrmModule,
+    PosModule,
     TransfersModule,
     PositionsModule,
     EmployeesModule,
@@ -75,6 +111,30 @@ import { ApprovalsModule } from './modules/approvals/approvals.module';
     DeliveryModule,
     NotificationsModule,
     ApprovalsModule,
+    LoyaltyModule,
+    PromotionsModule,
+    SalesModule,
+    MarketingModule,
+    EinvoicingModule,
+    QrModule,
+    SystemToolsModule,
+    DashboardModule,
+    ReportsRegistryModule,
+    BankingModule,
+    QualityModule,
+    GeoModule,
+    DirectChannelsModule,
+    MapModule,
+    PlanningModule,
+    KdsModule,
+    GlueCoreModule,
+    GlueModule,
+    InventoryHubModule,
+    PaymentsModule,
+    GeoMarketingModule,
+    RatingsModule,
+    ReportsExtraModule,
+    DocumentNumberingModule,
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -189,6 +189,7 @@ export const CHART_GROUPS: ChartNode[] = [
   { code: '6501', name: 'مصاريف بنكية' },
   { code: '6599', name: 'أخرى' },
   { code: '69', name: 'مصاريف أخرى' },
+  { code: '6901', name: 'ضريبة الدخل' },
   { code: '6999', name: 'أخرى' },
 
   { code: '99', name: 'أخرى' },
@@ -214,6 +215,11 @@ export const CHART_ACCOUNTS: ChartNode[] = [
     code: '1103003',
     name: 'تحصيلات تطبيقات التوصيل',
     key: 'delivery_app_clearing',
+  },
+  {
+    code: '1103004',
+    name: 'شيكات تحت التحصيل',
+    key: 'cheques_under_collection',
   },
   {
     code: '1104001',
@@ -244,7 +250,7 @@ export const CHART_ACCOUNTS: ChartNode[] = [
 
   { code: '2101001', name: 'الموردون', key: 'accounts_payable' },
   { code: '2102001', name: 'ضريبة المبيعات المستحقة', key: 'vat_payable' },
-  { code: '2102002', name: 'ضريبة الدخل المستحقة' },
+  { code: '2102002', name: 'ضريبة الدخل المستحقة', key: 'income_tax_payable' },
   { code: '2103001', name: 'الرواتب المستحقة', key: 'salaries_payable' },
   { code: '2103002', name: 'البقشيش المستحق للموظفين', key: 'tips_payable' },
   {
@@ -252,6 +258,7 @@ export const CHART_ACCOUNTS: ChartNode[] = [
     name: 'الضمان الاجتماعي المستحق',
     key: 'social_security_payable',
   },
+  { code: '2103004', name: 'مخصص نهاية الخدمة', key: 'eos_provision' },
   { code: '2104001', name: 'بطاقات الهدايا والقسائم', key: 'gift_cards' },
   {
     code: '2104002',
@@ -326,6 +333,7 @@ export const CHART_ACCOUNTS: ChartNode[] = [
 
   { code: '6101001', name: 'الرواتب', key: 'salaries_expense' },
   { code: '6101002', name: 'العمل الإضافي' },
+  { code: '6101003', name: 'مصروف نهاية الخدمة', key: 'eos_expense' },
   { code: '6102001', name: 'الضمان الاجتماعي' },
   { code: '6102002', name: 'التأمين الصحي' },
   { code: '6199001', name: 'أخرى' },
@@ -353,6 +361,7 @@ export const CHART_ACCOUNTS: ChartNode[] = [
   { code: '6501002', name: 'الفوائد' },
   { code: '6501003', name: 'فروقات أسعار الصرف', key: 'fx_gain_loss' },
   { code: '6599001', name: 'أخرى' },
+  { code: '6901001', name: 'مصروف ضريبة الدخل', key: 'income_tax_expense' },
   { code: '6999001', name: 'أخرى' },
 ];
 

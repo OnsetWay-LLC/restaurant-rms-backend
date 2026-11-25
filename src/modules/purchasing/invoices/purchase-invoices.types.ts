@@ -52,6 +52,12 @@ export interface PurchaseInvoiceRow {
   /* FR-PUR-010 — the total printed on the supplier's invoice, and how far the lines are from it */
   declared_total: string | null;
   declared_total_diff: string | null;
+  /* BR-PUR-13 — invoice currency (null = the book currency) and its rate to the book currency */
+  currency_code: string | null;
+  exchange_rate: string | null;
+  exchange_rate_date: string | null;
+  exchange_rate_stale: boolean;
+  original_declared_total: string | null;
   /* every purchase order the invoice covers */
   orders?: { id: string; po_number: string }[];
   paid_amount: string;
@@ -95,6 +101,9 @@ export interface PurchaseInvoiceLineRow {
   line_total: string;
   received_unit_cost: string | null;
   price_variance: string;
+  free_qty: string;
+  /* value taken off the received cost because of free goods */
+  free_cost_adjustment: string;
 }
 
 export interface PurchaseInvoiceLineView extends PurchaseInvoiceLineRow {
@@ -190,6 +199,7 @@ export interface PreparedInvoiceLine {
   line_total: string;
   received_unit_cost: string | null;
   price_variance: string;
+  free_qty: string;
 }
 
 /* a receipt line with what the invoice needs to know about it */
@@ -199,6 +209,7 @@ export interface InvoiceReceiptLineRow {
   receipt_number: string;
   receipt_status: string;
   receipt_branch_id: string;
+  receipt_warehouse_id: string;
   supplier_id: string;
   order_id: string | null;
   order_line_id: string | null;

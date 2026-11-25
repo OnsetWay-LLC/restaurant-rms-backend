@@ -14,6 +14,7 @@ import type { AuthorizationAssignment } from '../../../auth/authorization/author
 
 import { NotificationsService } from '../../notifications/notifications.service';
 
+import { assertDifferentApprover } from '../approval-sod';
 import { AttendanceRepository } from '../attendance.repository';
 import {
   AttendanceSummaryService,
@@ -250,6 +251,9 @@ export class LeaveRequestsService {
         if (request.status !== 'pending_manager') {
           throw invalidStatus(request.status, ['pending_manager']);
         }
+
+        /* G1: the manager stage is done by someone other than the HR stage */
+        await assertDifferentApprover(trx, request.hr_decided_by, actor.userId);
 
         if (dto.decision === 'reject') {
           await this.leavesRepository.updateLeaveRequest(trx, id, {

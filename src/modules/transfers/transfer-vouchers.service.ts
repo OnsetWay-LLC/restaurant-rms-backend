@@ -22,6 +22,7 @@ import type { TransferVarianceDto } from './dto/transfer-variance.dto';
 import { lineBalance } from './transfer-calc';
 import { TransfersRepository } from './transfers.repository';
 import { TransfersService } from './transfers.service';
+import { TrfPricingService } from './trf-pricing.service';
 
 import { TRF_SOURCE } from './transfers.types';
 import type {
@@ -54,6 +55,7 @@ export class TransferVouchersService {
     private readonly transfersRepository: TransfersRepository,
     private readonly transfersService: TransfersService,
     private readonly stockMovementsService: StockMovementsService,
+    private readonly pricing: TrfPricingService,
   ) {}
 
   /*
@@ -182,6 +184,9 @@ export class TransferVouchersService {
         issued_by: actorUserId,
         ...this.shipmentChanges(dto.shipment),
       });
+
+      /* FR-TRF-017 / 018 — Due-To / Due-From at the policy price */
+      await this.pricing.recordIssue(trx, transfer, voucher.id, actorUserId);
 
       await this.transfersService.logEvent(
         trx,

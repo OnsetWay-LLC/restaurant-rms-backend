@@ -138,6 +138,34 @@ export const NOTIFICATION_TYPES: Record<string, TypeDef> = {
   'accounting.mapping_missing': t('accounting', 'urgent'),
   'accounting.fx_fetch_failed': t('accounting', 'urgent'),
   'accounting.fx_rate_missing': t('accounting', 'action'),
+  /* ORG governance (N6_ORG, 2026-11-09) */
+  'org.account_request.pending': t('approvals', 'action'),
+  'org.account_request.escalated': t('approvals', 'urgent'),
+  'org.account_request.decided': t('my_requests', 'info'),
+  'org.policy_override.pending': t('approvals', 'action'),
+  'org.policy_override.decided': t('my_requests', 'info'),
+  'org.activation.expiring': t('accounting', 'action'),
+  'org.activation.expired': t('accounting', 'urgent'),
+  'org.tax_identity.expiring': t('accounting', 'action'),
+  'org.intercompany.variance': t('accounting', 'action'),
+  /* POS gaps (2026-11-02): cheques */
+  'pos.cheque_bounced': t('accounting', 'urgent'),
+  'pos.cheque_due': t('accounting', 'action'),
+  /* Z2_FIN: hierarchical period close (BR-ORG-13 / 14) */
+  'org.period.branch_closed': t('accounting', 'info'),
+  'org.period.reopened': t('accounting', 'action'),
+  'org.period.reopen_overdue': t('accounting', 'urgent'),
+  /* POS wave (W2_POS): a kitchen change nobody acknowledged */
+  'pos.kitchen_change_unacked': t('approvals', 'urgent'),
+  /* QLT (K4_QLT): unified quality alerts and approvals */
+  'qlt.alert_critical': t('inventory', 'urgent'),
+  'qlt.alert_warning': t('inventory', 'action'),
+  'qlt.alert_info': t('inventory', 'info'),
+  'qlt.approval_pending': t('approvals', 'action'),
+  'qlt.approval_result': t('my_requests', 'info'),
+  /* RTG (N4_RET_RTG): a low customer rating */
+  'rtg.low_rating': t('performance', 'urgent'),
+  'rtg.low_item_rating': t('performance', 'action'),
   /* administration and security (owner) */
   'security.account_locked': t('security', 'urgent'),
   'security.user_created': t('security', 'info'),

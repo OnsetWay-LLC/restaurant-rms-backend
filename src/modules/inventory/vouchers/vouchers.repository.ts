@@ -4,6 +4,8 @@ import type { Knex } from 'knex';
 import { applyBranchScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 import { DatabaseService } from '../../../database/database.service';
+import { ActivationGuardService } from '../../glue/activation-guard.service';
+import { NumberingGlueService } from '../../glue/numbering-glue.service';
 
 import type {
   InventoryVoucher,
@@ -55,7 +57,11 @@ interface MaxRow {
 
 @Injectable()
 export class VouchersRepository {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly numberingGlue: NumberingGlueService,
+    private readonly activationGuard: ActivationGuardService,
+  ) {}
 
   private get knex(): Knex {
     return this.databaseService.getConnection();
@@ -202,6 +208,26 @@ export class VouchersRepository {
    * voucher type's own prefix when it has one set (checklist #2).
    */
   async nextNumber(
+    trx: Knex.Transaction,
+    type: Pick<VoucherType, 'direction' | 'number_prefix'>,
+    branchId: string | null,
+  ): Promise<string> {
+    await this.activationGuard.assert(branchId, 'INV', null, trx);
+
+    /* Z1_GLUE: the default in / out vouchers use the central numbering; a type with its own prefix keeps it */
+    if (!type.number_prefix) {
+      return this.numberingGlue.issue(
+        trx,
+        type.direction === 'in' ? 'inv_in' : 'inv_out',
+        null,
+        () => this.legacyNextNumber(trx, type, branchId),
+      );
+    }
+
+    return this.legacyNextNumber(trx, type, branchId);
+  }
+
+  private async legacyNextNumber(
     trx: Knex.Transaction,
     type: Pick<VoucherType, 'direction' | 'number_prefix'>,
     branchId: string | null,

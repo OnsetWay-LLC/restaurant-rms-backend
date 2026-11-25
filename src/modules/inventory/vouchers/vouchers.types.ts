@@ -74,6 +74,9 @@ export interface InventoryVoucher {
   rejected_by: string | null;
   rejection_reason: string | null;
   reverse_reason: string | null;
+
+  /* made by the system from a direct stock movement */
+  is_automatic: boolean;
 }
 
 export interface InventoryVoucherView extends InventoryVoucher {

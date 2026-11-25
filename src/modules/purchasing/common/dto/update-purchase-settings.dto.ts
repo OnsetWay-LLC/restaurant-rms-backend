@@ -4,7 +4,9 @@ import {
   IsInt,
   IsNumber,
   IsOptional,
+  IsString,
   Max,
+  MaxLength,
   Min,
 } from 'class-validator';
 
@@ -40,6 +42,11 @@ export class UpdatePurchaseSettingsDto {
   @IsOptional()
   @IsBoolean()
   block_unmatched_invoice?: boolean;
+
+  /* P2: true allows a goods receipt dated after today (default false: rejected with RECEIPT_DATE_IN_FUTURE) */
+  @IsOptional()
+  @IsBoolean()
+  allow_future_receipt_date?: boolean;
 
   /* true: receipts and invoices must reference a purchase order */
   @IsOptional()
@@ -89,4 +96,10 @@ export class UpdatePurchaseSettingsDto {
   @IsOptional()
   @IsBoolean()
   qc_required?: boolean;
+
+  /* default purchase tax group of the restaurant (empty string clears it) */
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  default_tax_group_code?: string;
 }

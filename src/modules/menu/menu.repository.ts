@@ -3,7 +3,10 @@ import type { Knex } from 'knex';
 
 import { applyBranchScope } from '../../auth/authorization/data-scope';
 import type { DataScope } from '../../auth/authorization/data-scope';
-import { publicUploadsBaseUrl } from '../../common/uploads/public-uploads';
+import {
+  publicUploadsBaseUrl,
+  publicUrl,
+} from '../../common/uploads/public-uploads';
 import { DatabaseService } from '../../database/database.service';
 
 import type {
@@ -67,6 +70,9 @@ const ITEM_VIEW_COLUMNS = [
   'i.sort_order',
   'i.is_featured',
   'i.badge_label',
+  'i.badge_labels',
+  'i.channels',
+  'i.builder',
   'i.archived_at',
   'i.created_by',
   'i.updated_by',
@@ -540,11 +546,11 @@ export class MenuRepository {
       .update({ ...data, updated_at: this.knex.fn.now() });
   }
 
-  listOptions(
+  async listOptions(
     groupIds: string[],
     includeInactive: boolean,
   ): Promise<ModifierOption[]> {
-    if (groupIds.length === 0) return Promise.resolve([]);
+    if (groupIds.length === 0) return [];
 
     const query = this.knex
       .from(`${S}.mnu_modifier_options`)
@@ -554,7 +560,30 @@ export class MenuRepository {
 
     if (!includeInactive) void query.where({ status: 'active' });
 
-    return many(query);
+    const rows = await many<
+      Omit<ModifierOption, 'layer_image_url'> & {
+        layer_image_path: string | null;
+      }
+    >(query);
+
+    /*
+     * The option keeps the relative path; the API returns the link.
+     */
+    return rows.map(({ layer_image_path: layerPath, ...option }) => ({
+      ...option,
+      layer_image_url: publicUrl(layerPath),
+    }));
+  }
+
+  async findOptionLayerPath(id: string): Promise<string | null> {
+    const row = await first<{ layer_image_path: string | null }>(
+      this.knex
+        .from(`${S}.mnu_modifier_options`)
+        .select('layer_image_path')
+        .where({ id }),
+    );
+
+    return row?.layer_image_path ?? null;
   }
 
   findOption(id: string): Promise<ModifierOption | undefined> {

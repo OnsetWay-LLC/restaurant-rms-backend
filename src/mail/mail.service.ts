@@ -18,6 +18,12 @@ import { DatabaseService } from '../database/database.service';
 import { LOGO_CID, renderMailLayout } from './mail-layout';
 import type { MailLayoutInput } from './mail-layout';
 
+export interface MailAttachment {
+  filename: string;
+  content: Buffer | string;
+  contentType: string;
+}
+
 const LOGO_PATH = join(process.cwd(), 'assets', 'email', 'onset-way-logo.png');
 
 @Injectable()
@@ -93,6 +99,7 @@ export class MailService {
     subject: string,
     text: string,
     layout: Omit<MailLayoutInput, 'restaurantName'>,
+    extraAttachments: MailAttachment[] = [],
   ): Promise<void> {
     const transporter = this.createTransporter();
     const from = this.getFromAddress();
@@ -105,16 +112,19 @@ export class MailService {
       subject: `${restaurantName} - ${subject}`,
       text,
       html: renderMailLayout({ ...layout, restaurantName }, logo !== null),
-      attachments: logo
-        ? [
-            {
-              filename: 'onset-way-logo.png',
-              content: logo,
-              cid: LOGO_CID,
-              contentType: 'image/png',
-            },
-          ]
-        : [],
+      attachments: [
+        ...(logo
+          ? [
+              {
+                filename: 'onset-way-logo.png',
+                content: logo,
+                cid: LOGO_CID,
+                contentType: 'image/png',
+              },
+            ]
+          : []),
+        ...extraAttachments,
+      ],
     });
   }
 
@@ -269,6 +279,48 @@ export class MailService {
     }
   }
 
+  /*
+   * SAL - customer statement with the CSV / XLSX file attached. A transport
+   * problem is thrown as EMAIL_DELIVERY_FAILED (not configured:
+   * EMAIL_SERVICE_NOT_CONFIGURED) so the caller can record the failed send.
+   */
+  async sendStatement(
+    email: string,
+    input: {
+      customerName: string;
+      dateFrom: string;
+      dateTo: string;
+      attachment: MailAttachment;
+    },
+  ): Promise<void> {
+    const period = `${input.dateFrom} to ${input.dateTo}`;
+
+    try {
+      await this.send(
+        email,
+        `Account statement ${period}`,
+        `Dear ${input.customerName}, your account statement for ${period} is attached.`,
+        {
+          title: 'Your account statement',
+          intro: `Dear ${input.customerName}, please find attached your account statement for ${period}.`,
+          note: 'If you see a difference, please reply to this email with the document number.',
+        },
+        [input.attachment],
+      );
+    } catch (error) {
+      this.logDeliveryError('SMTP', error);
+
+      if (error instanceof ServiceUnavailableException) {
+        throw error;
+      }
+
+      throw new ServiceUnavailableException({
+        code: 'EMAIL_DELIVERY_FAILED',
+        message: 'Unable to send the statement email.',
+      });
+    }
+  }
+
   async sendPasswordReset(
     email: string,
     resetUrl: string,
@@ -300,6 +352,55 @@ export class MailService {
         code: 'EMAIL_DELIVERY_FAILED',
 
         message: 'Unable to send password reset email.',
+      });
+    }
+  }
+
+  /*
+   * Z2_FIN - true when SMTP_HOST / SMTP_USER / SMTP_PASSWORD and MAIL_FROM are
+   * all set (nothing is sent). Used by the notification e-mail channel to
+   * report "not configured" instead of pretending to send.
+   */
+  isConfigured(): boolean {
+    return Boolean(
+      this.configService.get<string>('SMTP_HOST') &&
+      this.configService.get<string>('SMTP_USER') &&
+      this.configService.get<string>('SMTP_PASSWORD') &&
+      this.configService.get<string>('MAIL_FROM'),
+    );
+  }
+
+  /*
+   * Z2_FIN - a plain notification e-mail (cheque alerts, period close ...) in
+   * the branded layout. Failures are thrown as EMAIL_SERVICE_NOT_CONFIGURED /
+   * EMAIL_DELIVERY_FAILED so the caller can record an honest status.
+   */
+  async sendNotice(
+    email: string,
+    input: {
+      subject: string;
+      title: string;
+      intro: string;
+      note: string;
+      text: string;
+    },
+  ): Promise<void> {
+    try {
+      await this.send(email, input.subject, input.text, {
+        title: input.title,
+        intro: input.intro,
+        note: input.note,
+      });
+    } catch (error) {
+      this.logDeliveryError('SMTP', error);
+
+      if (error instanceof ServiceUnavailableException) {
+        throw error;
+      }
+
+      throw new ServiceUnavailableException({
+        code: 'EMAIL_DELIVERY_FAILED',
+        message: 'Unable to send the notification email.',
       });
     }
   }

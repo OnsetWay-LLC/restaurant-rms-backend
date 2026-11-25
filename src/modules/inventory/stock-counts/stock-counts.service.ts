@@ -693,6 +693,59 @@ export class StockCountsService {
     });
   }
 
+  /*
+   * ACC — undo a posted count: every adjustment movement of its lines
+   * is reversed (and so is its journal entry).
+   */
+  async reverseCount(
+    id: string,
+    dto: CancelStockCountDto,
+    actorUserId: string,
+    scope: DataScope,
+  ): Promise<StockCountDetail> {
+    await this.getScopedCount(id, scope);
+
+    await this.stockCountsRepository.transaction(async (trx) => {
+      const count = await this.lockCountIn(trx, id, ['posted']);
+      const lines = await this.stockCountsRepository.findLines(trx, count.id);
+      const groupIds = [
+        ...new Set(
+          lines
+            .map((line) => line.adjustment_group_id)
+            .filter((group): group is string => group !== null),
+        ),
+      ];
+      const movements =
+        groupIds.length === 0
+          ? []
+          : await trx('inv_stock_movements')
+              .withSchema('app')
+              .whereIn('movement_group_id', groupIds)
+              .whereNull('reversed_movement_id')
+              .orderBy('server_received_at', 'desc')
+              .select<{ id: string }[]>('id');
+      const reason = dto.reason.trim();
+
+      for (const movement of movements) {
+        await this.stockMovementsService.postInternalReversal(
+          trx,
+          movement.id,
+          `Reverse stock count ${count.count_number}: ${reason}`.slice(0, 500),
+          actorUserId,
+        );
+      }
+
+      await this.stockCountsRepository.updateCount(trx, count.id, {
+        status: 'reversed',
+        reversed_at: new Date(),
+        reversed_by: actorUserId,
+        reverse_reason: reason,
+      });
+    });
+
+    return this.getDetail(id);
+  }
+
   async cancelCount(
     id: string,
     dto: CancelStockCountDto,

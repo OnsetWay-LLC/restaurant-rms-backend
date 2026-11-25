@@ -285,6 +285,9 @@ export class MenuModifiersService {
       data.price_delta = new Decimal(dto.price_delta).toFixed(4);
     if (dto.sort_order !== undefined) data.sort_order = dto.sort_order;
     if (dto.status !== undefined) data.status = dto.status;
+    if (dto.layer_art !== undefined)
+      data.layer_art = dto.layer_art?.trim() || null;
+    if (dto.layer_count !== undefined) data.layer_count = dto.layer_count;
 
     if (Object.keys(data).length === 0) {
       throw new UnprocessableEntityException({
@@ -492,6 +495,8 @@ export class MenuModifiersService {
       price_delta: new Decimal(option.price_delta ?? 0).toFixed(4),
       is_default: option.is_default ?? false,
       sort_order: option.sort_order ?? index,
+      layer_art: option.layer_art?.trim() || null,
+      layer_count: option.layer_count ?? null,
     };
   }
 

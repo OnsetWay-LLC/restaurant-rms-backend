@@ -19,7 +19,9 @@ export type LedgerTransactionType =
   | 'conversion_to_salary_deduction'
   | 'reversal'
   | 'absence_consumption'
-  | 'absence_to_salary_deduction';
+  | 'absence_to_salary_deduction'
+  | 'carry_over'
+  | 'carry_over_expiry';
 
 export interface LeaveType {
   id: string;
@@ -31,6 +33,9 @@ export interface LeaveType {
   allow_excess_as_deduction: boolean;
   is_conversion_target: boolean;
   counts_weekly_off: boolean;
+  carry_over_enabled: boolean;
+  carry_over_max_days: string | null;
+  carry_over_expiry_months: number;
   is_system: boolean;
   is_active: boolean;
   sort_order: number;

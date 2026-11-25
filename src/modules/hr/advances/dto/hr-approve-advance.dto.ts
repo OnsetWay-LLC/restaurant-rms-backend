@@ -1,6 +1,8 @@
+import { Type } from 'class-transformer';
 import {
   IsIn,
   IsInt,
+  IsNumber,
   IsOptional,
   IsString,
   Matches,
@@ -19,7 +21,7 @@ import type { PlanType } from '../advances.types';
  * - manual_cash:    no payroll deduction; repaid in cash
  */
 export class HrApproveAdvanceDto {
-  @IsIn(['installments', 'single_payment', 'manual_cash'])
+  @IsIn(['installments', 'single_payment', 'manual_cash', 'percent_salary'])
   plan_type!: PlanType;
 
   @ValidateIf((dto: HrApproveAdvanceDto) => dto.plan_type === 'installments')
@@ -27,6 +29,14 @@ export class HrApproveAdvanceDto {
   @Min(1)
   @Max(60)
   installments_count?: number;
+
+  /* percent_salary: percent of that month's salary each payroll (FR-ADV-006) */
+  @ValidateIf((dto: HrApproveAdvanceDto) => dto.plan_type === 'percent_salary')
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(100)
+  percent_of_salary?: number;
 
   @ValidateIf((dto: HrApproveAdvanceDto) => dto.plan_type !== 'manual_cash')
   @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, {

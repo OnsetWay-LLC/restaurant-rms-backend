@@ -19,12 +19,14 @@ import type {
 } from '../../approvals/approvals.types';
 import { SupplyLinksPolicyService } from '../../inventory/warehouse-supply-links/supply-links-policy.service';
 import { UomConversionService } from '../../uom/uom-conversion.service';
+import { PurchaseBarcodesService } from '../barcodes/purchase-barcodes.service';
 import { PurchaseEventsService } from '../common/document-events.service';
 import { PurchaseNumbersService } from '../common/document-numbers.service';
 import { PurchaseSettingsService } from '../common/purchase-settings.service';
 import { PurchaseTaxService } from '../common/purchase-tax.service';
 import { MONEY_DP } from '../common/purchasing.constants';
 import { SupplierItemsService } from '../supplier-items/supplier-items.service';
+import type { AgreedPrice } from '../supplier-items/supplier-items.service';
 
 import type { CreatePurchaseOrderDto } from './dto/create-purchase-order.dto';
 import type { ListPurchaseOrdersQueryDto } from './dto/list-purchase-orders-query.dto';
@@ -83,6 +85,7 @@ export class PurchaseOrdersService {
     private readonly uomConversion: UomConversionService,
     private readonly books: BooksService,
     private readonly supplierItems: SupplierItemsService,
+    private readonly barcodes: PurchaseBarcodesService,
   ) {}
 
   /* ------------------------------ queries ------------------------- */
@@ -170,6 +173,9 @@ export class PurchaseOrdersService {
     actorUserId: string,
     scope: DataScope,
   ): Promise<PurchaseOrderView> {
+    /* X4: a line may carry a purchasing barcode instead of item_id / uom_id */
+    await this.barcodes.resolveLines(dto.lines);
+
     const row = await this.repository.transaction((trx) =>
       this.createDraftWithin(trx, dto, actorUserId, scope),
     );
@@ -188,7 +194,11 @@ export class PurchaseOrdersService {
     scope: DataScope,
   ): Promise<PurchaseOrderRow> {
     const prepared = await this.prepare(trx, input, scope);
-    const number = await this.numbers.next(trx, 'order');
+    const number = await this.numbers.next(
+      trx,
+      'order',
+      prepared.header.branch_id,
+    );
     const row = await this.repository.insert(trx, {
       po_number: number,
       ...prepared.header,
@@ -382,6 +392,8 @@ export class PurchaseOrdersService {
 
     assertBranchInScope(scope, current.branch_id);
 
+    if (dto.lines) await this.barcodes.resolveLines(dto.lines);
+
     await this.repository.transaction(async (trx) => {
       const order = await this.lockInStatus(trx, id, ['draft']);
       const existing = await this.repository.findLines(id, trx);
@@ -440,6 +452,7 @@ export class PurchaseOrdersService {
     id: string,
     actorUserId: string,
     scope: DataScope,
+    confirmBelowMoq = false,
   ): Promise<PurchaseOrderView> {
     const current = await this.requireView(id);
 
@@ -478,10 +491,15 @@ export class PurchaseOrdersService {
           line.qty_ordered,
         );
 
-        if (agreed?.below_min_order_qty) {
+        /* FR-PUR-002 — a warning the buyer may confirm (not a hard stop) */
+        if (
+          agreed?.below_min_order_qty &&
+          !agreed.expired &&
+          !confirmBelowMoq
+        ) {
           throw new UnprocessableEntityException({
             code: 'BELOW_MIN_ORDER_QTY',
-            message: `Line ${line.line_no} is below the supplier's minimum order quantity (${agreed.min_order_qty}).`,
+            message: `Line ${line.line_no} is below the supplier's minimum order quantity (${agreed.min_order_qty}). Send confirm_below_moq=true to continue.`,
             line_no: line.line_no,
             min_order_qty: agreed.min_order_qty,
           });
@@ -786,7 +804,7 @@ export class PurchaseOrdersService {
           tax_amount: line.tax_amount,
           line_total: line.line_total,
           notes: line.notes,
-        })),
+        })) as never,
       );
       await this.repository.update(trx, id, {
         status: 'superseded',
@@ -1028,36 +1046,59 @@ export class PurchaseOrdersService {
     const lineInputs: (PurchaseOrderLineInput & {
       unit_price: number | string;
     })[] = [];
+    const agreedInfo: { agreed: AgreedPrice | null; filled: boolean }[] = [];
 
-    for (const line of input.lines) {
+    for (const [lineIndex, line] of input.lines.entries()) {
       const priceMissing =
         line.unit_price === undefined ||
         line.unit_price === null ||
         new Decimal(line.unit_price).isZero();
       const taxMissing = !line.tax_group_code?.trim();
+      const agreed = await this.supplierItems.resolve(
+        db,
+        input.supplier_id,
+        line.item_id,
+        line.uom_id,
+        orderDate,
+      );
 
-      if (priceMissing || taxMissing) {
-        const agreed = await this.supplierItems.resolve(
-          db,
-          input.supplier_id,
-          line.item_id,
-          line.uom_id,
-          orderDate,
-        );
-
-        lineInputs.push({
-          ...line,
-          unit_price:
-            priceMissing && agreed?.agreed_price
-              ? agreed.agreed_price
-              : (line.unit_price ?? 0),
-          tax_group_code: taxMissing
-            ? (agreed?.tax_group_code ?? line.tax_group_code)
-            : line.tax_group_code,
+      /*
+       * FR-PUR-002 — the agreement of this item has ended: the buyer must
+       * confirm the old price explicitly before it is used.
+       */
+      if (
+        priceMissing &&
+        agreed?.expired &&
+        agreed.agreed_price &&
+        !line.confirm_expired_price &&
+        !input.source_request_id
+      ) {
+        throw new UnprocessableEntityException({
+          code: 'AGREED_PRICE_EXPIRED',
+          message: `Line ${lineIndex + 1}: the agreed price ended on ${agreed.valid_to ?? ''}. Send confirm_expired_price=true to use it anyway.`,
+          line_no: lineIndex + 1,
+          agreed_price: agreed.agreed_price,
+          valid_to: agreed.valid_to,
         });
-      } else {
-        lineInputs.push({ ...line, unit_price: line.unit_price ?? 0 });
       }
+
+      /* an expired price is never filled without the buyer's confirmation */
+      const filled = Boolean(
+        priceMissing &&
+        agreed?.agreed_price &&
+        (!agreed.expired || line.confirm_expired_price),
+      );
+
+      agreedInfo.push({ agreed, filled });
+      lineInputs.push({
+        ...line,
+        unit_price: filled
+          ? (agreed?.agreed_price ?? 0)
+          : (line.unit_price ?? 0),
+        tax_group_code: taxMissing
+          ? (agreed?.tax_group_code ?? line.tax_group_code)
+          : line.tax_group_code,
+      });
     }
 
     const codes = lineInputs.map((line) =>
@@ -1113,6 +1154,7 @@ export class PurchaseOrdersService {
         tax_amount: fmt(computed.tax),
         line_total: fmt(computed.total),
         notes: line.notes?.trim() || null,
+        ...this.agreementFields(agreedInfo[index], price),
       });
     }
 
@@ -1135,6 +1177,42 @@ export class PurchaseOrdersService {
         total: fmt(subtotal.plus(taxTotal)),
       },
       lines,
+    };
+  }
+
+  /*
+   * BR-PUR-01 — what the supplier agreement said and how far the line
+   * price is from it (a manual change is kept as a difference).
+   */
+  private agreementFields(
+    info: { agreed: AgreedPrice | null; filled: boolean } | undefined,
+    price: Decimal,
+  ): Pick<
+    OrderLineInsert,
+    'supplier_item_id' | 'agreed_price' | 'price_diff' | 'price_source'
+  > {
+    const agreed = info?.agreed ?? null;
+
+    if (!agreed || !agreed.agreed_price || price.isZero()) {
+      return {
+        supplier_item_id: null,
+        agreed_price: null,
+        price_diff: null,
+        price_source: null,
+      };
+    }
+
+    const diff = price.minus(agreed.agreed_price);
+
+    return {
+      supplier_item_id: agreed.supplier_item_id,
+      agreed_price: new Decimal(agreed.agreed_price).toFixed(MONEY_DP),
+      price_diff: diff.toFixed(MONEY_DP),
+      price_source: diff.isZero()
+        ? agreed.expired
+          ? 'agreed_expired'
+          : 'agreed'
+        : 'manual',
     };
   }
 

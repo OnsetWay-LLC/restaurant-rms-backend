@@ -1,4 +1,4 @@
-export type WarehouseType = 'parent' | 'child';
+export type WarehouseType = 'parent' | 'child' | 'store';
 
 export type WarehouseCostingMethod = 'fifo' | 'weighted_average';
 
@@ -48,6 +48,9 @@ export interface Warehouse {
   is_system: boolean;
 
   archived_at: Date | null;
+
+  /* Branch store flag (derived from warehouse_type). */
+  is_store?: boolean;
 
   /*
    * Checklist item #1 (2026-10-26) — if set, archiving this

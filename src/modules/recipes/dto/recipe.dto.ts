@@ -7,6 +7,7 @@ import {
   IsInt,
   IsNotEmpty,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -147,10 +148,20 @@ export class CreateRecipeDto {
   @IsIn(['menu', 'prep'])
   recipe_type!: 'menu' | 'prep';
 
+  /*
+   * Q2 - `name` (= the first menu language) or `names`
+   * { "ar": "...", "en": "..." } (menu_languages only, 150 characters,
+   * the first language is required).
+   */
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
   @MaxLength(150)
-  name!: string;
+  name?: string;
+
+  @IsOptional()
+  @IsObject()
+  names?: Record<string, string | null>;
 
   /* recipe_type = menu */
   @IsOptional()
@@ -215,10 +226,19 @@ export class CreateRecipeDto {
 }
 
 export class UpdateRecipeDto {
+  /*
+   * Q2 - same rules as the menu: `name` = the first language, `names`
+   * carries only the languages that changed; null or "" removes one.
+   */
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
   @MaxLength(150)
-  name!: string;
+  name?: string;
+
+  @IsOptional()
+  @IsObject()
+  names?: Record<string, string | null>;
 }
 
 export class ListRecipesQueryDto {

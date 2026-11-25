@@ -25,6 +25,7 @@ import type {
   BatchListResult,
   InventoryBatch,
 } from './inventory-batches.types';
+import { receiveKindOf } from '../stock-movements/stock-movements.repository';
 
 @Injectable()
 export class InventoryBatchesService {
@@ -91,12 +92,14 @@ export class InventoryBatchesService {
 
     const knex = this.inventoryBatchesRepository.getConnection();
 
-    const [item, warehouses, today, nearExpiryDays] = await Promise.all([
-      this.inventoryBatchesRepository.findItemInfo(batch.item_id),
-      this.inventoryBatchesRepository.findWarehouseBalances(id, scope),
-      fetchRestaurantToday(knex),
-      fetchNearExpiryDays(knex),
-    ]);
+    const [item, warehouses, today, nearExpiryDays, receive] =
+      await Promise.all([
+        this.inventoryBatchesRepository.findItemInfo(batch.item_id),
+        this.inventoryBatchesRepository.findWarehouseBalances(id, scope),
+        fetchRestaurantToday(knex),
+        fetchNearExpiryDays(knex),
+        this.inventoryBatchesRepository.findReceiveInfo(id),
+      ]);
 
     const qtyOnHand = warehouses
       .reduce((sum, row) => sum.plus(row.qty_on_hand), new Decimal(0))
@@ -117,6 +120,15 @@ export class InventoryBatchesService {
         near_expiry_days: nearExpiryDays,
       }),
       warehouses,
+      receive_kind: receive
+        ? receiveKindOf(
+            receive.movement_type,
+            receive.supplier_id,
+            receive.qty_signed,
+          )
+        : null,
+      supplier_id: receive?.supplier_id ?? null,
+      supplier_name: receive?.supplier_name ?? null,
     };
   }
 

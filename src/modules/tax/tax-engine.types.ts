@@ -34,11 +34,19 @@ export interface ComputedLine {
    * T-3: the sales tax not charged because of the invoice exemption.
    */
   exempted_tax_amount: string;
+  /*
+   * X5: special tax of the line (sales only): per unit or % of the net,
+   * its group, and the amount the sales tax was calculated on
+   * (net + special [+ taxable service charge]).
+   */
+  special_tax_group_code: string | null;
+  special_tax_amount: string;
+  taxable_amount: string;
   line_total: string;
 }
 
 export interface BreakdownEntry {
-  tax_type: 'service_charge' | 'sales_tax';
+  tax_type: 'service_charge' | 'sales_tax' | 'special_tax';
   tax_group_code: string | null;
   tax_treatment: TaxTreatment | null;
   rate: string;
@@ -53,6 +61,10 @@ export interface BreakdownEntry {
 export interface ComputeTotals {
   subtotal: string;
   service_charge: string;
+  /* X5: special tax (0 when no item carries one) */
+  special_tax: string;
+  /* X5: what the sales tax was calculated on: net + special [+ taxable service charge] */
+  taxable_amount: string;
   sales_tax: string;
   tip: string;
   grand_total: string;

@@ -72,6 +72,18 @@ export class CreateCashVoucherDto {
   @IsIn(CASH_VOUCHER_METHODS)
   payment_method?: CashVoucherMethod;
 
+  /*
+   * Refund of a supplier return (receipt + supplier only): the posted
+   * return (or its debit note) the money comes back for.
+   */
+  @IsOptional()
+  @IsUUID()
+  source_return_id?: string;
+
+  @IsOptional()
+  @IsUUID()
+  debit_note_id?: string;
+
   /* cheque number, bank reference… */
   @IsOptional()
   @IsString()

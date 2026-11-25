@@ -17,8 +17,10 @@ import type { ListInventoryItemsQueryDto } from './dto/list-inventory-items-quer
 import type { UpdateCostingMethodDto } from './dto/update-costing-method.dto';
 import type { UpdateInventoryItemDto } from './dto/update-inventory-item.dto';
 
+import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
 import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
+import { assertOwnerForNegativeStock } from '../settings/negative-stock-guard';
 import { InventoryItemsRepository } from './inventory-items.repository';
 import type { DeleteOutcome } from '../../../common/database/hard-delete';
 
@@ -95,7 +97,14 @@ export class InventoryItemsService {
     return item;
   }
 
-  async createItem(dto: CreateInventoryItemDto): Promise<InventoryItem> {
+  async createItem(
+    dto: CreateInventoryItemDto,
+    user: AuthenticatedUserContext,
+  ): Promise<InventoryItem> {
+    if (dto.allow_negative_stock === true) {
+      assertOwnerForNegativeStock(user);
+    }
+
     const sku = dto.sku.trim().toUpperCase();
     const name = dto.name.trim();
 
@@ -245,6 +254,7 @@ export class InventoryItemsService {
   async updateItem(
     id: string,
     dto: UpdateInventoryItemDto,
+    user: AuthenticatedUserContext,
   ): Promise<InventoryItem> {
     const item = await this.getItemById(id);
 
@@ -297,6 +307,7 @@ export class InventoryItemsService {
       dto.allow_negative_stock !== undefined &&
       dto.allow_negative_stock !== item.allow_negative_stock
     ) {
+      assertOwnerForNegativeStock(user);
       changes.allow_negative_stock = dto.allow_negative_stock;
     }
 

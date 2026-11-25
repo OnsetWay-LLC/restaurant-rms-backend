@@ -15,6 +15,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
@@ -52,6 +53,31 @@ export class ModifierOptionDto {
   @IsInt()
   @Min(0)
   sort_order?: number;
+
+  /*
+   * Builder items: the layer this option adds. layer_art is a key of
+   * the frontend art (not checked here); layer_count 1-5; null clears.
+   * layer_image_url is read-only (POST / DELETE
+   * /menu/modifier-options/:id/layer-image); it is accepted and
+   * ignored when echoed back.
+   */
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsString()
+  @MaxLength(40)
+  layer_art?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  layer_count?: number | null;
+
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsString()
+  layer_image_url?: string | null;
 }
 
 export class CreateModifierGroupDto {
@@ -148,6 +174,31 @@ export class UpdateModifierOptionDto {
   @IsOptional()
   @IsIn(['active', 'inactive'])
   status?: 'active' | 'inactive';
+
+  /*
+   * Builder items: the layer this option adds. layer_art is a key of
+   * the frontend art (not checked here); layer_count 1-5; null clears.
+   * layer_image_url is read-only (POST / DELETE
+   * /menu/modifier-options/:id/layer-image); it is accepted and
+   * ignored when echoed back.
+   */
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsString()
+  @MaxLength(40)
+  layer_art?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  layer_count?: number | null;
+
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsString()
+  layer_image_url?: string | null;
 }
 
 export class BranchOverrideDto {

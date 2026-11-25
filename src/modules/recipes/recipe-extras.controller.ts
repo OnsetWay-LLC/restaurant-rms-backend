@@ -68,8 +68,12 @@ export class RecipeExtrasController {
   @RequirePermission('rcp.recipe.view', { scope: 'any' })
   substitutes(
     @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUserContext,
   ): Promise<SubstituteView[]> {
-    return this.service.substitutes(id);
+    return this.service.substitutes(id, {
+      assignments: user.authorization.assignments,
+      userId: user.claims.sub,
+    });
   }
 
   @Post(':id/substitutes')
@@ -135,6 +139,7 @@ export class RecipeExtrasController {
       id,
       substituteId,
       user.authorization.assignments,
+      user.claims.sub,
     );
   }
 }

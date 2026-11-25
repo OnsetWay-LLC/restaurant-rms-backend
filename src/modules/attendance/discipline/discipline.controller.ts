@@ -36,6 +36,7 @@ import { RejectDto } from '../dto/reject.dto';
 
 import { AbsencesService } from './absences.service';
 import { DisciplinaryService } from './disciplinary.service';
+import { ApproveSheetDto } from './dto/approve-sheet.dto';
 import { CreateDisciplinaryDto } from './dto/create-disciplinary.dto';
 import { LatenessPolicyDto } from './dto/lateness-policy.dto';
 import { ListAbsencesQueryDto } from './dto/list-absences-query.dto';
@@ -299,8 +300,14 @@ export class DisciplineController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUserContext,
     @CurrentDataScope() scope: DataScope,
+    @Body() dto: ApproveSheetDto,
   ) {
-    return this.sheetsService.managerApprove(id, user.claims.sub, scope);
+    return this.sheetsService.managerApprove(
+      id,
+      user.claims.sub,
+      scope,
+      dto?.reason,
+    );
   }
 
   @Post('attendance/monthly-sheets/:id/hr-approve')
@@ -310,8 +317,14 @@ export class DisciplineController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUserContext,
     @CurrentDataScope() scope: DataScope,
+    @Body() dto: ApproveSheetDto,
   ) {
-    return this.sheetsService.hrApprove(id, user.claims.sub, scope);
+    return this.sheetsService.hrApprove(
+      id,
+      user.claims.sub,
+      scope,
+      dto?.reason,
+    );
   }
 
   @Post('attendance/monthly-sheets/:id/reject')

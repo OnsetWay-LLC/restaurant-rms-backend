@@ -65,7 +65,13 @@ const EXTRA_RECIPIENTS: Record<string, string> = {
 };
 
 /* events that change nothing the reader cares about */
-const SILENT_EVENTS = new Set(['created', 'updated', 'quote_recorded']);
+const SILENT_EVENTS = new Set([
+  'created',
+  'updated',
+  'quote_recorded',
+  'return_confirmed',
+  'return_dismissed',
+]);
 
 /*
  * PUR — who did what to a document and when (every status change).

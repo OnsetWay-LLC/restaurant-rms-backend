@@ -918,10 +918,11 @@ export class ReportsService {
 
     const { to } = await this.fiscalService.reportEnd(query.to, query.from);
     const from = query.from ?? BEGINNING;
-    const books = (await this.booksService.listAll()).filter(
+    const scope = query.ownership_scope ?? 'owned';
+    const allBooks = (await this.booksService.listAll()).filter(
       (book) => book.initialized,
     );
-    const mother = books.find((book) => book.is_mother);
+    const mother = allBooks.find((book) => book.is_mother);
 
     if (!mother) {
       return {
@@ -930,8 +931,46 @@ export class ReportsService {
         entities: [],
         accounts: [],
         checks: [],
+        ownership_scope: scope,
       };
     }
+
+    /*
+     * O1 (FR-ORG-003): a franchise branch is not owned by the group.
+     * owned (default) leaves the franchisees out; franchise shows only
+     * them (plus the mother's receivable accounts of them); all shows
+     * everything. A franchisee's current account with the mother is a
+     * real receivable / payable, so it is never eliminated.
+     */
+    const contractRows = await this.reportsRepository.contractTypesByBranch(
+      allBooks.map((book) => book.branch_id),
+    );
+    const contractOf = new Map(
+      contractRows.map((row) => [row.id, row.contract_type]),
+    );
+    const contractTypeOf = (branchId: string): string =>
+      contractOf.get(branchId) ?? 'company_owned';
+    const franchiseIds = new Set(
+      allBooks
+        .filter(
+          (book) =>
+            !book.is_mother && contractTypeOf(book.branch_id) === 'franchise',
+        )
+        .map((book) => book.branch_id),
+    );
+    const books = allBooks.filter((book) => {
+      if (book.is_mother || scope === 'all') return true;
+
+      return scope === 'franchise'
+        ? franchiseIds.has(book.branch_id)
+        : !franchiseIds.has(book.branch_id);
+    });
+    const isEliminated = (account: ReportAccountRow): boolean =>
+      (account.counterpart_branch_id !== null &&
+        account.counterpart_branch_id !== undefined &&
+        !franchiseIds.has(account.counterpart_branch_id)) ||
+      (account.system_key === 'head_office_current' &&
+        !franchiseIds.has(account.book_branch_id));
 
     const bookIds = books.map((book) => book.branch_id);
     const [accounts, nets] = await Promise.all([
@@ -967,9 +1006,7 @@ export class ReportsService {
         statement: account.statement ?? null,
         parent_id: account.parent_account_id,
         branch_only_of: null,
-        eliminated:
-          account.counterpart_branch_id !== null &&
-          account.counterpart_branch_id !== undefined,
+        eliminated: isEliminated(account),
         columns: {},
         total: '0.0000',
         children: [],
@@ -1004,9 +1041,18 @@ export class ReportsService {
 
       if (!book) continue;
 
-      const eliminated =
-        Boolean(account.counterpart_branch_id) ||
-        account.system_key === 'head_office_current';
+      const eliminated = isEliminated(account);
+
+      if (
+        book.is_mother &&
+        scope === 'franchise' &&
+        !(
+          account.counterpart_branch_id &&
+          franchiseIds.has(account.counterpart_branch_id)
+        )
+      ) {
+        continue;
+      }
 
       if (book.is_mother) {
         add(account.id, book.branch_id, net, eliminated);
@@ -1116,9 +1162,11 @@ export class ReportsService {
         is_mother: book.is_mother,
         mode: book.mode as string,
         linked_to_mother: book.linked_to_mother,
+        contract_type: contractTypeOf(book.branch_id),
       })),
       accounts: roots,
       checks: this.currentChecks(books, accounts, netOf, mother.branch_id),
+      ownership_scope: scope,
     };
   }
 

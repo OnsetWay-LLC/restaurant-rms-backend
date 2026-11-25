@@ -35,6 +35,7 @@ export class InventorySettingsController {
     return this.inventorySettingsService.updateSettings(
       dto,
       currentUser.claims.sub,
+      currentUser,
     );
   }
 }

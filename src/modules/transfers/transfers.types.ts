@@ -87,6 +87,14 @@ export interface Transfer {
   tracking_ref: string | null;
   expected_arrival_at: Date | null;
   shipment_notes: string | null;
+
+  /*
+   * W4 — snapshot taken at submit (FR-TRF-004 / 005): the value that
+   * picks the approval tiers, and the roles of the mandatory
+   * parent-branch level (null = not required).
+   */
+  estimated_value?: string | null;
+  parent_approval_roles?: string[] | null;
 }
 
 export interface TransferView extends Transfer {

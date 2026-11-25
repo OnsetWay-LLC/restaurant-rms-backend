@@ -13,6 +13,7 @@ import { FiscalService } from '../fiscal/fiscal.service';
 import type { PostingLineInput } from '../journal-entries/journal-entries.types';
 import { PostingService } from '../journal-entries/posting.service';
 import { MappingsService } from '../mappings/mappings.service';
+import { RulePostingService } from '../posting-rules/rule-posting.service';
 
 import { SupplierAccountsService } from './supplier-accounts.service';
 
@@ -67,6 +68,7 @@ export class InventoryPostingService {
     private readonly fiscalService: FiscalService,
     private readonly supplierAccountsService: SupplierAccountsService,
     private readonly booksService: BooksService,
+    private readonly rulePosting: RulePostingService,
   ) {}
 
   async postMovementGroup(
@@ -113,7 +115,39 @@ export class InventoryPostingService {
       return this.postTransferGroup(trx, rows, item, itemClass, actorUserId);
     }
 
-    const counter = COUNTER_KEY[first.movement_type];
+    /* goods a customer sent back: Dr inventory / Cr cost of sales */
+    let counter =
+      first.movement_type === 'adjustment' && first.source_type === 'sal_return'
+        ? 'cogs'
+        : COUNTER_KEY[first.movement_type];
+
+    /* free goods on a sales invoice: cost of sales or promotion expense */
+    if (
+      counter === 'cogs' &&
+      (first.source_type === 'sal_free' ||
+        (first.reversed_movement_id !== null &&
+          (await this.sourceTypeOf(trx, first.reversed_movement_id)) ===
+            'sal_free'))
+    ) {
+      const setting = await trx('sal_settings')
+        .withSchema(APP_SCHEMA)
+        .where({ id: 1 })
+        .select('free_goods_cost_account')
+        .first<{ free_goods_cost_account: string } | undefined>();
+
+      if (setting?.free_goods_cost_account === 'promotion_expense') {
+        counter = 'promotion_expense';
+      }
+    }
+
+    /* QLT — staff meals / hospitality / complimentary have own accounts */
+    if (counter === 'cogs') {
+      const mealKey = await this.mealCounterKey(trx, first);
+
+      if (mealKey) {
+        counter = mealKey;
+      }
+    }
 
     if (!counter) {
       return null;
@@ -168,20 +202,15 @@ export class InventoryPostingService {
     const value = amount.toFixed(4);
 
     /*
-     * PUR — a return to a supplier takes the stock out at the stock
-     * cost, but the supplier owes back the price of the goods (the
-     * receipt price on the return line). The difference is a valuation
-     * variance on inventory_adjustment, never hidden inside the
-     * supplier balance.
+     * PUR — a return to a supplier is valued at the stock cost. The
+     * input VAT of the part that was already invoiced goes in the SAME
+     * entry: Dr supplier (cost + VAT) / Cr inventory (cost) / Cr input VAT.
+     * Its reversal mirrors it.
      */
-    let counterAmount = amount;
-
-    if (isSupplierReturn) {
-      const owed = await this.supplierReturnValue(trx, first);
-
-      if (owed && !owed.isZero()) counterAmount = owed;
-    }
-
+    const returnTax = isSupplierReturn
+      ? ((await this.supplierReturnTax(trx, first)) ?? new Decimal(0))
+      : new Decimal(0);
+    const counterAmount = amount.plus(returnTax);
     const counterValue = counterAmount.toFixed(4);
     const lines: PostingLineInput[] = stockIn
       ? [
@@ -200,49 +229,55 @@ export class InventoryPostingService {
           },
           { account_id: inventoryAccountId, branch_id: bookId, credit: value },
         ];
-    const difference = counterAmount.minus(amount);
 
-    if (!difference.isZero()) {
-      const varianceAccountId = await this.mappingsService.resolveAccountId(
-        'inventory_adjustment',
+    if (returnTax.gt(0)) {
+      const inputVatId = await this.mappingsService.resolveAccountId(
+        'input_vat',
         bookId,
         trx,
       );
-      /* stock in: counter is the credit side; stock out: the debit side */
-      const varianceIsDebit = stockIn
-        ? difference.greaterThan(0)
-        : difference.lessThan(0);
-      const varianceValue = difference.abs().toFixed(4);
 
       lines.push(
-        varianceIsDebit
+        stockIn
           ? {
-              account_id: varianceAccountId,
+              account_id: inputVatId,
               branch_id: bookId,
-              debit: varianceValue,
+              debit: returnTax.toFixed(4),
             }
           : {
-              account_id: varianceAccountId,
+              account_id: inputVatId,
               branch_id: bookId,
-              credit: varianceValue,
+              credit: returnTax.toFixed(4),
             },
       );
     }
 
+    const original = await this.originalEntryOf(
+      trx,
+      first.reversed_movement_id,
+    );
     const entry = await this.postingService.postEntry(
       trx,
       {
         entry_date: await this.fiscalService.today(trx),
         entry_type: 'inventory',
-        description: this.describe(first, first.movement_type, item),
+        description: this.describe(
+          first,
+          first.movement_type,
+          item,
+          supplierId,
+        ),
         source_module: SOURCE_MODULE,
         source_event_id: first.movement_group_id,
+        reverses_entry_id: original?.id ?? null,
         /* ACC-FX: stock costs are in the branch currency */
         amounts_in: 'branch_currency',
         lines,
       },
       actorUserId,
     );
+
+    await this.markOriginalReversed(trx, original, entry.id, actorUserId);
 
     return { id: entry.id, entry_number: entry.entry_number };
   }
@@ -294,6 +329,60 @@ export class InventoryPostingService {
       totals.set(id, current);
     }
 
+    /*
+     * X1_REMAINING: a configurable posting rule (event trf.transfer, switch
+     * glue_settings.posting_rules_enabled) may decide the accounts of a simple
+     * movement group (one debit side, one credit side, equal value). The
+     * sides may sit in different books: the posting engine splits the entry
+     * per book and balances through the current accounts as it always did.
+     * No matching rule = the fixed lines below.
+     */
+    const debitTotals = [...totals.values()].filter((t) => t.amount.gt(0));
+    const creditTotals = [...totals.values()].filter((t) => t.amount.lt(0));
+
+    if (
+      debitTotals.length === 1 &&
+      creditTotals.length === 1 &&
+      debitTotals[0].amount.eq(creditTotals[0].amount.abs())
+    ) {
+      const debit = debitTotals[0];
+      const credit = creditTotals[0];
+      const value = debit.amount.toFixed(4);
+      const byRule = await this.rulePosting.tryPostGroups(
+        trx,
+        {
+          event_key: 'trf.transfer',
+          rule_book_branch_id: debit.bookId,
+          entry_date: await this.fiscalService.today(trx),
+          entry_type: 'inventory',
+          description: this.describe(first, 'transfer', item),
+          source_module: SOURCE_MODULE,
+          source_event_id: first.movement_group_id,
+          context: {
+            leg:
+              debit.key === 'inventory_in_transit'
+                ? 'issue'
+                : credit.key === 'inventory_in_transit'
+                  ? 'receipt'
+                  : 'move',
+            cross_book: debit.bookId !== credit.bookId,
+            item_class: itemClass,
+          },
+          groups: [
+            {
+              amounts: { value, amount: value },
+              default_book_id: debit.bookId,
+              debit_book_id: debit.bookId,
+              credit_book_id: credit.bookId,
+            },
+          ],
+        },
+        actorUserId,
+      );
+
+      if (byRule) return { id: byRule.id, entry_number: byRule.entry_number };
+    }
+
     const lines: PostingLineInput[] = [];
 
     for (const total of totals.values()) {
@@ -326,6 +415,10 @@ export class InventoryPostingService {
       return null;
     }
 
+    const original = await this.originalEntryOf(
+      trx,
+      first.reversed_movement_id,
+    );
     const entry = await this.postingService.postEntry(
       trx,
       {
@@ -334,12 +427,15 @@ export class InventoryPostingService {
         description: this.describe(first, 'transfer', item),
         source_module: SOURCE_MODULE,
         source_event_id: first.movement_group_id,
+        reverses_entry_id: original?.id ?? null,
         /* ACC-FX: stock costs are in the branch currency */
         amounts_in: 'branch_currency',
         lines,
       },
       actorUserId,
     );
+
+    await this.markOriginalReversed(trx, original, entry.id, actorUserId);
 
     return { id: entry.id, entry_number: entry.entry_number };
   }
@@ -379,9 +475,21 @@ export class InventoryPostingService {
     row: PostingMovementRow,
     type: string,
     item: ItemLabelRow | undefined,
+    supplierId: string | null = null,
   ): string {
+    const labels: Record<string, string> = {
+      receive: supplierId ? 'استلام من مورد' : 'رصيد افتتاحي',
+      issue: 'صرف مخزون',
+      transfer: 'تحويل مخزون',
+      adjustment: 'تسوية مخزون',
+      waste: 'هدر مخزون',
+      count: 'جرد مخزون',
+      production: 'إنتاج تحضيرات',
+    };
+    const label = labels[type] ?? `inventory ${type}`;
+
     return (
-      `${row.reversed_movement_id ? 'Reversal of ' : ''}inventory ${type}` +
+      `${row.reversed_movement_id ? 'عكس ' : ''}${label}` +
       `${item ? ` — ${item.sku} ${item.name}` : ''}`
     );
   }
@@ -408,6 +516,66 @@ export class InventoryPostingService {
           : INVENTORY_KEY_BY_CLASS[itemClass],
       ]),
     );
+  }
+
+  /*
+   * B1 — the entry of the movement a reversal undoes (so the two entries are
+   * linked: reverses_entry_id on the new one, status reversed on the old one).
+   */
+  private async originalEntryOf(
+    trx: Knex.Transaction,
+    reversedMovementId: string | null,
+  ): Promise<{ id: string; status: string } | null> {
+    if (!reversedMovementId) {
+      return null;
+    }
+
+    const movement = await trx<MovementGroupRow>('inv_stock_movements')
+      .withSchema(APP_SCHEMA)
+      .select('id', 'movement_group_id')
+      .where({ id: reversedMovementId })
+      .first();
+
+    if (!movement?.movement_group_id) {
+      return null;
+    }
+
+    const entry = await trx('acc_journal_entries')
+      .withSchema(APP_SCHEMA)
+      .where({
+        source_module: SOURCE_MODULE,
+        source_event_id: movement.movement_group_id,
+      })
+      .orderBy('entry_number', 'asc')
+      .select<{ id: string; status: string }[]>('id', 'status')
+      .first();
+
+    return entry ?? null;
+  }
+
+  private async markOriginalReversed(
+    trx: Knex.Transaction,
+    original: { id: string; status: string } | null,
+    reversalEntryId: string,
+    actorUserId: string,
+  ): Promise<void> {
+    /* a group with several movements is reversed once per movement: the first one marks it */
+    if (!original || original.status !== 'posted') {
+      return;
+    }
+
+    await trx('acc_journal_entries')
+      .withSchema(APP_SCHEMA)
+      .where({ id: original.id, status: 'posted' })
+      .update({
+        status: 'reversed',
+        reversed_by_entry_id: reversalEntryId,
+        reversed_at: trx.fn.now(),
+        reversed_by: actorUserId,
+        reversal_reason: 'Inventory movement reversed',
+        updated_at: trx.fn.now(),
+        updated_by: actorUserId,
+      });
   }
 
   /*
@@ -465,22 +633,22 @@ export class InventoryPostingService {
   }
 
   /*
-   * The value the supplier owes back for a return line: its net amount
-   * (quantity × receipt price). A reversal of the return reads the line
-   * through the original movement.
+   * The input VAT posted inside a supplier return's entry (the part of
+   * the return that was already invoiced). A reversal of the return
+   * reads the line through the original movement.
    */
-  private async supplierReturnValue(
+  private async supplierReturnTax(
     trx: Knex.Transaction,
     first: PostingMovementRow,
   ): Promise<Decimal | null> {
-    let row: { net_amount: string } | undefined;
+    let row: { posted_tax: string } | undefined;
 
     if (first.source_type === 'pur_return' && first.source_ref_id) {
       row = await trx('pur_return_lines')
         .withSchema(APP_SCHEMA)
-        .select('net_amount')
+        .select('posted_tax')
         .where({ id: first.source_ref_id })
-        .first<{ net_amount: string } | undefined>();
+        .first<{ posted_tax: string } | undefined>();
     } else if (first.reversed_movement_id) {
       const original = await trx<MovementGroupRow>('inv_stock_movements')
         .withSchema(APP_SCHEMA)
@@ -491,13 +659,52 @@ export class InventoryPostingService {
       if (original?.movement_group_id) {
         row = await trx('pur_return_lines')
           .withSchema(APP_SCHEMA)
-          .select('net_amount')
+          .select('posted_tax')
           .where({ movement_group_id: original.movement_group_id })
-          .first<{ net_amount: string } | undefined>();
+          .first<{ posted_tax: string } | undefined>();
       }
     }
 
-    return row ? new Decimal(row.net_amount) : null;
+    return row ? new Decimal(row.posted_tax) : null;
+  }
+
+  private async mealCounterKey(
+    trx: Knex.Transaction,
+    first: PostingMovementRow,
+  ): Promise<MappingKey | null> {
+    let sourceType = first.source_type ?? null;
+    let refId = first.source_ref_id ?? null;
+
+    if (first.reversed_movement_id !== null) {
+      const original = await trx('inv_stock_movements')
+        .withSchema(APP_SCHEMA)
+        .select('source_type', 'source_ref_id')
+        .where({ id: first.reversed_movement_id })
+        .first<
+          | { source_type: string | null; source_ref_id: string | null }
+          | undefined
+        >();
+
+      sourceType = original?.source_type ?? null;
+      refId = original?.source_ref_id ?? null;
+    }
+
+    if (sourceType !== 'qlt_staff_meal' || !refId) {
+      return null;
+    }
+
+    const meal = await trx('qlt_staff_meals')
+      .withSchema(APP_SCHEMA)
+      .select('kind')
+      .where({ id: refId })
+      .first<{ kind: string } | undefined>();
+    const byKind: Record<string, MappingKey> = {
+      staff_meal: 'staff_meals',
+      hospitality: 'discount_hospitality',
+      complimentary: 'promotion_expense',
+    };
+
+    return meal ? (byKind[meal.kind] ?? null) : null;
   }
 
   private async sourceTypeOf(

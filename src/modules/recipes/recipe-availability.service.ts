@@ -188,12 +188,28 @@ export class RecipeAvailabilityService
         (recipe.branch_id === null || check.recipe.id === recipe.id),
     );
     const suspensions = await this.repository.openSuspensions(db);
+    const itemNames = await this.repository.menuItemNames(db, menuItemId);
+    const itemNameMap =
+      checks[0]?.recipe.menu_item_names &&
+      Object.keys(checks[0].recipe.menu_item_names).length > 0
+        ? checks[0].recipe.menu_item_names
+        : (itemNames?.names ?? {});
+    /* the plain name column can be empty when the item only has translated names */
+    const itemName =
+      checks[0]?.recipe.menu_item_name ||
+      itemNames?.name ||
+      itemNameMap.en ||
+      itemNameMap.ar ||
+      Object.values(itemNameMap)[0] ||
+      '';
 
     return {
       recipe_id: recipe.id,
       recipe_name: recipe.name,
+      recipe_names: recipe.names ?? {},
       menu_item_id: menuItemId,
-      menu_item_name: checks[0]?.recipe.menu_item_name ?? '',
+      menu_item_name: itemName,
+      menu_item_names: itemNameMap,
       auto_86_enabled: recipe.auto_86_enabled,
       auto_86_updated_by: recipe.auto_86_updated_by,
       auto_86_updated_at: recipe.auto_86_updated_at,

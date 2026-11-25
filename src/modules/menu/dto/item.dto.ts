@@ -19,6 +19,7 @@ import {
   ValidateIf,
 } from 'class-validator';
 
+import { ITEM_BUILDERS } from '../menu-extras.helpers';
 import { ALLERGENS, ITEM_STATUSES } from '../menu.types';
 import type { Allergen, ItemStatus } from '../menu.types';
 
@@ -134,6 +135,30 @@ export class CreateItemDto {
   @IsString()
   @MaxLength(40)
   badge_label?: string;
+
+  /*
+   * Sales channels (default: all six; at least one). Checked by the
+   * service: 422 CHANNELS_REQUIRED / INVALID_CHANNEL.
+   */
+  @IsOptional()
+  @IsArray()
+  channels?: string[] | null;
+
+  /*
+   * { "ar": "...", "en": "..." } up to 40 characters per language, same
+   * rules as `names`; `badge_label` = the first language.
+   */
+  @IsOptional()
+  @IsObject()
+  badge_labels?: Record<string, string | null>;
+
+  /*
+   * "Build your plate" dish type; null = a normal item.
+   */
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsIn(ITEM_BUILDERS)
+  builder?: string | null;
 }
 
 export class UpdateItemDto {
@@ -240,6 +265,30 @@ export class UpdateItemDto {
   @IsString()
   @MaxLength(40)
   badge_label?: string | null;
+
+  /*
+   * Sales channels (default: all six; at least one). Checked by the
+   * service: 422 CHANNELS_REQUIRED / INVALID_CHANNEL.
+   */
+  @IsOptional()
+  @IsArray()
+  channels?: string[] | null;
+
+  /*
+   * { "ar": "...", "en": "..." } up to 40 characters per language, same
+   * rules as `names`; `badge_label` = the first language.
+   */
+  @IsOptional()
+  @IsObject()
+  badge_labels?: Record<string, string | null>;
+
+  /*
+   * "Build your plate" dish type; null = a normal item.
+   */
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsIn(ITEM_BUILDERS)
+  builder?: string | null;
 }
 
 export class ListItemsQueryDto {
@@ -295,6 +344,22 @@ export class LookupQueryDto {
   @IsNotEmpty()
   @MaxLength(60)
   barcode!: string;
+}
+
+/*
+ * X4 — GET /menu/lookup?barcode=&branch_id=&channel=
+ * branch_id / channel are optional: with a branch the answer carries the
+ * prices, tax groups and the 86 / availability state of that branch.
+ */
+export class ScanQueryDto extends LookupQueryDto {
+  @IsOptional()
+  @IsUUID()
+  branch_id?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  channel?: string;
 }
 
 /*

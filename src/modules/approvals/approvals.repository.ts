@@ -164,6 +164,8 @@ export class ApprovalsRepository {
           name: level.name,
           role_codes: level.role_codes,
           user_ids: level.user_ids,
+          min_amount: level.min_amount ?? null,
+          max_amount: level.max_amount ?? null,
         })),
       );
   }

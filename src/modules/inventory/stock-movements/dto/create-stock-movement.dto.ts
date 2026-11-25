@@ -38,9 +38,17 @@ export class CreateStockMovementDto {
   @IsUUID()
   item_id?: string;
 
-  @ValidateIf(isNormal)
+  /*
+   * Optional for a branch that has only its store: send branch_id
+   * instead and the movement goes to the store.
+   */
+  @IsOptional()
   @IsUUID()
   warehouse_id?: string;
+
+  @IsOptional()
+  @IsUUID()
+  branch_id?: string;
 
   @ValidateIf(isNormal)
   @IsIn([...CREATABLE_MOVEMENT_TYPES])

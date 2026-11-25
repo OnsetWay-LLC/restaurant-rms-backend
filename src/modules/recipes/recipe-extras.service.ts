@@ -21,6 +21,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { RecipeBookRepository } from './recipe-book.repository';
 import { RecipeBookService } from './recipe-book.service';
 import type { Recipe } from './recipe-book.types';
+import type { RecipeViewer } from './recipe-book.service';
 import type {
   ModifierIngredients,
   SubstituteRow,
@@ -146,13 +147,18 @@ export class RecipeExtrasService {
 
   /* ------------------------------ substitutes --------------------- */
 
-  async substitutes(recipeId: string): Promise<SubstituteView[]> {
+  async substitutes(
+    recipeId: string,
+    viewer?: RecipeViewer,
+  ): Promise<SubstituteView[]> {
     const db = this.repository.knex;
 
     await this.loadRecipe(db, recipeId);
 
+    const view = await this.viewFn(viewer);
+
     return (await this.repository.listSubstitutes(db, recipeId)).map((row) =>
-      this.substituteView(row),
+      view(row),
     );
   }
 
@@ -250,6 +256,7 @@ export class RecipeExtrasService {
             type: 'recipe.substitute_pending',
             params: {
               recipe_name: recipe.name,
+              recipe_names: recipe.names,
               original_item_id: dto.original_item_id,
               substitute_item_id: dto.substitute_item_id,
               substitute_item_name: substitute.name,
@@ -284,7 +291,7 @@ export class RecipeExtrasService {
       }
     });
 
-    return this.substituteView(
+    return (await this.viewFn({ assignments, userId: actorUserId }))(
       (await this.repository.findSubstitute(
         this.repository.knex,
         recipeId,
@@ -323,6 +330,7 @@ export class RecipeExtrasService {
         type: 'recipe.substitute_approved',
         params: {
           recipe_name: recipe.name,
+          recipe_names: recipe.names,
           substitute_item_name: row.substitute_item_name,
           original_item_name: row.original_item_name,
         },
@@ -338,7 +346,7 @@ export class RecipeExtrasService {
       });
     });
 
-    return this.substituteView(
+    return (await this.viewFn({ assignments, userId: actorUserId }))(
       (await this.repository.findSubstitute(
         this.repository.knex,
         recipeId,
@@ -382,6 +390,7 @@ export class RecipeExtrasService {
         type: 'recipe.substitute_rejected',
         params: {
           recipe_name: recipe.name,
+          recipe_names: recipe.names,
           substitute_item_name: row.substitute_item_name,
           original_item_name: row.original_item_name,
           reason: reason.trim(),
@@ -398,7 +407,7 @@ export class RecipeExtrasService {
       });
     });
 
-    return this.substituteView(
+    return (await this.viewFn({ assignments, userId: actorUserId }))(
       (await this.repository.findSubstitute(
         this.repository.knex,
         recipeId,
@@ -411,6 +420,7 @@ export class RecipeExtrasService {
     recipeId: string,
     substituteId: string,
     assignments: Assignments,
+    actorUserId?: string,
   ): Promise<SubstituteView[]> {
     await this.repository.knex.transaction(async (trx) => {
       await this.loadWritable(trx, recipeId, assignments);
@@ -423,12 +433,45 @@ export class RecipeExtrasService {
       );
     });
 
-    return this.substitutes(recipeId);
+    return this.substitutes(
+      recipeId,
+      actorUserId ? { assignments, userId: actorUserId } : undefined,
+    );
   }
 
   /* ------------------------------ helpers ------------------------- */
 
-  private substituteView(row: SubstituteRow): SubstituteView {
+  /*
+   * Q2 - can_approve of a substitute: it waits for approval, the viewer
+   * holds an approver role (restaurant level) and did not add it.
+   */
+  private async viewFn(
+    viewer: RecipeViewer | undefined,
+  ): Promise<(row: SubstituteRow) => SubstituteView> {
+    const settings = await this.settingsRepository.getSettings();
+    const viewerId = viewer?.userId ?? null;
+    const approver =
+      viewer !== undefined &&
+      viewer.assignments.some(
+        (assignment) =>
+          settings.approver_role_codes.includes(assignment.role_code) &&
+          assignment.scope_type === 'tenant',
+      );
+
+    return (row) =>
+      this.substituteView(
+        row,
+        approver &&
+          viewerId !== null &&
+          row.status === 'pending_approval' &&
+          row.created_by !== viewerId,
+      );
+  }
+
+  private substituteView(
+    row: SubstituteRow,
+    canApprove: boolean,
+  ): SubstituteView {
     const {
       original_unit_cost: originalUnit,
       substitute_unit_cost: substituteUnit,
@@ -449,6 +492,7 @@ export class RecipeExtrasService {
           ? delta.div(original).mul(100).toFixed(2)
           : null,
       usable: row.status === 'approved',
+      can_approve: canApprove,
     };
   }
 

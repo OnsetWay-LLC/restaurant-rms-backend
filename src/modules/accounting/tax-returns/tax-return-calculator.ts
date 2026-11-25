@@ -6,6 +6,7 @@ import type {
   CalculatedReturn,
   CalculatorInput,
   ManualInputs,
+  OutputLedgerFigures,
   PurchaseDocLine,
   ReturnBox,
   Warning,
@@ -62,6 +63,116 @@ export function calculateReturn(input: CalculatorInput): CalculatedReturn {
 
 /* --------------------------- JO_GST ------------------------------- */
 
+/*
+ * Warnings of the output tax ledger: the reconciliation with the
+ * general ledger, lines that cannot be classified, rates outside the
+ * owner's setup. Pure, so the rules are unit-tested.
+ */
+export function outputLedgerWarnings(
+  led: OutputLedgerFigures,
+  ledgerAvailable: boolean,
+  glNetSales: Decimal,
+  glOutputTax: Decimal,
+  configuredRates: number[],
+): Warning[] {
+  const out: Warning[] = [];
+
+  out.push({
+    code: 'OUTPUT_VAT_RECONCILIATION',
+    message:
+      'Output tax of the sales documents against the output VAT accounts of the general ledger (the difference is the bills’ rounding plus entries that belong to no sales document).',
+    details: {
+      ledger_report_tax: led.report_tax,
+      gl_output_vat: led.gl_output_vat,
+      difference: led.difference,
+      documents_rounding: led.documents_rounding,
+      other_gl_movements: led.other_gl_movements,
+      status: led.reconciliation_status,
+    },
+  });
+
+  if (!ledgerAvailable) {
+    if (!glNetSales.isZero() || !glOutputTax.isZero()) {
+      out.push({
+        code: 'OUTPUT_LEDGER_EMPTY',
+        message:
+          'The general ledger has sales / output tax but the output tax ledger found no sales document in the period; the split by rate is implied from the ledger totals.',
+      });
+    }
+
+    return out;
+  }
+
+  if (led.reconciliation_status === 'differences') {
+    out.push({
+      code: 'OUTPUT_TAX_LEDGER_DIFFERS_FROM_GL',
+      message:
+        'The output tax of the documents does not agree with the general ledger beyond rounding; review the entries on the output VAT accounts before approving.',
+      details: {
+        other_gl_movements: led.other_gl_movements,
+        difference: led.difference,
+      },
+    });
+  }
+
+  if (led.unknown.lines > 0) {
+    out.push({
+      code: 'SALES_LINES_WITHOUT_TAX_GROUP',
+      message:
+        'Sales lines without a known tax group cannot be classified and are left out of the boxes.',
+      details: led.unknown,
+    });
+  }
+
+  if (!new Decimal(led.tax_on_non_taxable).isZero()) {
+    out.push({
+      code: 'SALES_TAX_ON_NON_TAXABLE_LINES',
+      message:
+        'Tax was charged on lines of an exempt or zero-rated group; it is not in any box.',
+      details: { tax: led.tax_on_non_taxable },
+    });
+  }
+
+  const unconfigured = led.by_rate.filter(
+    (entry) =>
+      !configuredRates.some((rate) => new Decimal(rate).eq(entry.rate)),
+  );
+
+  if (unconfigured.length > 0) {
+    out.push({
+      code: 'SALES_RATE_NOT_CONFIGURED',
+      message:
+        'Some sales carry a tax rate that is not a configured standard rate of the owner’s tax setup at the end of the period (a rate that has since changed, or a document edited outside the setup).',
+      details: {
+        rates: unconfigured.map((entry) => entry.rate),
+        configured_rates: configuredRates,
+      },
+    });
+  }
+
+  const other = led.by_rate.filter((entry) => bucketOf(entry.rate) === 'x');
+
+  if (other.length > 0) {
+    out.push({
+      code: 'SALES_OTHER_RATES_IN_COLUMN_X',
+      message:
+        'Rates other than 16 / 10 / 4 are shown in the “other rates” column; the box lists each rate.',
+      details: { rates: other },
+    });
+  }
+
+  if (new Decimal(led.zero_rated).gt(0)) {
+    out.push({
+      code: 'ZERO_RATED_MAY_INCLUDE_EXPORTS',
+      message:
+        'Box 7 holds all zero-rated sales (and sales exempted by decision). Move exports to box 8 by typing both boxes if some of them are exports.',
+      details: { zero_rated: led.zero_rated },
+    });
+  }
+
+  return out;
+}
+
 function calculateGst(input: CalculatorInput): CalculatedReturn {
   const warnings: Warning[] = [];
   const manual = input.manual;
@@ -94,6 +205,27 @@ function calculateGst(input: CalculatorInput): CalculatedReturn {
   );
   let splitSource: BoxSource = 'ledger';
   let splitUnknown = false;
+  /* the output tax ledger has the documents of the period: sales by the rate each one carries */
+  const led = input.output_ledger;
+  const ledgerAvailable = led !== undefined && led.documents > 0;
+  const bucketRates = new Map<
+    RateBucket,
+    { rate: string; value: string; tax: string }[]
+  >();
+
+  if (led !== undefined) {
+    warnings.push(
+      ...outputLedgerWarnings(
+        led,
+        ledgerAvailable,
+        salesNet,
+        salesTax,
+        input.configured_rates,
+      ),
+    );
+
+    if (led.unknown.lines > 0) complete = false;
+  }
 
   if (manualSplit) {
     splitSource = 'manual';
@@ -122,6 +254,26 @@ function calculateGst(input: CalculatorInput): CalculatedReturn {
         },
       });
     }
+  } else if (led !== undefined && ledgerAvailable) {
+    splitSource = 'documents';
+
+    for (const entry of led.by_rate) {
+      const bucket = bucketOf(entry.rate);
+      const current = split.get(bucket) as { v: Decimal; t: Decimal };
+
+      split.set(bucket, {
+        v: current.v.plus(entry.value),
+        t: current.t.plus(entry.tax),
+      });
+      bucketRates.set(bucket, [...(bucketRates.get(bucket) ?? []), entry]);
+    }
+
+    warnings.push({
+      code: 'SALES_BY_RATE_FROM_LEDGER',
+      message:
+        'Sales boxes by rate come from the output tax ledger (the tax group and rate each sales document carries). Type a figure in 6.16 / 6.10 / 6.4 / 6.x to override.',
+      details: { documents: led.documents, rates: led.by_rate },
+    });
   } else if (salesNet.isZero() && salesTax.isZero()) {
     /* nothing sold */
   } else {
@@ -183,6 +335,10 @@ function calculateGst(input: CalculatorInput): CalculatedReturn {
       b.tax = figure({ amount: s.t, source: splitSource });
       value.set(b.key, s.v);
       tax.set(b.key, s.t);
+
+      const rates = bucketRates.get(r);
+
+      if (rates && splitSource === 'documents') b.rates = rates;
     }
 
     boxes.push(b);
@@ -209,6 +365,7 @@ function calculateGst(input: CalculatorInput): CalculatedReturn {
     label: string,
     col: 'value' | 'tax',
     requiredSource: string,
+    auto?: Decimal,
   ): void => {
     const b: ReturnBox = { key, label };
     const cell = manualCell(key, col);
@@ -216,6 +373,10 @@ function calculateGst(input: CalculatorInput): CalculatedReturn {
     if (cell) {
       b[col] = figure(cell);
       (col === 'value' ? value : tax).set(key, cell.amount as Decimal);
+    } else if (auto !== undefined) {
+      /* from the output tax ledger documents; typing a figure overrides it */
+      b[col] = figure({ amount: auto, source: 'documents' });
+      (col === 'value' ? value : tax).set(key, auto);
     } else {
       b[col] = { amount: null, source: 'needs_input' };
       missing(b, requiredSource);
@@ -229,6 +390,9 @@ function calculateGst(input: CalculatorInput): CalculatedReturn {
     'Local sales to zero-rated entities / zero-rated goods and services',
     'value',
     'Sales invoices of zero-rated or exempted-by-decision customers',
+    led !== undefined && ledgerAvailable
+      ? new Decimal(led.zero_rated)
+      : undefined,
   );
   manualOnly(
     '8',
@@ -247,6 +411,7 @@ function calculateGst(input: CalculatorInput): CalculatedReturn {
     'Local exempt sales',
     'value',
     'Sales invoices of exempt goods / services',
+    led !== undefined && ledgerAvailable ? new Decimal(led.exempt) : undefined,
   );
   manualOnly(
     '11',
@@ -552,6 +717,7 @@ function calculateGst(input: CalculatorInput): CalculatedReturn {
     net_payable: fmt(tax.get('14')!.minus(tax.get('15')!)),
     complete,
     warnings,
+    ...(led === undefined ? {} : { output_ledger: led }),
   };
 }
 

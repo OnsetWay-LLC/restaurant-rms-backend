@@ -235,7 +235,7 @@ export async function up(knex: Knex): Promise<void> {
   await knex.raw(`
     CREATE TABLE ${S}.pur_idempotency_keys (
       key_hash varchar(64) PRIMARY KEY,
-      scope varchar(40) NOT NULL,
+      scope varchar(100) NOT NULL,
       request_hash varchar(64) NOT NULL,
       response jsonb NULL,
       created_by uuid NULL,

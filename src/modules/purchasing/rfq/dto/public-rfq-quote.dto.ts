@@ -4,6 +4,7 @@ import {
   ArrayMinSize,
   IsArray,
   IsInt,
+  IsNumber,
   IsOptional,
   IsString,
   Matches,
@@ -33,10 +34,18 @@ export class PublicRfqQuoteDto {
   @MaxLength(500)
   notes?: string;
 
+  /* optional when a file is attached (RFQ_QUOTE_EMPTY if neither) */
+  @IsOptional()
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(300)
   @ValidateNested({ each: true })
   @Type(() => RfqQuoteLineDto)
-  lines!: RfqQuoteLineDto[];
+  lines?: RfqQuoteLineDto[];
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 4, allowNaN: false, allowInfinity: false })
+  @Min(0)
+  total_amount?: number;
 }

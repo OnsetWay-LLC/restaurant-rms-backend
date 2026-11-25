@@ -11,6 +11,7 @@ import type { Knex } from 'knex';
 import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 import type { AuthorizationAssignment } from '../../../auth/authorization/authorization.types';
+import { hasPermissionForBranch } from '../../../auth/authorization/permission-check';
 
 import { ApprovalsService } from '../../approvals/approvals.service';
 import type {
@@ -496,6 +497,15 @@ export class VouchersService {
         throw this.withLineNo(error, line.line_no);
       }
 
+      await this.assertReservationsRespected(
+        trx,
+        voucher,
+        type,
+        line,
+        rows,
+        assignments,
+      );
+
       const totalCost = rows
         .reduce((sum, row) => sum.plus(row.total_cost ?? 0), new Decimal(0))
         .abs();
@@ -515,6 +525,87 @@ export class VouchersService {
     await this.notifications.resolve(trx, {
       kind: 'inventory_voucher',
       id: voucher.id,
+    });
+  }
+
+  /*
+   * P2 — an issue may not eat into stock that is reserved (active
+   * reservations + open transfer reservations): after the movement the
+   * on-hand quantity of the warehouse must still cover them. The check runs
+   * inside the posting transaction, so a failure rolls the voucher back.
+   * Users with `inv.reservation.override` may issue reserved stock.
+   */
+  private async assertReservationsRespected(
+    trx: Knex.Transaction,
+    voucher: InventoryVoucher,
+    type: VoucherType,
+    line: InventoryVoucherLine,
+    rows: StockMovement[],
+    assignments: AuthorizationAssignment[],
+  ): Promise<void> {
+    if (type.direction !== 'out') return;
+
+    const issued = rows.reduce(
+      (sum, row) =>
+        new Decimal(row.qty_signed).lt(0)
+          ? sum.plus(new Decimal(row.qty_signed).abs())
+          : sum,
+      new Decimal(0),
+    );
+
+    if (!issued.gt(0)) return;
+
+    const result = await trx.raw<{
+      rows: Array<{ on_hand: string | null; reserved: string | null }>;
+    }>(
+      `SELECT
+         COALESCE((SELECT SUM(qty_signed) FROM app.inv_stock_movements
+                    WHERE warehouse_id = ? AND item_id = ?), 0)::text AS on_hand,
+         (COALESCE((SELECT SUM(qty - consumed_qty - released_qty)
+                      FROM app.inv_stock_reservations
+                     WHERE warehouse_id = ? AND item_id = ? AND status = 'active'
+                       AND (expires_at IS NULL OR expires_at > now())), 0)
+          + COALESCE((SELECT SUM(l.reserved_qty)
+                        FROM app.trf_transfer_lines l
+                        JOIN app.trf_transfers t ON t.id = l.transfer_id
+                       WHERE t.source_warehouse_id = ? AND l.item_id = ?
+                         AND t.status IN ('pending_approval', 'approved')), 0))::text AS reserved`,
+      [
+        voucher.warehouse_id,
+        line.item_id,
+        voucher.warehouse_id,
+        line.item_id,
+        voucher.warehouse_id,
+        line.item_id,
+      ],
+    );
+    const onHand = new Decimal(result.rows[0]?.on_hand ?? 0);
+    const reserved = new Decimal(result.rows[0]?.reserved ?? 0);
+
+    if (reserved.lte(0) || onHand.gte(reserved)) return;
+
+    if (
+      hasPermissionForBranch(
+        assignments,
+        'inv.reservation.override',
+        voucher.branch_id,
+      )
+    ) {
+      return;
+    }
+
+    throw new ConflictException({
+      code: 'INSUFFICIENT_AVAILABLE_STOCK',
+      message:
+        'The quantity is reserved for other documents; only the available quantity can be issued (inv.reservation.override allows more).',
+      line_no: line.line_no,
+      available_qty: Decimal.max(
+        onHand.plus(issued).minus(reserved),
+        0,
+      ).toFixed(4),
+      requested_qty: issued.toFixed(4),
+      on_hand_qty: onHand.plus(issued).toFixed(4),
+      reserved_qty: reserved.toFixed(4),
     });
   }
 

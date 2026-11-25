@@ -22,11 +22,16 @@ import { UomConversionService } from '../../uom/uom-conversion.service';
 
 import { daysBetween, fetchRestaurantToday } from '../batches/batch-status';
 import { ReorderService } from '../reorder/reorder.service';
+import {
+  assertWarehouseRules,
+  warehouseAllowsNegative,
+} from '../inventory-wave/warehouse-rules';
 
 import { CreateStockMovementDto } from './dto/create-stock-movement.dto';
 import { ListStockBalancesQueryDto } from './dto/list-stock-balances-query.dto';
 import { ListStockMovementsQueryDto } from './dto/list-stock-movements-query.dto';
 
+import { MovementVoucherService } from './movement-voucher.service';
 import { StockMovementsRepository } from './stock-movements.repository';
 import { SupplyLinksPolicyService } from '../warehouse-supply-links/supply-links-policy.service';
 
@@ -165,6 +170,12 @@ interface PreparedMovement {
    * TRF — FEFO skips blocked and expired batches (like an issue).
    */
   fefo_strict?: boolean;
+
+  /*
+   * PRD (Q2) — outflow order over the batches: 'fefo' (earliest expiry
+   * first, default) or 'fifo' (oldest receipt first).
+   */
+  pick_strategy?: 'fefo' | 'fifo';
 }
 
 /*
@@ -204,6 +215,12 @@ interface PostingContext {
    * transfer documents.
    */
   allowSystemWarehouse?: boolean;
+
+  /*
+   * FR-WHS-006 — user-driven movements respect the warehouse access
+   * grants (POS / purchasing / production postings do not).
+   */
+  enforceAccess?: boolean;
 }
 
 /*
@@ -293,6 +310,17 @@ export interface InternalProductionInput {
   source_type: string;
   source_ref_id: string;
   reason: string | null;
+
+  /*
+   * PRD (Q2) — stock out only: 'fefo' (default) or 'fifo'.
+   */
+  pick_strategy?: 'fefo' | 'fifo';
+
+  /*
+   * PRD (X1_REMAINING, BR-PRD-02) — stock out only: take it from this batch
+   * (a manual override chosen at pick time and validated by the caller).
+   */
+  batch_id?: string;
 }
 
 /*
@@ -317,6 +345,7 @@ export class StockMovementsService {
     private readonly inventoryPostingService: InventoryPostingService,
     private readonly reorderService: ReorderService,
     private readonly supplyLinks: SupplyLinksPolicyService,
+    private readonly movementVoucher: MovementVoucherService,
   ) {}
 
   /*
@@ -340,6 +369,31 @@ export class StockMovementsService {
       return replay;
     }
 
+    /*
+     * Stock from a supplier enters only through a goods receipt (GRN →
+     * supplier invoice), never as a loose movement: a supplier debt
+     * always needs a document.
+     */
+    if (
+      dto.reversed_movement_id === undefined &&
+      dto.movement_type === 'receive' &&
+      dto.supplier_id
+    ) {
+      throw new UnprocessableEntityException({
+        code: 'USE_GOODS_RECEIPT',
+        message:
+          'Receiving from a supplier must go through a purchase goods receipt (Purchasing > Goods receipts).',
+      });
+    }
+
+    /*
+     * Branch store: no warehouse_id → the branch's only warehouse when
+     * it is the store (ستور الفرع).
+     */
+    if (dto.reversed_movement_id === undefined && !dto.warehouse_id) {
+      dto.warehouse_id = await this.resolveBranchStore(dto.branch_id, scope);
+    }
+
     const prepared =
       dto.reversed_movement_id !== undefined
         ? await this.prepareReversal(dto, dto.reversed_movement_id)
@@ -350,14 +404,33 @@ export class StockMovementsService {
       actorUserId,
       scope,
       assignments,
+      enforceAccess: true,
     };
 
     let rows: StockMovement[];
 
     try {
-      rows = await this.stockMovementsRepository.transaction((trx) =>
-        this.postMovement(trx, prepared, context),
-      );
+      rows = await this.stockMovementsRepository.transaction(async (trx) => {
+        /* a direct movement leaves a posted in / out voucher behind it */
+        const voucherPlan = await this.movementVoucher.begin(trx, prepared);
+
+        if (voucherPlan) {
+          prepared.reason = this.movementVoucher.reasonFor(voucherPlan);
+        }
+
+        const posted = await this.postMovement(trx, prepared, context);
+
+        if (voucherPlan) {
+          await this.movementVoucher.finish(
+            trx,
+            voucherPlan,
+            posted,
+            context.actorUserId,
+          );
+        }
+
+        return posted;
+      });
     } catch (error) {
       if (hasPostgresCode(error, '23505')) {
         const constraint = (error as { constraint?: unknown }).constraint;
@@ -442,6 +515,7 @@ export class StockMovementsService {
       actorUserId,
       scope,
       assignments,
+      enforceAccess: true,
     };
 
     const rows = await this.stockMovementsRepository.transaction(
@@ -617,6 +691,7 @@ export class StockMovementsService {
       actorUserId,
       scope,
       assignments: [],
+      enforceAccess: true,
       allowFrozenWarehouse: true,
       allowSystemWarehouse: input.allow_system_warehouse ?? false,
     });
@@ -661,7 +736,7 @@ export class StockMovementsService {
       reversed_movement_id: null,
       source_type: input.source_type,
       source_ref_id: input.source_ref_id,
-      batch_id: null,
+      batch_id: isInflow ? null : (input.batch_id ?? null),
       new_batch:
         isInflow && input.batch_no && input.expiry_date
           ? {
@@ -677,6 +752,7 @@ export class StockMovementsService {
       location_id: input.location_id,
       location_exact: input.location_id !== null,
       fefo_strict: true,
+      pick_strategy: isInflow ? undefined : input.pick_strategy,
     };
 
     return this.postMovement(trx, prepared, {
@@ -703,10 +779,11 @@ export class StockMovementsService {
     const prepared = await this.prepareNormalMovement(dto);
 
     /*
-     * PUR — a return to a supplier is an issue whose counter account is
-     * the supplier's (the posting looks at source_type = pur_return).
+     * PUR — a return to a supplier is its own movement type; it stocks
+     * out like an issue and its counter account is the supplier's.
      */
     if (options?.supplierReturnOf && prepared.movement_type === 'issue') {
+      prepared.movement_type = 'supplier_return';
       prepared.supplier_id = options.supplierReturnOf;
     }
 
@@ -794,6 +871,7 @@ export class StockMovementsService {
       actorUserId,
       scope: FULL_SCOPE,
       assignments: [],
+      enforceAccess: true,
     };
 
     /*
@@ -1097,6 +1175,12 @@ export class StockMovementsService {
 
     if (defaultLocation) {
       return defaultLocation;
+    }
+
+    const storeShelf = await this.singleStoreShelf(trx, warehouse.id);
+
+    if (storeShelf) {
+      return storeShelf;
     }
 
     const shelves = await this.stockMovementsRepository.countActiveLocations(
@@ -1769,6 +1853,21 @@ export class StockMovementsService {
     }
 
     /*
+     * FR-WHS-003 / 006 — allowed items and access grants of the
+     * warehouse (no rows configured = no restriction).
+     */
+    if (!warehouse.is_system) {
+      await assertWarehouseRules(trx, {
+        warehouseId: warehouse.id,
+        itemId: item.id,
+        qtySigned: prepared.qty_signed,
+        actorUserId: context.actorUserId,
+        enforceAccess: context.enforceAccess ?? false,
+        isReversal: prepared.reversed_movement_id !== null,
+      });
+    }
+
+    /*
      * FR-WHS-010 / 011 — in-transit / scrap stock moves only through
      * transfer vouchers.
      */
@@ -2121,9 +2220,11 @@ export class StockMovementsService {
       ? prepared.location_id
       : undefined;
 
+    /* BR-WHS-12 — the warehouse can forbid it even when the item allows */
     const allowNegative =
       item.allow_negative_stock &&
-      (await this.stockMovementsRepository.getAllowNegativeSetting(trx));
+      (await this.stockMovementsRepository.getAllowNegativeSetting(trx)) &&
+      (await warehouseAllowsNegative(trx, warehouse.id));
 
     const total = new Decimal(
       await this.stockMovementsRepository.sumItemWarehouse(
@@ -2182,7 +2283,9 @@ export class StockMovementsService {
 
     const today = await fetchRestaurantToday(trx);
     const isIssue =
-      prepared.movement_type === 'issue' || prepared.fefo_strict === true;
+      prepared.movement_type === 'issue' ||
+      prepared.movement_type === 'supplier_return' ||
+      prepared.fefo_strict === true;
 
     const batches = await this.stockMovementsRepository.findBatchRemainings(
       trx,
@@ -2201,6 +2304,17 @@ export class StockMovementsService {
         new Decimal(row.qty).gt(0) &&
         (!isIssue || daysBetween(today, row.expiry_date) >= 0),
     );
+
+    /*
+     * PRD (Q2) — FIFO: oldest receipt first (stable sort keeps the
+     * FEFO order between batches received at the same time).
+     */
+    if (prepared.pick_strategy === 'fifo') {
+      usable.sort(
+        (a, b) =>
+          new Date(a.received_at).getTime() - new Date(b.received_at).getTime(),
+      );
+    }
 
     if (prepared.batch_id) {
       assertTotal();
@@ -2485,6 +2599,16 @@ export class StockMovementsService {
       };
     }
 
+    const storeShelf = await this.singleStoreShelf(trx, warehouseId);
+
+    if (storeShelf) {
+      return {
+        ...prepared,
+        location_id: storeShelf,
+        location_exact: true,
+      };
+    }
+
     const shelves = await this.stockMovementsRepository.countActiveLocations(
       trx,
       warehouseId,
@@ -2501,6 +2625,61 @@ export class StockMovementsService {
       code: 'LOCATION_REQUIRED',
       message:
         'location_id is required (or set a default shelf for this item in this warehouse).',
+    });
+  }
+
+  /*
+   * Branch store with exactly one active shelf → that shelf is used
+   * automatically.
+   */
+  private async singleStoreShelf(
+    trx: Knex.Transaction,
+    warehouseId: string,
+  ): Promise<string | null> {
+    const isStore = await this.stockMovementsRepository.isStoreWarehouse(
+      trx,
+      warehouseId,
+    );
+
+    if (!isStore) {
+      return null;
+    }
+
+    const shelves = await this.stockMovementsRepository.countActiveLocations(
+      trx,
+      warehouseId,
+    );
+
+    return shelves === 1
+      ? this.stockMovementsRepository.findFirstActiveLocation(trx, warehouseId)
+      : null;
+  }
+
+  private async resolveBranchStore(
+    branchId: string | undefined,
+    scope: DataScope,
+  ): Promise<string> {
+    if (!branchId) {
+      throw new UnprocessableEntityException({
+        code: 'WAREHOUSE_REQUIRED',
+        message:
+          'warehouse_id (or branch_id of a branch with a store) is required.',
+      });
+    }
+
+    assertBranchInScope(scope, branchId);
+
+    const rows = await this.stockMovementsRepository.transaction((trx) =>
+      this.stockMovementsRepository.findBranchWarehouses(trx, branchId),
+    );
+
+    if (rows.length === 1 && rows[0].warehouse_type === 'store') {
+      return rows[0].id;
+    }
+
+    throw new UnprocessableEntityException({
+      code: 'WAREHOUSE_REQUIRED',
+      message: 'This branch has several warehouses; send warehouse_id.',
     });
   }
 

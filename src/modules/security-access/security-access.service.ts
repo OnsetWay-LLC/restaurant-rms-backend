@@ -28,6 +28,8 @@ import { normalizePhone } from '../../common/validation/phone';
 
 import { NotificationsService } from '../notifications/notifications.service';
 
+import { isFinanceManagerAlias } from './cfo-role.maintenance';
+
 import type { AssignUserRoleDto } from './dto/assign-user-role.dto';
 import type { ChangePasswordDto } from './dto/change-password.dto';
 import type { CloneRoleDto } from './dto/clone-role.dto';
@@ -469,7 +471,7 @@ export class SecurityAccessService {
     role: { id: string; code: string; name: string },
     change: 'permissions' | 'parent' | 'details' | 'deleted',
     actorUserId: string,
-  ): Promise<void> {
+  ): Promise<unknown> {
     return this.notifications.notifySafe({
       type: 'security.role_changed',
       params: { role_name: role.name, role_code: role.code, change },
@@ -625,6 +627,8 @@ export class SecurityAccessService {
   async createRole(dto: CreateRoleDto) {
     const code = dto.code.trim().toUpperCase();
 
+    this.assertNotSecondFinanceManager(code, dto.name);
+
     const existing = await this.repository.findRoleByCode(code);
 
     if (existing) {
@@ -667,6 +671,9 @@ export class SecurityAccessService {
 
     if (dto.name !== undefined && dto.name.trim() !== role.name) {
       const name = dto.name.trim();
+
+      this.assertNotSecondFinanceManager(role.code, name);
+
       const sameName = await this.repository.findRoleByName(name);
 
       if (sameName && sameName.id !== role.id) {
@@ -719,6 +726,8 @@ export class SecurityAccessService {
 
     const code = dto.code.trim().toUpperCase();
     const name = dto.name.trim();
+
+    this.assertNotSecondFinanceManager(code, name);
 
     if (await this.repository.findRoleByCode(code)) {
       throw new ConflictException({
@@ -836,6 +845,71 @@ export class SecurityAccessService {
   /*
    * F1 — system roles are fixed by the seed.
    */
+  /*
+   * X2 - there is exactly ONE finance-manager role (CFO): no custom or
+   * cloned role may carry the code or the name of a second one.
+   */
+  private assertNotSecondFinanceManager(code: string, name: string): void {
+    if (isFinanceManagerAlias(code, name)) {
+      throw new ConflictException({
+        code: 'CFO_ROLE_IS_UNIQUE',
+        message:
+          'There is exactly one finance manager role: CFO. Use it instead of creating another.',
+      });
+    }
+  }
+
+  /*
+   * X2 (revised 2026-11-15) - a CFO may hold other roles (owner, mother or
+   * branch accountant ...), but only ONE user is the CFO at a time.
+   * Re-assigning CFO to the current CFO changes nothing.
+   */
+  private async assertCfoSingleRole(
+    userId: string,
+    roleCode: string,
+  ): Promise<void> {
+    if (roleCode !== 'CFO') {
+      return;
+    }
+
+    const holder = await this.repository.findOtherActiveCfoHolder(userId);
+
+    if (holder) {
+      throw new ConflictException({
+        code: 'CFO_ALREADY_ASSIGNED',
+        message:
+          'There is already a CFO. Revoke the CFO role from the current holder first.',
+        current_cfo_user_id: holder,
+      });
+    }
+  }
+
+  /*
+   * X2 - a CFO (who is not the owner) manages accountants only: the CFO
+   * holds sec.user.* so that accountants can be created and assigned, but
+   * can neither hand out nor take away any other role.
+   */
+  private async assertCfoActorMayHandle(
+    roleCode: string,
+    actorUserId: string,
+  ): Promise<void> {
+    if (roleCode === 'ACCOUNTANT' || roleCode === 'HQ_ACCOUNTANT') {
+      return;
+    }
+
+    if (await this.repository.userHasActiveRole(actorUserId, 'OWNER')) {
+      return;
+    }
+
+    if (await this.repository.userHasActiveRole(actorUserId, 'CFO')) {
+      throw new ForbiddenException({
+        code: 'CFO_ASSIGNS_ACCOUNTANTS_ONLY',
+        message:
+          'The CFO assigns and revokes the accountant roles only (ACCOUNTANT per branch, HQ_ACCOUNTANT).',
+      });
+    }
+  }
+
   /*
    * ACC-ENT (ERP design 2026-10-22):
    * - the owner appoints the CFO (restaurant-wide);
@@ -1313,6 +1387,9 @@ export class SecurityAccessService {
       scope_ids: scopeIds,
     });
 
+    await this.assertCfoActorMayHandle(role.code, actorUserId);
+    await this.assertCfoSingleRole(userId, role.code);
+
     /*
      * Resolve the authority this role actually carries,
      * including inherited permissions and DENY precedence.
@@ -1494,6 +1571,7 @@ export class SecurityAccessService {
 
     if (assignedRole) {
       await this.assertAccountingRoleAuthority(assignedRole.code, actorUserId);
+      await this.assertCfoActorMayHandle(assignedRole.code, actorUserId);
     }
 
     /*

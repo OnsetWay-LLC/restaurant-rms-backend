@@ -3,10 +3,17 @@ export type RecipeStatus = 'draft' | 'active' | 'archived';
 export type VersionStatus =
   'draft' | 'pending_approval' | 'approved' | 'superseded';
 
+/*
+ * Q2 - recipe name per menu language ({ ar, en }); `name` is the first
+ * language.
+ */
+export type RecipeNames = Record<string, string>;
+
 export interface Recipe {
   id: string;
   recipe_type: RecipeType;
   name: string;
+  names: RecipeNames;
   menu_item_id: string | null;
   output_item_id: string | null;
   branch_id: string | null;
@@ -98,6 +105,8 @@ export interface IngredientView extends RecipeIngredient {
 
 export interface VersionDetail extends RecipeVersion {
   yield_uom_code: string;
+  /* Q2 - code of portion_uom_id (null without a portion) */
+  portion_uom_code: string | null;
   /* accepted portion range (size ± tolerance), null without a size */
   portion_min: string | null;
   portion_max: string | null;
@@ -107,9 +116,17 @@ export interface VersionDetail extends RecipeVersion {
   levels: number;
 }
 
+/*
+ * Q2 - can_approve: the version waits for approval, the viewer holds an
+ * approver role (kitchen settings) and did not submit it.
+ */
+export interface OpenVersionDetail extends VersionDetail {
+  can_approve: boolean;
+}
+
 export interface RecipeDetail extends RecipeListRow {
   current_version: VersionDetail | null;
-  open_version: VersionDetail | null;
+  open_version: OpenVersionDetail | null;
 }
 
 export interface InventoryItemLite {
@@ -145,6 +162,7 @@ export interface RecipeEdgeRow {
 export interface PendingApprovalRow {
   recipe_id: string;
   recipe_name: string;
+  recipe_names: RecipeNames;
   recipe_type: RecipeType;
   branch_id: string | null;
   branch_name: string | null;

@@ -3,6 +3,9 @@ export type Auto86Trigger = 'schedule' | 'manual' | 'production' | 'setting';
 export interface MenuRecipeRow {
   id: string;
   name: string;
+  /* X1_REMAINING: names per menu language */
+  recipe_names: Record<string, string>;
+  menu_item_names: Record<string, string>;
   menu_item_id: string;
   branch_id: string | null;
   current_version_id: string;
@@ -67,8 +70,11 @@ export interface AvailabilityLogRow {
 export interface RecipeAvailability {
   recipe_id: string;
   recipe_name: string;
+  /* X1_REMAINING: { lang: text } like the menu */
+  recipe_names: Record<string, string>;
   menu_item_id: string;
   menu_item_name: string;
+  menu_item_names: Record<string, string>;
   auto_86_enabled: boolean;
   auto_86_updated_by: string | null;
   auto_86_updated_at: Date | null;

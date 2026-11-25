@@ -6,12 +6,14 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 
+import Decimal from 'decimal.js';
 import type { Knex } from 'knex';
 
 import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 
 import { NotificationsService } from '../../notifications/notifications.service';
+import { assertDifferentApprover } from '../approval-sod';
 import { AttendanceRepository } from '../attendance.repository';
 import { AttendanceSummaryService } from '../attendance-summary.service';
 import type { DailySummaryView } from '../attendance.types';
@@ -204,14 +206,24 @@ export class MonthlySheetsService {
     id: string,
     actorUserId: string,
     scope: DataScope,
+    reason?: string,
   ): Promise<MonthlySheetView> {
-    return this.step(id, 'draft', 'manager_approved', actorUserId, scope, true);
+    return this.step(
+      id,
+      'draft',
+      'manager_approved',
+      actorUserId,
+      scope,
+      true,
+      reason,
+    );
   }
 
   async hrApprove(
     id: string,
     actorUserId: string,
     scope: DataScope,
+    reason?: string,
   ): Promise<MonthlySheetView> {
     return this.step(
       id,
@@ -220,6 +232,7 @@ export class MonthlySheetsService {
       actorUserId,
       scope,
       false,
+      reason,
     );
   }
 
@@ -265,6 +278,7 @@ export class MonthlySheetsService {
     actorUserId: string,
     scope: DataScope,
     checks: boolean,
+    zeroWorkReason?: string,
   ): Promise<MonthlySheetView> {
     const actorEmployeeId =
       await this.attendanceRepository.findEmployeeIdByUser(actorUserId);
@@ -279,6 +293,15 @@ export class MonthlySheetsService {
 
       if (sheet.status !== from) {
         throw this.invalidStatus(sheet.status, [from]);
+      }
+
+      /* G1: the HR stage is done by someone other than the manager stage */
+      if (to === 'approved') {
+        await assertDifferentApprover(
+          trx,
+          sheet.manager_approved_by,
+          actorUserId,
+        );
       }
 
       const branch = await this.attendanceRepository.findBranch(
@@ -327,8 +350,33 @@ export class MonthlySheetsService {
         });
       }
 
+      /*
+       * G1: scheduled days, no day worked, and nothing (approved leave or a
+       * recorded absence) explains it -> an explicit reason is needed.
+       */
+      const unexplainedZero =
+        totals.scheduled_days > 0 &&
+        totals.worked_days === 0 &&
+        totals.absence_days === 0 &&
+        new Decimal(totals.paid_leave_days)
+          .plus(totals.unpaid_leave_days)
+          .isZero();
+      const reasonText = (zeroWorkReason ?? '').trim();
+
+      if (unexplainedZero && reasonText === '') {
+        throw new UnprocessableEntityException({
+          code: 'ZERO_WORKED_DAYS_REASON_REQUIRED',
+          message:
+            'The employee has scheduled days but no worked day, approved leave or absence this month. Run the absences or send a reason to approve.',
+          scheduled_days: totals.scheduled_days,
+        });
+      }
+
       await this.disciplineRepository.updateSheet(trx, id, {
         ...totals,
+        ...(unexplainedZero
+          ? { zero_work_reason: reasonText.slice(0, 500) }
+          : {}),
         status: to,
         ...(to === 'manager_approved'
           ? {

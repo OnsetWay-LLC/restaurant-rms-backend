@@ -98,8 +98,7 @@ export class TaxReturnsRepository {
 
   /* the owner's configured standard rates (percent) valid at the end of the period */
   async configuredRates(countryCode: string, at: string): Promise<number[]> {
-    const rows = await this.knex('tax_rates as r')
-      .withSchema(S)
+    const rows = await this.knex(`${S}.tax_rates as r`)
       .join(`${S}.tax_groups as g`, 'g.id', 'r.tax_group_id')
       .where('g.tax_treatment', 'standard')
       .andWhere('r.country_code', countryCode)
@@ -139,16 +138,20 @@ export class TaxReturnsRepository {
     to: string,
     db: Knex = this.knex,
   ): Promise<TaxReturnRow | undefined> {
-    return db<TaxReturnRow>('acc_tax_returns')
-      .withSchema(S)
-      .where({
-        form_code: form,
-        book_branch_id: bookBranchId,
-        period_from: from,
-        period_to: to,
-      })
-      .whereIn('status', ['draft', 'approved'])
-      .first();
+    return (
+      db<TaxReturnRow>('acc_tax_returns')
+        .withSchema(S)
+        .where({
+          form_code: form,
+          book_branch_id: bookBranchId,
+          period_from: from,
+          period_to: to,
+        })
+        .whereIn('status', ['draft', 'approved'])
+        /* an amendment draft is edited before the approved return it corrects */
+        .orderByRaw(`CASE status WHEN 'draft' THEN 0 ELSE 1 END`)
+        .first()
+    );
   }
 
   findById(
@@ -216,7 +219,7 @@ export class TaxReturnsRepository {
   async upsertReview(
     trx: Knex.Transaction,
     data: {
-      document_type: 'invoice' | 'supplier_return';
+      document_type: 'invoice' | 'supplier_return' | 'customs_declaration';
       document_id: string;
       status: 'eligible' | 'not_eligible';
       reason: string | null;
@@ -242,11 +245,16 @@ export class TaxReturnsRepository {
 
   /* does the document exist and is it posted? */
   async documentBook(
-    type: 'invoice' | 'supplier_return',
+    type: 'invoice' | 'supplier_return' | 'customs_declaration',
     id: string,
     trx: Knex.Transaction,
   ): Promise<{ exists: boolean; posted: boolean }> {
-    const table = type === 'invoice' ? 'pur_invoices' : 'pur_returns';
+    const table =
+      type === 'invoice'
+        ? 'pur_invoices'
+        : type === 'supplier_return'
+          ? 'pur_returns'
+          : 'acc_customs_declarations';
     const row = await trx(table)
       .withSchema(S)
       .where({ id })

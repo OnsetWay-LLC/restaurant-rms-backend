@@ -92,6 +92,36 @@ export class UomItemUnitsService {
       });
     }
 
+    if (currentBase && currentBase.unit_id !== unit.id) {
+      /* the new base cannot be a unit the item already uses as an alternate (unique item/unit link) */
+      const alreadyLinked =
+        await this.uomItemUnitsRepository.findCurrentByItemAndUnit(
+          itemId,
+          unit.id,
+        );
+
+      if (alreadyLinked) {
+        throw new ConflictException({
+          code: 'BASE_UNIT_ALREADY_LINKED',
+          message:
+            'This unit is already linked to the item as an alternate unit. Remove that link first.',
+        });
+      }
+
+      /* same category rule as linking an alternate unit */
+      const currentBaseUnit = await this.uomUnitsService.getUnitById(
+        currentBase.unit_id,
+      );
+
+      if (currentBaseUnit.category_id !== unit.category_id) {
+        throw new UnprocessableEntityException({
+          code: 'CATEGORY_MISMATCH',
+          message:
+            'The new base unit must belong to the same category as the current base unit.',
+        });
+      }
+    }
+
     return this.uomItemUnitsRepository.setBaseUnit(itemId, unit.id);
   }
 

@@ -3,6 +3,8 @@ import type { Knex } from 'knex';
 
 import type { DataScope } from '../../auth/authorization/data-scope';
 import { DatabaseService } from '../../database/database.service';
+import { ActivationGuardService } from '../glue/activation-guard.service';
+import { NumberingGlueService } from '../glue/numbering-glue.service';
 import { fetchRestaurantToday } from '../inventory/batches/batch-status';
 
 import type {
@@ -143,7 +145,11 @@ export function applyTransferScope(
 
 @Injectable()
 export class TransfersRepository {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly numberingGlue: NumberingGlueService,
+    private readonly activationGuard: ActivationGuardService,
+  ) {}
 
   private get knex(): Knex {
     return this.databaseService.getConnection();
@@ -163,6 +169,23 @@ export class TransfersRepository {
    * transaction. Format: GIV-BR01-000001 (parent: HQ).
    */
   async nextNumber(
+    trx: Knex.Transaction,
+    docType: VoucherType,
+    branchId: string | null,
+  ): Promise<string> {
+    /* Z1_GLUE: the transfer request (TRQ) is the "warehouse transfer" document of the numbering settings */
+    if (docType === 'TRQ') {
+      await this.activationGuard.assert(branchId, 'TRF', null, trx);
+
+      return this.numberingGlue.issue(trx, 'inv_transfer', null, () =>
+        this.legacyNextNumber(trx, docType, branchId),
+      );
+    }
+
+    return this.legacyNextNumber(trx, docType, branchId);
+  }
+
+  private async legacyNextNumber(
     trx: Knex.Transaction,
     docType: VoucherType,
     branchId: string | null,

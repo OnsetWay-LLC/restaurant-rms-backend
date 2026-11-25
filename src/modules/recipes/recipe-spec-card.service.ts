@@ -202,6 +202,7 @@ export class RecipeSpecCardService {
     return {
       recipe_id: recipe.id,
       recipe_name: recipe.name,
+      recipe_names: recipe.names,
       version_id: version.id,
       version_no: version.version_no,
       version_status: version.status,

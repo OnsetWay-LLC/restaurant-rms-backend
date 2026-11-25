@@ -15,14 +15,22 @@ import { BookAccessService } from '../books/book-access.service';
 import { BooksService } from '../books/books.service';
 import { isValidDate } from '../fiscal/fiscal-calendar';
 import { FiscalService } from '../fiscal/fiscal.service';
-import { FinancialStatementsService } from '../reports/financial-statements.service';
+import { evaluateReturn } from '../tax-engine/tax-engine';
+import { TaxEngineRepository } from '../tax-engine/tax-engine.repository';
+import type { TemplateDef } from '../tax-engine/tax-engine.types';
+import { TaxFactsService } from '../tax-engine/tax-facts.service';
+import { TaxPeriodLockService } from '../tax-engine/tax-period-lock.service';
+import { toCalculatedReturn } from '../tax-engine/tax-result';
+import { TaxTemplatesService } from '../tax-engine/tax-templates.service';
+import { dueDateOf, latePenalty } from '../tax-engine/tax-calendar';
+import type { LatePenalty } from '../tax-engine/tax-calendar';
 
 import type {
   ListTaxReturnsQueryDto,
   SetInputReviewsDto,
   TaxReturnQueryDto,
 } from './dto/tax-return.dto';
-import { calculateReturn } from './tax-return-calculator';
+import { taxReturnCsv } from './tax-return-csv';
 import type {
   CalculatedReturn,
   ManualInputs,
@@ -34,75 +42,57 @@ import { TaxReturnsRepository } from './tax-returns.repository';
 const VIEW = 'acc.trial-balance.view';
 const WRITE = 'acc.period.update';
 const APPROVE = 'acc.period.approve';
-/* both forms are the Jordanian ones; the country only picks which of the owner's rates are configured */
-const FORM_COUNTRY = 'JO';
-
-const GST_KEYS = new Set([
-  '6.16',
-  '6.10',
-  '6.4',
-  '6.x',
-  '7',
-  '8',
-  '9',
-  '10',
-  '11',
-  '1',
-  '3.16',
-  '3.10',
-  '3.4',
-  '3.x',
-  '3.0',
-  '3.S',
-  '4',
-  '5',
-  '12',
-  '13',
-  '16',
-  '17',
-  '19',
-]);
-const SPECIAL_KEYS = new Set([
-  '1',
-  '2',
-  '3',
-  '4',
-  '5',
-  '6',
-  '7',
-  '8',
-  '9',
-  '10',
-  '11',
-  '14',
-]);
 const AMOUNT = /^-?\d{1,14}(\.\d{1,4})?$/;
+
+export type PaymentState =
+  'not_due' | 'unpaid' | 'partial' | 'paid' | 'refund_due' | 'nothing_due';
+
+export interface PaymentView {
+  state: PaymentState;
+  net_payable: string;
+  paid_amount: string;
+  remaining: string;
+  paid_on: string | null;
+  payment_reference: string | null;
+}
 
 export interface TaxReturnDetail {
   return: TaxReturnRow | null;
   /* a draft is recalculated on every read; an approved return shows its snapshot */
   computed: CalculatedReturn;
+  /* the due date by the template's rule (kept under its first name as well) */
   due_date_estimate: string;
+  due_date: string;
+  /* T2: the template the boxes come from */
+  template: {
+    code: string;
+    version: number;
+    name_ar: string;
+    name_en: string;
+    official_form_code: string | null;
+    country_code: string;
+  };
+  /* T2: approved returns only */
+  payment: PaymentView | null;
+  late_penalty: LatePenalty | null;
   /* always false: nothing is sent to the authority from here */
   official_filing: false;
   notice: string;
 }
 
 const NOTICE =
-  'Internal return. It is not an official filing and there is no integration with the authority’s portal: the accountant files it there and records the acknowledgement number here. Compare the boxes with the portal form (CED:PR15.F12 / F22) before filing.';
+  'Internal return. It is not an official filing and there is no integration with the authority’s portal: the accountant files it there and records the acknowledgement number here. Compare the boxes with the portal form before filing.';
 
-function dueDateOf(periodTo: string): string {
-  const [y, m] = periodTo.split('-').map(Number);
-
-  /* the payment is due in the month that follows the period (law 6/1994, art. 16) */
-  return new Date(Date.UTC(y, m + 1, 0)).toISOString().slice(0, 10);
-}
+const today = (): string => new Date().toISOString().slice(0, 10);
 
 @Injectable()
 export class TaxReturnsService {
   constructor(
     private readonly repository: TaxReturnsRepository,
-    private readonly statements: FinancialStatementsService,
+    private readonly engineRepo: TaxEngineRepository,
+    private readonly templates: TaxTemplatesService,
+    private readonly facts: TaxFactsService,
+    private readonly locks: TaxPeriodLockService,
     private readonly fiscalService: FiscalService,
     private readonly booksService: BooksService,
     private readonly access: BookAccessService,
@@ -125,15 +115,36 @@ export class TaxReturnsService {
       query.from,
       query.to,
     );
+    const def = await this.defFor(live ?? null, query.form);
 
     return this.detail(
       live ?? null,
-      query.form,
+      def,
       bookId,
       query,
       live?.manual_inputs ?? {},
       user,
     );
+  }
+
+  /* GET /accounting/tax-returns/:id/export?format=csv — the boxes and the supporting ledger totals */
+  async exportCsv(
+    id: string,
+    user: AuthenticatedUserContext,
+  ): Promise<{ filename: string; csv: string; rows: number }> {
+    const detail = await this.get(id, user);
+    const row = detail.return;
+    const period = {
+      from: row?.period_from ?? '',
+      to: row?.period_to ?? '',
+    };
+    const file = taxReturnCsv(row, detail.computed, period);
+
+    return {
+      filename: `tax-return-${detail.computed.form_code}-${period.from}_${period.to}.csv`,
+      csv: file.csv,
+      rows: file.rows,
+    };
   }
 
   async list(
@@ -156,9 +167,11 @@ export class TaxReturnsService {
 
     await this.access.assertRead(user, VIEW, row.book_branch_id);
 
+    const def = await this.defFor(row, row.form_code);
+
     return this.detail(
       row,
-      row.form_code,
+      def,
       row.book_branch_id,
       {
         form: row.form_code,
@@ -182,7 +195,16 @@ export class TaxReturnsService {
     const motherId = await this.booksService.motherBranchIdOrNull();
 
     this.access.assertWrite(user, WRITE, bookId, motherId);
-    this.assertInputs(dto.form, dto.manual_inputs);
+
+    const existing = await this.repository.findLive(
+      dto.form,
+      bookId,
+      dto.from,
+      dto.to,
+    );
+    const def = await this.defFor(existing ?? null, dto.form);
+
+    this.assertInputs(def, dto.manual_inputs);
 
     const row = await this.repository.transaction(async (trx) => {
       const live = await this.repository.findLive(
@@ -202,16 +224,60 @@ export class TaxReturnsService {
         });
       }
 
+      /* another return over some of the same days (an amendment may overlap the return it corrects) */
+      const ignore = new Set<string>([live?.id ?? '', live?.amends_id ?? '']);
+      const clash = (
+        await this.engineRepo.overlappingReturns(
+          def.code,
+          bookId,
+          dto.from,
+          dto.to,
+          trx,
+        )
+      ).filter((r) => !ignore.has(r.id));
+
+      if (clash.length > 0) {
+        throw new ConflictException({
+          code: 'TAX_PERIOD_OVERLAPS_RETURN',
+          message: 'Another return of this form covers some of these days.',
+          returns: clash,
+        });
+      }
+
+      await this.locks.assertRangeOpen(
+        bookId,
+        dto.from,
+        dto.to,
+        live?.amends_id ?? undefined,
+        trx,
+      );
+
+      const due = dueDateOf(def.due_date_rule, dto.to);
+
       if (live) {
         await this.repository.update(trx, live.id, {
           manual_inputs: JSON.stringify(dto.manual_inputs),
+          due_date: due,
         });
+        await this.engineRepo.addEvent(
+          trx,
+          live.id,
+          'draft_saved',
+          user.claims.sub,
+          {
+            boxes_typed: Object.keys(dto.manual_inputs).length,
+          },
+        );
 
-        return { ...live, manual_inputs: dto.manual_inputs };
+        return { ...live, manual_inputs: dto.manual_inputs, due_date: due };
       }
 
-      return this.repository.insert(trx, {
+      const created = await this.repository.insert(trx, {
         form_code: dto.form,
+        template_id: def.id,
+        template_code: def.code,
+        template_version: def.version,
+        due_date: due,
         book_branch_id: bookId,
         branch_id: dto.branch_id ?? null,
         period_from: dto.from,
@@ -220,15 +286,28 @@ export class TaxReturnsService {
         manual_inputs: dto.manual_inputs,
         created_by: user.claims.sub,
       });
+
+      await this.engineRepo.addEvent(
+        trx,
+        created.id,
+        'created',
+        user.claims.sub,
+        {
+          template: `${def.code} v${def.version}`,
+          period: `${dto.from}..${dto.to}`,
+        },
+      );
+
+      return created;
     });
 
-    return this.detail(row, dto.form, bookId, dto, row.manual_inputs, user);
+    return this.detail(row, def, bookId, dto, row.manual_inputs, user);
   }
 
   /*
    * POST …/actions/approve — freezes the figures. Refused while a box
    * still has no source; approved by someone other than the creator
-   * (unless the accounting setting allows self-approval).
+   * (unless the accounting setting allows self-approval). Locks the period.
    */
   async approve(
     id: string,
@@ -239,6 +318,8 @@ export class TaxReturnsService {
     const motherId = await this.booksService.motherBranchIdOrNull();
 
     this.access.assertWrite(user, APPROVE, preRow.book_branch_id, motherId);
+
+    const def = await this.defFor(preRow, preRow.form_code);
 
     await this.repository.transaction(async (trx) => {
       const row = await this.repository.lockById(trx, id);
@@ -260,7 +341,7 @@ export class TaxReturnsService {
       }
 
       const computed = await this.compute(
-        row.form_code,
+        def,
         row.book_branch_id,
         {
           from: row.period_from,
@@ -275,15 +356,28 @@ export class TaxReturnsService {
         throw new UnprocessableEntityException({
           code: 'TAX_RETURN_INCOMPLETE',
           message:
-            'Some boxes have no source yet; complete them before approving.',
+            'Some boxes have no source yet or a blocking check failed; complete them before approving.',
           warnings: computed.warnings,
-          missing: computed.boxes
-            .filter(
-              (b) =>
-                b.value?.source === 'needs_input' ||
-                b.tax?.source === 'needs_input',
-            )
-            .map((b) => b.key),
+          missing: computed.missing ?? [],
+        });
+      }
+
+      /* no other approved return over the same days (the one this amends is replaced below) */
+      const clash = (
+        await this.engineRepo.overlappingReturns(
+          def.code,
+          row.book_branch_id,
+          row.period_from,
+          row.period_to,
+          trx,
+        )
+      ).filter((r) => r.status === 'approved' && r.id !== row.amends_id);
+
+      if (clash.length > 0) {
+        throw new ConflictException({
+          code: 'TAX_PERIOD_OVERLAPS_RETURN',
+          message: 'An approved return of this form covers some of these days.',
+          returns: clash,
         });
       }
 
@@ -296,16 +390,48 @@ export class TaxReturnsService {
         status: 'approved',
         snapshot: JSON.stringify(snapshot),
         snapshot_hash: hash,
+        template_id: def.id,
+        template_code: def.code,
+        template_version: def.version,
+        template_definition: JSON.stringify(def),
+        due_date: dueDateOf(def.due_date_rule, row.period_to),
         approved_by: actor,
         approved_at: trx.fn.now(),
       });
 
-      /* an amendment supersedes the return it corrects */
+      /* an amendment supersedes the return it corrects and takes over its lock */
       if (row.amends_id) {
         await this.repository.update(trx, row.amends_id, {
           status: 'superseded',
         });
+        await this.engineRepo.releaseLocksOfReturn(
+          trx,
+          row.amends_id,
+          actor,
+          'Superseded by an approved amendment',
+        );
+        await this.engineRepo.addEvent(
+          trx,
+          row.amends_id,
+          'superseded',
+          actor,
+          { by: id },
+        );
       }
+
+      await this.engineRepo.insertLock(trx, {
+        book_branch_id: row.book_branch_id,
+        template_code: def.code,
+        period_from: row.period_from,
+        period_to: row.period_to,
+        return_id: id,
+        locked_by: actor,
+      });
+      await this.engineRepo.addEvent(trx, id, 'approved', actor, {
+        snapshot_hash: hash,
+        net_payable: computed.net_payable,
+        template: `${def.code} v${def.version}`,
+      });
     });
 
     return this.get(id, user);
@@ -341,8 +467,12 @@ export class TaxReturnsService {
         });
       }
 
-      return this.repository.insert(trx, {
+      const created = await this.repository.insert(trx, {
         form_code: source.form_code,
+        template_id: source.template_id,
+        template_code: source.template_code,
+        template_version: source.template_version,
+        due_date: source.due_date,
         return_type: 'amended',
         amends_id: source.id,
         book_branch_id: source.book_branch_id,
@@ -353,9 +483,70 @@ export class TaxReturnsService {
         manual_inputs: source.manual_inputs,
         created_by: user.claims.sub,
       });
+
+      await this.engineRepo.addEvent(
+        trx,
+        created.id,
+        'created',
+        user.claims.sub,
+        { amends: source.id },
+      );
+      await this.engineRepo.addEvent(
+        trx,
+        source.id,
+        'amendment_started',
+        user.claims.sub,
+        { amendment: created.id },
+      );
+
+      return created;
     });
 
     return this.get(row.id, user);
+  }
+
+  /* POST …/actions/refresh-template — a draft takes the template version that is active now */
+  async refreshTemplate(
+    id: string,
+    user: AuthenticatedUserContext,
+  ): Promise<TaxReturnDetail> {
+    const row = await this.mustFind(id);
+    const motherId = await this.booksService.motherBranchIdOrNull();
+
+    this.access.assertWrite(user, WRITE, row.book_branch_id, motherId);
+
+    if (row.status !== 'draft') {
+      throw new ConflictException({
+        code: 'TAX_RETURN_NOT_DRAFT',
+        message: 'Only a draft return can change its template.',
+      });
+    }
+
+    const def = await this.templates.activeByCode(
+      row.template_code ?? row.form_code,
+    );
+
+    this.assertInputs(def, row.manual_inputs);
+    await this.repository.transaction(async (trx) => {
+      await this.repository.update(trx, id, {
+        template_id: def.id,
+        template_code: def.code,
+        template_version: def.version,
+        due_date: dueDateOf(def.due_date_rule, row.period_to),
+      });
+      await this.engineRepo.addEvent(
+        trx,
+        id,
+        'template_refreshed',
+        user.claims.sub,
+        {
+          from_version: row.template_version,
+          to_version: def.version,
+        },
+      );
+    });
+
+    return this.get(id, user);
   }
 
   /* POST …/actions/record-filing — the portal’s acknowledgement, typed in by hand */
@@ -383,13 +574,89 @@ export class TaxReturnsService {
       });
     }
 
-    await this.repository.transaction((trx) =>
-      this.repository.update(trx, id, {
+    await this.repository.transaction(async (trx) => {
+      await this.repository.update(trx, id, {
         filing_reference: reference.trim(),
         filing_recorded_by: user.claims.sub,
         filing_recorded_at: trx.fn.now(),
-      }),
-    );
+      });
+      await this.engineRepo.addEvent(
+        trx,
+        id,
+        'filing_recorded',
+        user.claims.sub,
+        { reference: reference.trim() },
+      );
+    });
+
+    return this.get(id, user);
+  }
+
+  /* POST …/actions/record-payment — a payment to the authority (or its date) typed in by hand */
+  async recordPayment(
+    id: string,
+    dto: { amount: string; paid_on: string; reference?: string },
+    user: AuthenticatedUserContext,
+  ): Promise<TaxReturnDetail> {
+    const row = await this.mustFind(id);
+    const motherId = await this.booksService.motherBranchIdOrNull();
+
+    this.access.assertWrite(user, WRITE, row.book_branch_id, motherId);
+
+    if (row.status !== 'approved' || !row.snapshot) {
+      throw new ConflictException({
+        code: 'TAX_RETURN_NOT_APPROVED',
+        message: 'A payment is recorded on an approved return.',
+      });
+    }
+
+    if (!isValidDate(dto.paid_on) || dto.paid_on > today()) {
+      throw new UnprocessableEntityException({
+        code: 'INVALID_DATE',
+        message: 'paid_on must be a real date, not in the future.',
+      });
+    }
+
+    const net = Number(row.snapshot.net_payable);
+
+    if (!(net > 0)) {
+      throw new ConflictException({
+        code: 'NOTHING_TO_PAY',
+        message: 'This return has no tax payable.',
+      });
+    }
+
+    const total = Number(row.paid_amount ?? 0) + Number(dto.amount);
+
+    if (total > net + 0.0005) {
+      throw new UnprocessableEntityException({
+        code: 'PAYMENT_EXCEEDS_DUE',
+        message: 'The payments recorded would exceed the tax payable.',
+        net_payable: row.snapshot.net_payable,
+        already_paid: row.paid_amount ?? '0',
+      });
+    }
+
+    await this.repository.transaction(async (trx) => {
+      await this.repository.update(trx, id, {
+        paid_amount: total.toFixed(4),
+        paid_on: dto.paid_on,
+        payment_reference: dto.reference ?? row.payment_reference,
+        payment_recorded_by: user.claims.sub,
+      });
+      await this.engineRepo.addEvent(
+        trx,
+        id,
+        'payment_recorded',
+        user.claims.sub,
+        {
+          amount: dto.amount,
+          paid_on: dto.paid_on,
+          reference: dto.reference ?? null,
+          total_paid: total.toFixed(4),
+        },
+      );
+    });
 
     return this.get(id, user);
   }
@@ -406,6 +673,8 @@ export class TaxReturnsService {
       });
     }
 
+    const motherId = await this.booksService.motherBranchIdOrNull();
+
     await this.repository.transaction(async (trx) => {
       for (const item of dto.items) {
         const doc = await this.repository.documentBook(
@@ -413,14 +682,24 @@ export class TaxReturnsService {
           item.document_id,
           trx,
         );
-
         if (!doc.exists || !doc.posted) {
           throw new UnprocessableEntityException({
             code: 'DOCUMENT_NOT_POSTED',
-            message: 'Only posted purchase documents can be reviewed.',
+            message: 'Only posted documents can be reviewed.',
             document_id: item.document_id,
           });
         }
+
+        /* the decision changes an approved period's figures */
+        const info = await this.engineRepo.reviewedDocumentDate(
+          item.document_type,
+          item.document_id,
+        );
+
+        const lockBook = info?.book_branch_id ?? motherId;
+
+        if (info && lockBook)
+          await this.locks.assertDateOpen(lockBook, info.date, trx);
 
         await this.repository.upsertReview(trx, {
           document_type: item.document_type,
@@ -487,22 +766,56 @@ export class TaxReturnsService {
       docs.set(key, doc);
     }
 
+    /* T2: posted customs declarations of the period that carry tax */
+    const customs = await this.engineRepo.listCustoms({
+      book_branch_id: bookId,
+      from: query.from,
+      to: query.to,
+      status: 'posted',
+    });
+
     return {
-      items: [...docs.values()]
-        .filter((d) => d.review_status === 'unreviewed')
-        .map((d) => ({
-          ...d,
-          net_amount: d.net_amount.toFixed(4),
-          tax_amount: d.tax_amount.toFixed(4),
-        })),
+      items: [
+        ...[...docs.values()]
+          .filter((d) => d.review_status === 'unreviewed')
+          .map((d) => ({
+            ...d,
+            net_amount: d.net_amount.toFixed(4),
+            tax_amount: d.tax_amount.toFixed(4),
+          })),
+        ...customs
+          .filter(
+            (c) =>
+              c.review_status === 'unreviewed' && Number(c.total_tax) !== 0,
+          )
+          .map((c) => ({
+            document_type: 'customs_declaration',
+            document_id: c.id,
+            document_number: c.declaration_no,
+            document_date: String(c.declaration_date).slice(0, 10),
+            review_status: c.review_status,
+            net_amount: c.total_value,
+            tax_amount: c.total_tax,
+          })),
+      ],
     };
   }
 
   /* ------------------------------ helpers ------------------------- */
 
-  private async detail(
+  /* the template a return is prepared with: the one it is pinned to, else the active one of its code */
+  private async defFor(
     row: TaxReturnRow | null,
     form: TaxReturnFormCode,
+  ): Promise<TemplateDef> {
+    if (row?.template_id) return this.templates.defById(row.template_id);
+
+    return this.templates.activeByCode(form);
+  }
+
+  private async detail(
+    row: TaxReturnRow | null,
+    def: TemplateDef,
     bookId: string,
     query: Pick<TaxReturnQueryDto, 'from' | 'to' | 'branch_id'> & {
       form: TaxReturnFormCode;
@@ -510,103 +823,132 @@ export class TaxReturnsService {
     manual: ManualInputs,
     user: AuthenticatedUserContext,
   ): Promise<TaxReturnDetail> {
+    const approved = row?.status === 'approved' && row.snapshot !== null;
+    /* a superseded (amended) return keeps showing the figures it was approved with */
+    const frozen =
+      approved || (row?.status === 'superseded' && row.snapshot !== null);
     const computed =
-      row?.status === 'approved' && row.snapshot
+      frozen && row?.snapshot
         ? row.snapshot
-        : await this.compute(form, bookId, query, manual, user);
+        : await this.compute(def, bookId, query, manual, user);
+
+    if (!frozen && row?.template_id) {
+      const active = await this.engineRepo.activeTemplate(def.code);
+
+      if (active && active.id !== row.template_id) {
+        computed.warnings.push({
+          code: 'TEMPLATE_NEWER_AVAILABLE',
+          message: `This draft uses ${def.code} version ${def.version}; version ${active.version} is active now. Use refresh-template to move the draft to it.`,
+          details: {
+            draft_version: def.version,
+            active_version: active.version,
+          },
+        });
+      }
+    }
+
+    const due = row?.due_date
+      ? String(row.due_date).slice(0, 10)
+      : dueDateOf(def.due_date_rule, query.to);
+    const payment =
+      approved && row ? this.paymentOf(row, computed.net_payable) : null;
+    const rule = def.penalty_rule;
+    let penalty: LatePenalty | null = null;
+
+    if (payment && rule && Number(computed.net_payable) > 0) {
+      const settled = payment.state === 'paid' && payment.paid_on !== null;
+
+      penalty = latePenalty(
+        rule,
+        computed.net_payable,
+        due,
+        settled ? (payment.paid_on ?? today()) : today(),
+      );
+    }
 
     return {
       return: row,
       computed,
-      due_date_estimate: dueDateOf(query.to),
+      due_date_estimate: due,
+      due_date: due,
+      template: {
+        code: def.code,
+        version: def.version,
+        name_ar: def.name_ar,
+        name_en: def.name_en,
+        official_form_code: def.official_form_code,
+        country_code: def.country_code,
+      },
+      payment,
+      late_penalty: penalty,
       official_filing: false,
       notice: NOTICE,
     };
   }
 
+  private paymentOf(row: TaxReturnRow, netPayable: string): PaymentView {
+    const net = Number(netPayable);
+    const paid = Number(row.paid_amount ?? 0);
+    let state: PaymentState;
+
+    if (net < 0) state = 'refund_due';
+    else if (net === 0) state = 'nothing_due';
+    else if (paid <= 0) state = 'unpaid';
+    else if (paid + 0.0005 < net) state = 'partial';
+    else state = 'paid';
+
+    return {
+      state,
+      net_payable: netPayable,
+      paid_amount: paid.toFixed(4),
+      remaining: Math.max(0, net - paid).toFixed(4),
+      paid_on: row.paid_on ? String(row.paid_on).slice(0, 10) : null,
+      payment_reference: row.payment_reference,
+    };
+  }
+
   private async compute(
-    form: TaxReturnFormCode,
+    def: TemplateDef,
     bookId: string,
     query: Pick<TaxReturnQueryDto, 'from' | 'to' | 'branch_id'>,
     manual: ManualInputs,
     user: AuthenticatedUserContext,
   ): Promise<CalculatedReturn> {
-    const [ledger, purchases, rates, prior] = await Promise.all([
-      this.statements.getTaxReturn(
-        {
-          book_branch_id: bookId,
-          from: query.from,
-          to: query.to,
-          branch_id: query.branch_id,
-        },
-        user,
-      ),
-      this.repository.purchaseLines(
-        bookId,
-        query.from,
-        query.to,
-        query.branch_id ?? null,
-      ),
-      this.repository.configuredRates(FORM_COUNTRY, query.to),
-      this.repository.priorApproved(form, bookId, query.from),
-    ]);
-    const carryBox = form === 'JO_GST' ? '18' : '15';
-    const priorCarry =
-      prior?.snapshot?.boxes.find((b) => b.key === carryBox)?.tax?.amount ??
-      null;
+    const facts = await this.facts.build(def, bookId, query, user);
 
-    const result = calculateReturn({
-      form,
-      sales: { net: ledger.net_sales, tax: ledger.output_vat.net },
-      configured_rates: rates,
-      purchases,
-      prior_carry: priorCarry,
-      manual,
-    });
-
-    /* the ledger’s input VAT against the documents counted */
-    const eligibleTax = purchases
-      .filter((p) => p.review_status === 'eligible')
-      .reduce((sum, p) => sum + Number(p.tax_amount), 0);
-
-    result.warnings.push({
-      code: 'INPUT_VAT_RECONCILIATION',
-      message:
-        'Ledger input VAT against the tax of the eligible documents (the difference is tax not yet reviewed, not eligible, or posted outside the documents).',
-      details: {
-        ledger_input_vat: ledger.input_vat.net,
-        eligible_documents_tax: eligibleTax.toFixed(4),
-        difference: (Number(ledger.input_vat.net) - eligibleTax).toFixed(4),
-      },
-    });
-
-    if (!ledger.vat_accounts_mapped) {
-      result.complete = false;
-      result.warnings.push({
-        code: 'VAT_ACCOUNTS_NOT_MAPPED',
-        message: 'The book has no output / input VAT account mapped.',
-      });
-    }
-
-    return result;
+    return toCalculatedReturn(evaluateReturn(def, facts, manual), facts);
   }
 
-  private assertInputs(form: TaxReturnFormCode, inputs: ManualInputs): void {
-    const allowed = form === 'JO_GST' ? GST_KEYS : SPECIAL_KEYS;
+  /* a typed figure goes to a box and column the template has */
+  private assertInputs(def: TemplateDef, inputs: ManualInputs): void {
+    const boxes = new Map(def.boxes.map((b) => [b.key, b]));
 
     for (const [key, cols] of Object.entries(inputs)) {
-      if (!allowed.has(key)) {
+      const box = boxes.get(key);
+
+      if (!box) {
         throw new BadRequestException({
           code: 'UNKNOWN_BOX',
-          message: `Box ${key} does not take a manual figure on this form.`,
+          message: `Box ${key} does not exist on ${def.code}.`,
         });
       }
 
       for (const [col, value] of Object.entries(cols ?? {})) {
-        if (
-          (col !== 'value' && col !== 'tax') ||
-          (value !== '' && !AMOUNT.test(String(value)))
-        ) {
+        if (col !== 'value' && col !== 'tax') {
+          throw new BadRequestException({
+            code: 'INVALID_AMOUNT',
+            message: `Box ${key}: ${col} is not a column (use value or tax).`,
+          });
+        }
+
+        if (box[col] === null) {
+          throw new BadRequestException({
+            code: 'UNKNOWN_BOX',
+            message: `Box ${key} has no ${col} column on ${def.code}.`,
+          });
+        }
+
+        if (value !== '' && !AMOUNT.test(String(value))) {
           throw new BadRequestException({
             code: 'INVALID_AMOUNT',
             message: `Box ${key}: ${col} must be a number with up to 4 decimals.`,

@@ -72,7 +72,40 @@ export class BranchesRepository {
     return Boolean(row);
   }
 
-  async findAll(restaurantProfileId: string): Promise<Branch[]> {
+  /*
+   * O1 - the contract types allowed by the linking rules, and the
+   * contract types of the parent and the children of a branch.
+   */
+  async findLinkingRule(
+    parentType: string,
+    childType: string,
+  ): Promise<boolean | undefined> {
+    const row = await this.databaseService
+      .getConnection()('org_contract_linking_rules')
+      .withSchema('app')
+      .select<{ is_allowed: boolean }[]>('is_allowed')
+      .where({
+        parent_contract_type: parentType,
+        child_contract_type: childType,
+      })
+      .first();
+
+    return row?.is_allowed;
+  }
+
+  async findChildren(parentId: string): Promise<Branch[]> {
+    return this.databaseService
+      .getConnection()<Branch>('branches')
+      .withSchema('app')
+      .where({ parent_branch_id: parentId })
+      .whereNull('archived_at');
+  }
+
+  async findAll(
+    restaurantProfileId: string,
+    contractType?: string,
+    status: 'active' | 'archived' | 'all' = 'active',
+  ): Promise<Branch[]> {
     const knex = this.databaseService.getConnection();
 
     return knex<Branch>('branches')
@@ -80,9 +113,14 @@ export class BranchesRepository {
       .where({
         restaurant_profile_id: restaurantProfileId,
       })
-      .whereNull('archived_at')
+      .modify((query) => {
+        if (contractType) void query.where('contract_type', contractType);
+        if (status === 'active') void query.whereNull('archived_at');
+        if (status === 'archived') void query.whereNotNull('archived_at');
+      })
       .orderBy('level_no', 'asc')
-      .orderBy('code', 'asc');
+      .orderBy('code', 'asc')
+      .then((rows) => rows as Branch[]);
   }
 
   /*
@@ -191,6 +229,20 @@ export class BranchesRepository {
       archived_at: trx.fn.now(),
       updated_at: trx.fn.now(),
     });
+  }
+
+  async restore(trx: Knex.Transaction, id: string): Promise<Branch> {
+    const [row] = await trx<Branch>('branches')
+      .withSchema('app')
+      .where({ id })
+      .update({
+        status: 'active',
+        archived_at: null,
+        updated_at: trx.fn.now(),
+      })
+      .returning('*');
+
+    return row;
   }
 
   async create(

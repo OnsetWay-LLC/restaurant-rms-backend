@@ -325,6 +325,38 @@ export class SecurityAccessRepository {
     return Number((rows as { count: string }[])[0]?.count ?? 0);
   }
 
+  /*
+   * X2: the distinct codes of every role the user holds right now.
+   */
+  async getActiveRoleCodes(userId: string): Promise<string[]> {
+    const rows: unknown = await this.databaseService
+      .getConnection()('sec_user_scope_assignments as a')
+      .withSchema(APP_SCHEMA)
+      .innerJoin('sec_roles as r', 'r.id', 'a.role_id')
+      .where('a.user_id', userId)
+      .whereNull('a.effective_to')
+      .distinct('r.code');
+
+    return (rows as { code: string }[]).map((row) => row.code);
+  }
+
+  /* the user (other than excludingUserId) who holds the CFO role now */
+  async findOtherActiveCfoHolder(
+    excludingUserId: string,
+  ): Promise<string | undefined> {
+    const row: unknown = await this.databaseService
+      .getConnection()('sec_user_scope_assignments as a')
+      .withSchema(APP_SCHEMA)
+      .innerJoin('sec_roles as r', 'r.id', 'a.role_id')
+      .select('a.user_id')
+      .where('r.code', 'CFO')
+      .whereNull('a.effective_to')
+      .whereNot('a.user_id', excludingUserId)
+      .first();
+
+    return (row as { user_id: string } | undefined)?.user_id;
+  }
+
   async userHasActiveRole(userId: string, roleCode: string): Promise<boolean> {
     const row: unknown = await this.databaseService
       .getConnection()('sec_user_scope_assignments as a')

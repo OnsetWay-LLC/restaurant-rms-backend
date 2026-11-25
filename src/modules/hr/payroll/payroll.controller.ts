@@ -42,6 +42,7 @@ import type {
   PayrollLineView,
   PayrollRun,
   PayrollSettings,
+  PayrollSkippedEmployee,
   SocialSecurityRate,
 } from './payroll.types';
 
@@ -155,6 +156,7 @@ export class PayrollController {
     run: PayrollRun;
     lines_calculated: number;
     warnings: { employee_id: string; employee_code: string; code: string }[];
+    skipped: PayrollSkippedEmployee[];
   }> {
     return this.payrollService.calculate(id, user.claims.sub);
   }

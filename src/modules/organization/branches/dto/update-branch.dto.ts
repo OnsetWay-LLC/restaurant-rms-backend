@@ -1,5 +1,6 @@
 import {
   ArrayMinSize,
+  IsBoolean,
   ArrayUnique,
   IsArray,
   IsIn,
@@ -35,6 +36,19 @@ export class UpdateBranchDto {
   @IsOptional()
   @IsIn(['company_owned', 'franchise', 'managed_third_party'])
   contract_type?: BranchContractType;
+
+  /*
+   * O1 (FR-ORG-003): needed when the contract type of a branch that
+   * already has posted journal lines changes.
+   */
+  @IsOptional()
+  @IsBoolean()
+  confirm_contract_type_change?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  contract_type_change_reason?: string;
 
   @IsOptional()
   @Length(3, 3)

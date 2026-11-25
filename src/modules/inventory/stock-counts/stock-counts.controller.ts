@@ -182,6 +182,23 @@ export class StockCountsController {
     );
   }
 
+  @Post(':id/actions/reverse')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('inv.count.approve', { scope: 'any' })
+  reverseCount(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CancelStockCountDto,
+    @CurrentUser() currentUser: AuthenticatedUserContext,
+    @CurrentDataScope() scope: DataScope,
+  ): Promise<StockCountDetail> {
+    return this.stockCountsService.reverseCount(
+      id,
+      dto,
+      currentUser.claims.sub,
+      scope,
+    );
+  }
+
   @Post(':id/actions/cancel')
   @HttpCode(HttpStatus.OK)
   @RequirePermission('inv.count.create', { scope: 'any' })

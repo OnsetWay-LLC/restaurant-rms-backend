@@ -19,6 +19,10 @@ export interface PurchaseSettings {
   award_justification_threshold: string;
   rfq_link_valid_days: number;
   qc_required: boolean;
+  /* P2: false (default) rejects a goods receipt dated after today */
+  allow_future_receipt_date: boolean;
+  /* tax group used when a line / quote has none and no agreement sets one */
+  default_tax_group_code: string | null;
   updated_at: Date | null;
   updated_by: string | null;
 }
@@ -47,6 +51,8 @@ export class PurchaseSettingsService {
         'award_justification_threshold',
         'rfq_link_valid_days',
         'qc_required',
+        'allow_future_receipt_date',
+        'default_tax_group_code',
         'updated_at',
         'updated_by',
       )
@@ -67,6 +73,8 @@ export class PurchaseSettingsService {
         award_justification_threshold: '0.0000',
         rfq_link_valid_days: 14,
         qc_required: false,
+        allow_future_receipt_date: false,
+        default_tax_group_code: null,
         updated_at: null,
         updated_by: null,
       }
@@ -92,8 +100,10 @@ export class PurchaseSettingsService {
       'award_justification_threshold',
       'rfq_link_valid_days',
       'qc_required',
+      'allow_future_receipt_date',
+      'default_tax_group_code',
     ] as const) {
-      if (dto[key] !== undefined) data[key] = dto[key];
+      if (dto[key] !== undefined && dto[key] !== null) data[key] = dto[key];
     }
 
     if (Object.keys(data).length > 0) {

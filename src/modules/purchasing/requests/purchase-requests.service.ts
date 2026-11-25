@@ -169,7 +169,7 @@ export class PurchaseRequestsService {
 
       const lines = await this.prepareLines(dto.lines);
       const row = await this.repository.insert(trx, {
-        request_number: await this.numbers.next(trx, 'request'),
+        request_number: await this.numbers.next(trx, 'request', place.branchId),
         branch_id: place.branchId,
         warehouse_id: place.warehouseId,
         status: 'draft',
@@ -256,7 +256,7 @@ export class PurchaseRequestsService {
         },
       ]);
       const row = await this.repository.insert(trx, {
-        request_number: await this.numbers.next(trx, 'request'),
+        request_number: await this.numbers.next(trx, 'request', branchId),
         branch_id: branchId,
         status: 'draft',
         source: 'reorder_alert',

@@ -11,6 +11,8 @@ import type {
   ComputeLineDto,
   ComputeTaxDto,
 } from './dto/compute.dto';
+import { splitSpecialLine } from './special-tax';
+import type { SpecialRule } from './special-tax';
 import { TaxEngineRepository } from './tax-engine.repository';
 import { TaxExemptionsService } from './tax-exemptions.service';
 import type {
@@ -170,7 +172,39 @@ export class TaxEngineService {
       lines.flatMap((line) => (line.combo_id ? [line.combo_id] : [])),
     );
 
+    /*
+     * X5: special tax of tagged menu items (sales only). A tagged item with
+     * no rate on the sale day is a setup error, never a silent zero.
+     */
+    const specialRaw = await this.repository.specialRulesFor(
+      lines.flatMap((line) => (line.item_id ? [line.item_id] : [])),
+      branch.country_code,
+      taxDate,
+    );
+    const specialRules = new Map<string, SpecialRule>();
+
+    for (const [itemId, rule] of specialRaw) {
+      if (rule.rate === null) {
+        throw configMissing(['special_tax_rate'], {
+          special_group_code: rule.group_code,
+          tax_date: taxDate,
+        });
+      }
+
+      specialRules.set(itemId, {
+        group_code: rule.group_code,
+        calc_method: rule.calc_method,
+        rate: rule.rate,
+      });
+    }
+
     const computed: ComputedLine[] = [];
+    const specialByGroup = new Map<
+      string,
+      { rule: SpecialRule; baseD: Decimal; amountD: Decimal }
+    >();
+    let specialTotal = ZERO;
+    let taxableTotal = ZERO;
     const salesByKey = new Map<
       string,
       BreakdownEntry & { baseD: Decimal; amountD: Decimal; exemptedD: Decimal }
@@ -206,8 +240,33 @@ export class TaxEngineService {
 
       let net = gross;
       let itemTax = ZERO;
+      let special = ZERO;
+      const specialRule = line.item_id
+        ? specialRules.get(line.item_id)
+        : undefined;
 
-      if (taxable && r.greaterThan(0)) {
+      if (specialRule) {
+        const split = splitSpecialLine({
+          rule: specialRule,
+          quantity,
+          gross,
+          salesRate: r,
+          taxable,
+          inclusive,
+        });
+
+        if (split.net.isNegative()) {
+          throw new UnprocessableEntityException({
+            code: 'SPECIAL_TAX_EXCEEDS_PRICE',
+            message: `The special tax of line ${line.line_no} is more than its price.`,
+            line_no: line.line_no,
+          });
+        }
+
+        net = split.net;
+        special = split.special;
+        itemTax = split.itemTax;
+      } else if (taxable && r.greaterThan(0)) {
         if (inclusive) {
           net = d4(gross.dividedBy(r.plus(1)));
           itemTax = gross.minus(net);
@@ -229,10 +288,29 @@ export class TaxEngineService {
        */
       const exempted = exemption ? itemTax.plus(scTax) : ZERO;
       const salesTax = exemption ? ZERO : itemTax.plus(scTax);
-      const salesBase = taxable ? net.plus(scTaxable ? sc : ZERO) : ZERO;
+      const salesBase = taxable
+        ? net.plus(special).plus(scTaxable ? sc : ZERO)
+        : ZERO;
       const lineTotal = exemption
-        ? net.plus(sc)
-        : (inclusive ? gross : net.plus(itemTax)).plus(sc).plus(scTax);
+        ? net.plus(special).plus(sc)
+        : (inclusive ? gross : net.plus(special).plus(itemTax))
+            .plus(sc)
+            .plus(scTax);
+
+      specialTotal = specialTotal.plus(special);
+      taxableTotal = taxableTotal.plus(salesBase);
+
+      if (specialRule) {
+        const sg = specialByGroup.get(specialRule.group_code) ?? {
+          rule: specialRule,
+          baseD: ZERO,
+          amountD: ZERO,
+        };
+
+        sg.baseD = sg.baseD.plus(net);
+        sg.amountD = sg.amountD.plus(special);
+        specialByGroup.set(specialRule.group_code, sg);
+      }
 
       exemptedTotal = exemptedTotal.plus(exempted);
 
@@ -278,6 +356,9 @@ export class TaxEngineService {
         service_charge_exempt: scApplies && exemptFromSc,
         sales_tax_amount: s4(salesTax),
         exempted_tax_amount: s4(exempted),
+        special_tax_group_code: specialRule ? specialRule.group_code : null,
+        special_tax_amount: s4(special),
+        taxable_amount: s4(salesBase),
         line_total: s4(lineTotal),
       });
     }
@@ -299,6 +380,18 @@ export class TaxEngineService {
       });
     }
 
+    /* X5: one line per special group (rate = the group rate: amount per unit or %) */
+    for (const [code, sg] of specialByGroup) {
+      breakdown.push({
+        tax_type: 'special_tax',
+        tax_group_code: code,
+        tax_treatment: null,
+        rate: new Decimal(sg.rule.rate).toFixed(4),
+        base: s4(sg.baseD),
+        amount: s4(sg.amountD),
+      });
+    }
+
     for (const entry of salesByKey.values()) {
       const { baseD, amountD, exemptedD, ...rest } = entry;
 
@@ -313,10 +406,12 @@ export class TaxEngineService {
     const tip = new Decimal(dto.tip_amount ?? 0);
     const grandRaw = linesTotal.plus(tip);
     const grand = grandRaw.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-    const taxRaw = scTotal.plus(salesTotal);
+    const taxRaw = scTotal.plus(salesTotal).plus(specialTotal);
     const raw: ComputeTotals = {
       subtotal: s4(subtotal),
       service_charge: s4(scTotal),
+      special_tax: s4(specialTotal),
+      taxable_amount: s4(taxableTotal),
       sales_tax: s4(salesTotal),
       tip: s4(tip),
       grand_total: s4(grandRaw),
@@ -328,11 +423,19 @@ export class TaxEngineService {
     const round2 = (value: Decimal) =>
       value.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
     const shownSc = round2(scTotal);
+    const shownSpecial = round2(specialTotal);
     const shownTax = round2(salesTotal);
     const shownTip = round2(tip);
     const totals: ComputeTotals = {
-      subtotal: grand.minus(shownSc).minus(shownTax).minus(shownTip).toFixed(2),
+      subtotal: grand
+        .minus(shownSc)
+        .minus(shownSpecial)
+        .minus(shownTax)
+        .minus(shownTip)
+        .toFixed(2),
       service_charge: shownSc.toFixed(2),
+      special_tax: shownSpecial.toFixed(2),
+      taxable_amount: round2(taxableTotal).toFixed(2),
       sales_tax: shownTax.toFixed(2),
       tip: shownTip.toFixed(2),
       grand_total: grand.toFixed(2),

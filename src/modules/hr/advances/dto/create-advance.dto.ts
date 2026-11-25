@@ -9,6 +9,7 @@ import {
   Max,
   MaxLength,
   Min,
+  MinLength,
 } from 'class-validator';
 
 /*
@@ -34,4 +35,14 @@ export class CreateAdvanceDto {
   @IsOptional()
   @IsDateString({ strict: true })
   needed_by?: string;
+
+  /*
+   * FR-ADV-003 / BR-ADV-04 — needed to submit a request the policy marks
+   * not_eligible; requires hr.advance.override_eligibility; logged.
+   */
+  @IsOptional()
+  @IsString()
+  @MinLength(10)
+  @MaxLength(500)
+  override_reason?: string;
 }

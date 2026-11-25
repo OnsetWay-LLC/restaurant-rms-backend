@@ -8,6 +8,7 @@ export const COUNT_STATUSES = [
   'pending_approval',
   'posted',
   'cancelled',
+  'reversed',
 ] as const;
 export type CountStatus = (typeof COUNT_STATUSES)[number];
 
@@ -29,6 +30,9 @@ export interface StockCount {
   cancelled_at: Date | null;
   cancelled_by: string | null;
   cancel_reason: string | null;
+  reversed_at: Date | null;
+  reversed_by: string | null;
+  reverse_reason: string | null;
   submitted_at: Date | null;
   submitted_by: string | null;
   rejected_at: Date | null;

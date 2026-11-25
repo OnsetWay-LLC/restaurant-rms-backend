@@ -1,5 +1,7 @@
 import type { Knex } from 'knex';
 
+import { mergeFinanceManagerRoles } from '../../modules/security-access/cfo-role.maintenance';
+
 const APP_SCHEMA = 'app';
 
 /*
@@ -1297,6 +1299,13 @@ const TENANT_ONLY = [
 
 export async function seed(knex: Knex): Promise<void> {
   await knex.transaction(async (trx) => {
+    /*
+     * X2: exactly ONE finance-manager role (CFO). A leftover
+     * FINANCE_MANAGER / "Finance Manager" role is merged into CFO before
+     * the roles below are upserted, so a re-seed can never leave two.
+     */
+    await mergeFinanceManagerRoles(trx);
+
     for (const permission of NEW_PERMISSIONS) {
       await trx('sec_permissions')
         .withSchema(APP_SCHEMA)

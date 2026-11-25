@@ -6,6 +6,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Length,
   Matches,
   MaxLength,
   Min,
@@ -48,6 +49,24 @@ export class UpdatePurchaseInvoiceDto {
   @Min(0)
   declared_total?: number;
 
+  /*
+   * BR-PUR-13 — the invoice currency (3 letters). Left out or equal to the
+   * book currency: no conversion. Prices of service lines and
+   * declared_total are then in this currency.
+   */
+  @IsOptional()
+  @IsString()
+  @Length(3, 3)
+  currency_code?: string;
+
+  /* 1 unit of currency_code = exchange_rate units of the book currency; default: the FX table */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 8, allowNaN: false, allowInfinity: false })
+  @Min(0.00000001)
+  exchange_rate?: number;
+
+  @IsOptional()
   @IsArray()
   @ArrayMinSize(1)
   @ValidateNested({ each: true })

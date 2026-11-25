@@ -11,7 +11,9 @@ import type { Knex } from 'knex';
 import type { AuthorizationAssignment } from '../../auth/authorization/authorization.types';
 import { hasPermissionForBranch } from '../../auth/authorization/permission-check';
 
+import { MenuLocaleService } from '../menu/menu-locale.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { assertTrainingGateForVersion } from '../planning/training-gate';
 import { UomConversionService } from '../uom/uom-conversion.service';
 
 import {
@@ -28,6 +30,7 @@ import { RecipeCostingService } from './recipe-costing.service';
 import type {
   IngredientOption,
   IngredientView,
+  OpenVersionDetail,
   PendingApprovalView,
   Recipe,
   RecipeDetail,
@@ -45,6 +48,14 @@ const HIGH_SHRINKAGE_PCT = 50;
 type Db = Knex | Knex.Transaction;
 
 type Assignments = AuthorizationAssignment[];
+
+/* Q2 - who is looking (for can_approve) */
+export interface RecipeViewer {
+  assignments: Assignments;
+  userId: string;
+}
+
+const RECIPE_NAME_MAX = 150;
 
 function isUniqueViolation(error: unknown): boolean {
   return (
@@ -66,6 +77,7 @@ export class RecipeBookService {
     private readonly uomConversionService: UomConversionService,
     private readonly costingService: RecipeCostingService,
     private readonly notifications: NotificationsService,
+    private readonly locale: MenuLocaleService,
   ) {}
 
   /* ------------------------------ read ---------------------------- */
@@ -80,7 +92,7 @@ export class RecipeBookService {
     });
   }
 
-  async get(id: string): Promise<RecipeDetail> {
+  async get(id: string, viewer?: RecipeViewer): Promise<RecipeDetail> {
     const row = await this.repository.findRecipeRow(id);
 
     if (!row) throw this.recipeNotFound();
@@ -103,11 +115,75 @@ export class RecipeBookService {
       ),
     );
 
+    const openDetail = open ? details.get(open.id) : undefined;
+
     return {
       ...row,
       current_version: current ? (details.get(current.id) ?? null) : null,
-      open_version: open ? (details.get(open.id) ?? null) : null,
+      open_version: openDetail
+        ? await this.withCanApprove(openDetail, row.branch_id, viewer)
+        : null,
     };
+  }
+
+  /*
+   * Q2 - same rule as pending-approvals: the version waits for approval,
+   * the viewer holds an approver role and is not the submitter.
+   */
+  private async withCanApprove(
+    version: VersionDetail,
+    branchId: string | null,
+    viewer: RecipeViewer | undefined,
+  ): Promise<OpenVersionDetail> {
+    if (!viewer || version.status !== 'pending_approval') {
+      return { ...version, can_approve: false };
+    }
+
+    const settings = await this.settingsRepository.getSettings();
+
+    return {
+      ...version,
+      can_approve:
+        version.submitted_by !== viewer.userId &&
+        this.isApprover(
+          viewer.assignments,
+          settings.approver_role_codes,
+          branchId,
+        ),
+    };
+  }
+
+  /*
+   * Q2 - names per menu language (same rules as the menu): `name` is the
+   * first language, `names` { lang: text | null }.
+   */
+  private async mergeNames(
+    db: Db,
+    current: Recipe | null,
+    name: string | undefined,
+    names: Record<string, string | null> | undefined,
+  ): Promise<{ map: Record<string, string>; primary: string } | undefined> {
+    const settings = await this.locale.settings(db);
+    const merged = this.locale.mergeTranslations(
+      settings,
+      current?.names ?? {},
+      name,
+      names,
+      { field: 'names', required: true, maxLength: RECIPE_NAME_MAX },
+    );
+
+    if (!merged) return undefined;
+
+    if (!merged.primary) {
+      throw new UnprocessableEntityException({
+        code: 'PRIMARY_NAME_REQUIRED',
+        message: `names is required in the first menu language (${settings.primary_language}).`,
+        field: 'names',
+        language: settings.primary_language,
+      });
+    }
+
+    return { map: merged.map, primary: merged.primary };
   }
 
   async versions(
@@ -142,9 +218,19 @@ export class RecipeBookService {
   async create(
     dto: CreateRecipeDto,
     actorUserId: string,
+    assignments?: Assignments,
   ): Promise<RecipeDetail> {
     const id = await this.repository.knex.transaction(async (trx) => {
       const target = await this.resolveTarget(trx, dto);
+      const recipeNames = await this.mergeNames(trx, null, dto.name, dto.names);
+
+      if (!recipeNames) {
+        throw new UnprocessableEntityException({
+          code: 'PRIMARY_NAME_REQUIRED',
+          message: 'name or names is required.',
+          field: 'names',
+        });
+      }
 
       await this.assertYieldUnit(trx, target.output_item_id, dto.yield_uom_id);
       this.assertYieldIo(
@@ -162,7 +248,8 @@ export class RecipeBookService {
       try {
         recipeId = await this.repository.insertRecipe(trx, {
           recipe_type: dto.recipe_type,
-          name: dto.name.trim(),
+          name: recipeNames.primary,
+          names: JSON.stringify(recipeNames.map),
           menu_item_id: target.menu_item_id,
           output_item_id: target.output_item_id,
           branch_id: null,
@@ -195,6 +282,15 @@ export class RecipeBookService {
         recipeId,
       )) as Recipe;
       const ingredients = dto.ingredients ?? [];
+      const seen = new Set<string>();
+
+      for (const line of ingredients) {
+        if (seen.has(line.inventory_item_id)) {
+          throw this.duplicateIngredient(line.inventory_item_id);
+        }
+
+        seen.add(line.inventory_item_id);
+      }
 
       await this.repository.insertIngredients(
         trx,
@@ -209,7 +305,10 @@ export class RecipeBookService {
       return recipeId;
     });
 
-    return this.get(id);
+    return this.get(
+      id,
+      assignments ? { assignments, userId: actorUserId } : undefined,
+    );
   }
 
   async rename(
@@ -219,14 +318,24 @@ export class RecipeBookService {
     actorUserId: string,
   ): Promise<RecipeDetail> {
     await this.repository.knex.transaction(async (trx) => {
-      await this.loadWritable(trx, id, assignments);
+      const recipe = await this.loadWritable(trx, id, assignments);
+      const recipeNames = await this.mergeNames(
+        trx,
+        recipe,
+        dto.name,
+        dto.names,
+      );
+
+      if (!recipeNames) throw this.nothingToUpdate();
+
       await this.repository.updateRecipe(trx, id, {
-        name: dto.name.trim(),
+        name: recipeNames.primary,
+        names: JSON.stringify(recipeNames.map),
         updated_by: actorUserId,
       });
     });
 
-    return this.get(id);
+    return this.get(id, { assignments, userId: actorUserId });
   }
 
   /*
@@ -265,7 +374,7 @@ export class RecipeBookService {
       });
     });
 
-    return this.get(id);
+    return this.get(id, { assignments, userId: actorUserId });
   }
 
   /*
@@ -306,7 +415,7 @@ export class RecipeBookService {
       return recipe.source_recipe_id;
     });
 
-    return this.get(sourceId);
+    return this.get(sourceId, { assignments, userId: actorUserId });
   }
 
   /* ------------------------------ versions ------------------------ */
@@ -445,6 +554,7 @@ export class RecipeBookService {
     id: string,
     versionId: string,
     assignments: Assignments,
+    actorUserId?: string,
   ): Promise<RecipeDetail> {
     await this.repository.knex.transaction(async (trx) => {
       await this.loadWritable(trx, id, assignments);
@@ -461,7 +571,10 @@ export class RecipeBookService {
       await this.repository.deleteVersion(trx, versionId);
     });
 
-    return this.get(id);
+    return this.get(
+      id,
+      actorUserId ? { assignments, userId: actorUserId } : undefined,
+    );
   }
 
   /* ------------------------------ ingredients --------------------- */
@@ -476,6 +589,16 @@ export class RecipeBookService {
       const recipe = await this.loadWritable(trx, id, assignments);
 
       await this.loadDraft(trx, id, versionId);
+
+      /* E1: one line per ingredient in a version (edit the quantity instead) */
+      if (
+        (await this.repository.ingredientItemIds(trx, versionId)).includes(
+          dto.inventory_item_id,
+        )
+      ) {
+        throw this.duplicateIngredient(dto.inventory_item_id);
+      }
+
       await this.repository.insertIngredients(
         trx,
         await this.ingredientRows(trx, versionId, [dto]),
@@ -593,6 +716,7 @@ export class RecipeBookService {
         type: 'recipe.approval_pending',
         params: {
           recipe_name: recipe.name,
+          recipe_names: recipe.names,
           version_no: version.version_no,
           recipe_type: recipe.recipe_type,
           is_branch_copy: recipe.branch_id !== null,
@@ -660,6 +784,7 @@ export class RecipeBookService {
 
       await this.assertApprover(assignments, recipe, version, actorUserId);
       await this.assertReady(trx, recipe, version);
+      await assertTrainingGateForVersion(trx, versionId);
 
       if (recipe.current_version_id) {
         await this.repository.updateVersion(trx, recipe.current_version_id, {
@@ -694,7 +819,11 @@ export class RecipeBookService {
       );
       await this.notifications.notify(trx, {
         type: 'recipe.approved',
-        params: { recipe_name: recipe.name, version_no: version.version_no },
+        params: {
+          recipe_name: recipe.name,
+          recipe_names: recipe.names,
+          version_no: version.version_no,
+        },
         entity: { kind: 'recipe_version', id: versionId, label: recipe.name },
         branchId: recipe.branch_id,
         actorUserId,
@@ -703,7 +832,7 @@ export class RecipeBookService {
       });
     });
 
-    return this.get(id);
+    return this.get(id, { assignments, userId: actorUserId });
   }
 
   async reject(
@@ -732,6 +861,7 @@ export class RecipeBookService {
         type: 'recipe.rejected',
         params: {
           recipe_name: recipe.name,
+          recipe_names: recipe.names,
           version_no: version.version_no,
           reason: reason.trim(),
         },
@@ -835,6 +965,7 @@ export class RecipeBookService {
         recipeId = await this.repository.insertRecipe(trx, {
           recipe_type: source.recipe_type,
           name: source.name,
+          names: JSON.stringify(source.names),
           menu_item_id: source.menu_item_id,
           output_item_id: source.output_item_id,
           branch_id: branch.id,
@@ -870,7 +1001,7 @@ export class RecipeBookService {
       return recipeId;
     });
 
-    return this.get(copyId);
+    return this.get(copyId, { assignments, userId: actorUserId });
   }
 
   /* ------------------------------ helpers ------------------------- */
@@ -1374,6 +1505,12 @@ export class RecipeBookService {
     const settings = await this.settingsRepository.getSettings();
     const graph = await this.buildGraph(db);
     const result = new Map<string, VersionDetail>();
+    const portionUnits = await this.repository.uomCodes(
+      db,
+      versions
+        .map((version) => version.portion_uom_id)
+        .filter((unitId): unitId is string => unitId !== null),
+    );
 
     for (const version of versions) {
       const own = ingredients.filter((line) => line.version_id === version.id);
@@ -1391,6 +1528,9 @@ export class RecipeBookService {
 
       result.set(version.id, {
         ...version,
+        portion_uom_code: version.portion_uom_id
+          ? (portionUnits.get(version.portion_uom_id) ?? null)
+          : null,
         portion_min:
           portion && tolerance ? portion.minus(tolerance).toFixed(4) : null,
         portion_max:
@@ -1538,6 +1678,15 @@ export class RecipeBookService {
     return new NotFoundException({
       code: 'VERSION_NOT_FOUND',
       message: 'Recipe version was not found.',
+    });
+  }
+
+  private duplicateIngredient(itemId: string): ConflictException {
+    return new ConflictException({
+      code: 'DUPLICATE_INGREDIENT',
+      message:
+        'This ingredient is already in the version. Change its quantity instead of adding it twice.',
+      inventory_item_id: itemId,
     });
   }
 

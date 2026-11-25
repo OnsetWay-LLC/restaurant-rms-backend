@@ -155,6 +155,8 @@ export interface PurchaseOrderLineInput {
   unit_price?: number | string;
   tax_group_code?: string | null;
   notes?: string | null;
+  /* FR-PUR-002: use the price of an agreement that already ended */
+  confirm_expired_price?: boolean;
 }
 
 export interface PurchaseOrderDraftInput {

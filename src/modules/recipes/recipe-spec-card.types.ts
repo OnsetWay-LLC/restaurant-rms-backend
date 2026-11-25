@@ -15,6 +15,7 @@ export interface SpecCardRow {
 export interface SpecCard {
   recipe_id: string;
   recipe_name: string;
+  recipe_names: Record<string, string>;
   version_id: string;
   version_no: number;
   version_status: string;

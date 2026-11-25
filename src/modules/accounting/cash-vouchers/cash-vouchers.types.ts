@@ -42,6 +42,8 @@ export interface CashVoucherRow {
   reference: string | null;
   description: string | null;
   journal_entry_id: string;
+  source_return_id: string | null;
+  debit_note_id: string | null;
   created_by: string | null;
   created_at: Date;
 }

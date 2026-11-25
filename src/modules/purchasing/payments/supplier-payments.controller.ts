@@ -9,8 +9,11 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+
+import type { Response } from 'express';
 
 import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
 import type { DataScope } from '../../../auth/authorization/data-scope';
@@ -57,60 +60,102 @@ export class SupplierPaymentsController {
 
   @Post('payments')
   @RequirePermission('pur.payment.create', { scope: 'any' })
-  create(
+  async create(
     @Body() dto: CreateSupplierPaymentDto,
     @CurrentUser() user: AuthenticatedUserContext,
     @CurrentDataScope() scope: DataScope,
+    @Res({ passthrough: true }) res: Response,
     @Headers('idempotency-key') idempotencyKey?: string,
   ): Promise<SupplierPaymentView> {
-    return this.idempotency.run(
+    const outcome = await this.idempotency.executeRequired(
       idempotencyKey,
       'pur_payment',
       user.claims.sub,
       dto,
       () => this.payments.create(dto, user, scope),
     );
+
+    res.setHeader('Idempotency-Replayed', outcome.replayed ? 'true' : 'false');
+
+    return outcome.result;
   }
 
   @Post('payments/:voucherId/void')
   @HttpCode(HttpStatus.OK)
   @RequirePermission('pur.payment.void', { scope: 'any' })
-  void(
+  async void(
     @Param('voucherId', ParseUUIDPipe) voucherId: string,
     @Body() dto: VoidSupplierPaymentDto,
     @CurrentUser() user: AuthenticatedUserContext,
     @CurrentDataScope() scope: DataScope,
+    @Res({ passthrough: true }) res: Response,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ): Promise<SupplierPaymentView> {
-    return this.payments.void(voucherId, dto.reason, user, scope);
+    const outcome = await this.idempotency.execute(
+      idempotencyKey,
+      `pur_void:${voucherId}`,
+      user.claims.sub,
+      dto,
+      () => this.payments.void(voucherId, dto.reason, user, scope),
+    );
+
+    if (idempotencyKey)
+      res.setHeader(
+        'Idempotency-Replayed',
+        outcome.replayed ? 'true' : 'false',
+      );
+
+    return outcome.result;
   }
 
   @Post('invoices/:id/payments')
   @RequirePermission('pur.payment.create', { scope: 'any' })
-  payInvoice(
+  async payInvoice(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: PayInvoiceDto,
     @CurrentUser() user: AuthenticatedUserContext,
     @CurrentDataScope() scope: DataScope,
+    @Res({ passthrough: true }) res: Response,
     @Headers('idempotency-key') idempotencyKey?: string,
   ): Promise<SupplierPaymentView> {
-    return this.idempotency.run(
+    const outcome = await this.idempotency.executeRequired(
       idempotencyKey,
       `pur_pay_invoice:${id}`,
       user.claims.sub,
       dto,
       () => this.payments.payInvoice(id, dto, user, scope),
     );
+
+    res.setHeader('Idempotency-Replayed', outcome.replayed ? 'true' : 'false');
+
+    return outcome.result;
   }
 
   @Post('invoices/:id/allocate')
   @HttpCode(HttpStatus.OK)
   @RequirePermission('pur.payment.create', { scope: 'any' })
-  allocate(
+  async allocate(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: AllocatePaymentDto,
     @CurrentUser() user: AuthenticatedUserContext,
     @CurrentDataScope() scope: DataScope,
+    @Res({ passthrough: true }) res: Response,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ): Promise<SupplierPaymentView> {
-    return this.payments.allocate(id, dto, user.claims.sub, scope);
+    const outcome = await this.idempotency.execute(
+      idempotencyKey,
+      `pur_allocate:${id}`,
+      user.claims.sub,
+      dto,
+      () => this.payments.allocate(id, dto, user.claims.sub, scope),
+    );
+
+    if (idempotencyKey)
+      res.setHeader(
+        'Idempotency-Replayed',
+        outcome.replayed ? 'true' : 'false',
+      );
+
+    return outcome.result;
   }
 }

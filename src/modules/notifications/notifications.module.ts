@@ -7,6 +7,10 @@ import { RestaurantModule } from '../organization/restaurant/restaurant.module';
 
 import { NotificationsAdminController } from './notifications-admin.controller';
 import { NotificationsAnnouncementsService } from './notifications-announcements.service';
+import {
+  NotificationsChannelsController,
+  NotificationsDevicesController,
+} from './notifications-channels.controller';
 import { NotificationsController } from './notifications.controller';
 import { NotificationsCoreModule } from './notifications-core.module';
 import { NotificationsInboxService } from './notifications-inbox.service';
@@ -30,6 +34,8 @@ import { NotificationsStreamService } from './notifications-stream.service';
   controllers: [
     NotificationsStreamController,
     NotificationsAdminController,
+    NotificationsChannelsController,
+    NotificationsDevicesController,
     NotificationsController,
   ],
   providers: [

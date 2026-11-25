@@ -4,7 +4,13 @@ import { Injectable, UnprocessableEntityException } from '@nestjs/common';
 import Decimal from 'decimal.js';
 import type { Knex } from 'knex';
 
+import {
+  MAX_MONEY_AMOUNT,
+  MAX_MONEY_TOTAL,
+  amountOutOfRange,
+} from '../../../common/validation/money-limit';
 import { BooksService } from '../books/books.service';
+import { PostingDimensionsHook } from '../cost-centers/posting-dimensions.hook';
 import { FiscalService } from '../fiscal/fiscal.service';
 import { FxRatesService } from '../fx/fx-rates.service';
 import { FxRepository } from '../fx/fx.repository';
@@ -47,6 +53,10 @@ function toAmount(
     throw invalidLine(lineIndex, 'Amounts allow at most 4 decimal places.');
   }
 
+  if (amount.gt(MAX_MONEY_AMOUNT)) {
+    throw amountOutOfRange('Line amount', { line_index: lineIndex });
+  }
+
   return amount;
 }
 
@@ -78,6 +88,7 @@ export class PostingService {
     private readonly fxRepository: FxRepository,
     private readonly mappingsService: MappingsService,
     private readonly booksService: BooksService,
+    private readonly dimensionsHook: PostingDimensionsHook,
   ) {}
 
   /*
@@ -138,7 +149,10 @@ export class PostingService {
       const fx = await this.applyFx(trx, input, bookLines, bookId);
 
       const entry = await this.journalEntriesRepository.insertEntry(trx, {
-        entry_number: await this.journalEntriesRepository.nextEntryNumber(trx),
+        entry_number: await this.journalEntriesRepository.nextEntryNumber(
+          trx,
+          input.entry_date,
+        ),
         entry_date: input.entry_date,
         period_id: period.id,
         entry_type: input.entry_type,
@@ -163,6 +177,8 @@ export class PostingService {
         entry.id,
         bookLines.lines,
       );
+      /* Z1_GLUE: default cost centres at posting time (switch auto_cost_center_tagging) */
+      await this.dimensionsHook.afterEntryInserted(trx, entry.id, actorUserId);
 
       if (bookId === primaryBook) primary = entry;
     }
@@ -284,6 +300,10 @@ export class PostingService {
 
       return { line, index, debit, credit };
     });
+
+    if (totalDebit.gt(MAX_MONEY_TOTAL) || totalCredit.gt(MAX_MONEY_TOTAL)) {
+      throw amountOutOfRange('Entry total');
+    }
 
     const books = await this.assertAccounts(
       trx,

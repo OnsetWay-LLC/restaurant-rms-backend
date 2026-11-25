@@ -20,6 +20,10 @@ import { RestaurantService } from '../restaurant/restaurant.service';
 
 import { BranchesRepository } from './branches.repository';
 
+import {
+  createBranchStore,
+  isBranchStoreAuto,
+} from '../../inventory/warehouses/branch-store.helper';
 import type { CreateBranchDto } from './dto/create-branch.dto';
 
 import type { UpdateBranchDto } from './dto/update-branch.dto';
@@ -269,14 +273,85 @@ export class BranchesService {
         trx,
       );
 
+      /*
+       * Branch store (ستور الفرع) — shelves inside the restaurant.
+       */
+      if (isBranchStoreAuto()) {
+        await createBranchStore(trx, {
+          restaurantProfileId: restaurant.id,
+          branchId: created.id,
+          branchCode: code,
+          branchName: name,
+        });
+      }
+
       return created;
     });
   }
 
-  async getAllBranches(): Promise<Branch[]> {
+  async getAllBranches(
+    contractType?: string,
+    status: string = 'active',
+  ): Promise<Branch[]> {
     const restaurant = await this.restaurantService.getProfile();
 
-    return this.branchesRepository.findAll(restaurant.id);
+    if (
+      contractType !== undefined &&
+      !['company_owned', 'franchise', 'managed_third_party'].includes(
+        contractType,
+      )
+    ) {
+      throw new UnprocessableEntityException({
+        code: 'INVALID_CONTRACT_TYPE',
+        message:
+          'contract_type must be company_owned, franchise or managed_third_party.',
+      });
+    }
+
+    if (!['active', 'archived', 'all'].includes(status)) {
+      throw new UnprocessableEntityException({
+        code: 'INVALID_STATUS_FILTER',
+        message: 'status must be active, archived or all.',
+      });
+    }
+
+    return this.branchesRepository.findAll(
+      restaurant.id,
+      contractType,
+      status as 'active' | 'archived' | 'all',
+    );
+  }
+
+  /*
+   * POST /organization/branches/:id/restore - undo an archive.
+   * The parent (if any) must be active, and the code must still be free.
+   */
+  async restoreBranch(id: string): Promise<Branch> {
+    const branch = await this.getBranchById(id);
+
+    if (!branch.archived_at) {
+      throw new ConflictException({
+        code: 'BRANCH_NOT_ARCHIVED',
+        message: 'This branch is not archived.',
+      });
+    }
+
+    if (branch.parent_branch_id) {
+      const parent = await this.branchesRepository.findById(
+        branch.parent_branch_id,
+      );
+
+      if (!parent || parent.archived_at) {
+        throw new ConflictException({
+          code: 'PARENT_BRANCH_ARCHIVED',
+          message: 'Restore the parent branch first.',
+        });
+      }
+    }
+
+    const knex = this.databaseService.getConnection();
+
+    return knex.transaction((trx) => this.branchesRepository.restore(trx, id));
   }
 
   /*
@@ -358,6 +433,7 @@ export class BranchesService {
   async updateBranch(
     id: string,
     updateBranchDto: UpdateBranchDto,
+    actorUserId?: string,
   ): Promise<Branch> {
     const restaurant = await this.restaurantService.getProfile();
 
@@ -387,8 +463,43 @@ export class BranchesService {
       updateData.name = updateBranchDto.name.trim();
     }
 
+    let contractChange: { from: string; to: string; reason: string } | null =
+      null;
+
     if (updateBranchDto.contract_type !== undefined) {
       updateData.contract_type = updateBranchDto.contract_type;
+
+      if (updateBranchDto.contract_type !== existingBranch.contract_type) {
+        /* O1 (FR-ORG-003 / BR-ORG-02): the linking rules still hold */
+        await this.assertContractLinking(
+          existingBranch,
+          updateBranchDto.contract_type,
+        );
+
+        const reason = (
+          updateBranchDto.contract_type_change_reason ?? ''
+        ).trim();
+
+        if (
+          (await this.branchesRepository.hasJournalLines(id)) &&
+          (updateBranchDto.confirm_contract_type_change !== true ||
+            reason.length === 0)
+        ) {
+          throw new ConflictException({
+            code: 'CONTRACT_TYPE_CHANGE_NEEDS_CONFIRMATION',
+            message:
+              'This branch has posted journal lines. Send confirm_contract_type_change=true and a contract_type_change_reason to change its contract type.',
+            from: existingBranch.contract_type,
+            to: updateBranchDto.contract_type,
+          });
+        }
+
+        contractChange = {
+          from: existingBranch.contract_type,
+          to: updateBranchDto.contract_type,
+          reason,
+        };
+      }
     }
 
     if (updateBranchDto.currency_code !== undefined) {
@@ -477,7 +588,66 @@ export class BranchesService {
       });
     }
 
+    if (contractChange) {
+      await this.databaseService
+        .getConnection()('org_audit_events')
+        .withSchema('app')
+        .insert({
+          entity: 'branch',
+          entity_id: id,
+          event_type: 'branch_contract_type_changed',
+          branch_id: id,
+          before_value: JSON.stringify({ contract_type: contractChange.from }),
+          after_value: JSON.stringify({ contract_type: contractChange.to }),
+          reason: contractChange.reason || null,
+          actor_user_id: actorUserId ?? null,
+        });
+    }
+
     return updatedBranch;
+  }
+
+  /*
+   * O1 - BR-ORG-02 on a contract type change: the new type must be allowed
+   * under the parent, and every child type must be allowed under the new
+   * type. Same default as the restructure service when no rule row exists.
+   */
+  private async assertContractLinking(
+    branch: Branch,
+    newType: string,
+  ): Promise<void> {
+    const allowed = async (parent: string, child: string): Promise<boolean> => {
+      const rule = await this.branchesRepository.findLinkingRule(parent, child);
+
+      return rule ?? !(child === 'company_owned' && parent !== 'company_owned');
+    };
+
+    if (branch.parent_branch_id) {
+      const parent = await this.branchesRepository.findById(
+        branch.parent_branch_id,
+      );
+
+      if (parent && !(await allowed(parent.contract_type, newType))) {
+        throw new ConflictException({
+          code: 'CONTRACT_LINKING_RULE_VIOLATED',
+          message: `A ${newType} branch may not sit under a ${parent.contract_type} branch.`,
+          parent_contract_type: parent.contract_type,
+          child_contract_type: newType,
+        });
+      }
+    }
+
+    for (const child of await this.branchesRepository.findChildren(branch.id)) {
+      if (!(await allowed(newType, child.contract_type))) {
+        throw new ConflictException({
+          code: 'CONTRACT_LINKING_RULE_VIOLATED',
+          message: `A ${child.contract_type} branch may not sit under a ${newType} branch.`,
+          parent_contract_type: newType,
+          child_contract_type: child.contract_type,
+          child_branch_id: child.id,
+        });
+      }
+    }
   }
 
   /*

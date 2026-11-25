@@ -22,6 +22,12 @@ export interface InventorySettings {
    */
   supply_link_mode: 'automatic' | 'manual';
 
+  /*
+   * Direct movements (movements screen) leave a posted in / out
+   * voucher behind them automatically. Owner can switch it off.
+   */
+  auto_voucher_for_movements: boolean;
+
   updated_at: Date | null;
   updated_by: string | null;
 }
@@ -29,4 +35,5 @@ export interface InventorySettings {
 export interface UpdateInventorySettingsRecord {
   allow_negative_stock?: boolean;
   near_expiry_alert_days?: number;
+  auto_voucher_for_movements?: boolean;
 }

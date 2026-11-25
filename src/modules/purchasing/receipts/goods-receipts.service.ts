@@ -2,7 +2,9 @@ import {
   ConflictException,
   HttpException,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import Decimal from 'decimal.js';
@@ -15,6 +17,8 @@ import type { DataScope } from '../../../auth/authorization/data-scope';
 import { BooksService } from '../../accounting/books/books.service';
 import type { CreateStockMovementDto } from '../../inventory/stock-movements/dto/create-stock-movement.dto';
 import { StockMovementsService } from '../../inventory/stock-movements/stock-movements.service';
+import { SclReadingsService } from '../../payments/scales/scl-readings.service';
+import { QualityAlertsService } from '../../quality/alerts/quality-alerts.service';
 import { SupplyLinksPolicyService } from '../../inventory/warehouse-supply-links/supply-links-policy.service';
 import { PurchaseEventsService } from '../common/document-events.service';
 import { PurchaseNumbersService } from '../common/document-numbers.service';
@@ -22,6 +26,7 @@ import { PurchaseOrderStatusService } from '../common/order-status.service';
 import { PurchaseSettingsService } from '../common/purchase-settings.service';
 import { PurchaseTaxService } from '../common/purchase-tax.service';
 import { PUR_GRN_SOURCE_TYPE } from '../common/purchasing.constants';
+import { ReturnSuggestionsService } from '../return-suggestions/return-suggestions.service';
 
 import type { InspectReceiptDto } from './dto/receipt-qc.dto';
 import type { CreateGoodsReceiptDto } from './dto/create-goods-receipt.dto';
@@ -94,7 +99,66 @@ export class GoodsReceiptsService {
     private readonly orderStatus: PurchaseOrderStatusService,
     private readonly tax: PurchaseTaxService,
     private readonly books: BooksService,
+    private readonly returnSuggestions: ReturnSuggestionsService,
+    private readonly weighing: SclReadingsService,
+    @Optional() private readonly qualityAlerts?: QualityAlertsService,
   ) {}
+
+  private readonly logger = new Logger(GoodsReceiptsService.name);
+
+  /* QLT FR-QLT-001: an item with more than 20% rejected raises an alert (never blocks posting) */
+  private async alertHighRejection(
+    trx: Knex.Transaction,
+    receipt: { id: string; grn_number: string; branch_id: string },
+    lines: { item_id: string; qty_received: string; qty_rejected: string }[],
+    actorUserId: string,
+  ): Promise<void> {
+    if (!this.qualityAlerts) return;
+
+    const totals = new Map<string, { accepted: Decimal; rejected: Decimal }>();
+
+    for (const line of lines) {
+      const entry = totals.get(line.item_id) ?? {
+        accepted: new Decimal(0),
+        rejected: new Decimal(0),
+      };
+
+      entry.accepted = entry.accepted.plus(line.qty_received);
+      entry.rejected = entry.rejected.plus(line.qty_rejected);
+      totals.set(line.item_id, entry);
+    }
+
+    let high = false;
+
+    for (const entry of totals.values()) {
+      const delivered = entry.accepted.plus(entry.rejected);
+
+      if (delivered.gt(0) && entry.rejected.div(delivered).gt('0.2'))
+        high = true;
+    }
+
+    if (!high) return;
+
+    try {
+      await trx.transaction(async (savepoint) => {
+        await this.qualityAlerts?.raise(savepoint, {
+          eventType: 'receiving_reject_high',
+          branchId: receipt.branch_id,
+          title: `High rejection on receipt ${receipt.grn_number}`,
+          message:
+            'More than 20% of at least one item was rejected on receiving.',
+          entityType: 'pur_goods_receipt',
+          entityId: receipt.id,
+          dedupeKey: `receiving_reject_high:${receipt.id}`,
+          actorUserId,
+        });
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Quality alert for receipt ${receipt.id} failed: ${String(error)}`,
+      );
+    }
+  }
 
   /* ------------------------------ reads ----------------------------- */
 
@@ -189,7 +253,7 @@ export class GoodsReceiptsService {
     );
 
     const id = await this.repository.transaction(async (trx) => {
-      const number = await this.numbers.next(trx, 'receipt');
+      const number = await this.numbers.next(trx, 'receipt', branchId);
       const receipt = await this.repository.insert(trx, {
         grn_number: number,
         order_id: order?.id ?? null,
@@ -205,6 +269,14 @@ export class GoodsReceiptsService {
       });
 
       await this.repository.replaceLines(trx, receipt.id, lines);
+      await this.applyWeighing(
+        trx,
+        receipt.id,
+        branchId,
+        actorUserId,
+        dto.lines,
+        lines,
+      );
       await this.events.log(trx, {
         type: 'receipt',
         id: receipt.id,
@@ -316,6 +388,14 @@ export class GoodsReceiptsService {
         );
 
         await this.repository.replaceLines(trx, id, lines);
+        await this.applyWeighing(
+          trx,
+          id,
+          branchId,
+          actorUserId,
+          dto.lines,
+          lines,
+        );
       }
 
       if (warehouse) {
@@ -526,6 +606,20 @@ export class GoodsReceiptsService {
       if (order) {
         await this.orderStatus.recompute(trx, order.id, actorUserId);
       }
+
+      /* FR-PUR-009 — the rejected quantities open a return suggestion */
+      await this.returnSuggestions.createWithin(
+        trx,
+        {
+          id,
+          supplier_id: receipt.supplier_id,
+          branch_id: receipt.branch_id,
+        },
+        lines,
+        actorUserId,
+      );
+
+      await this.alertHighRejection(trx, receipt, lines, actorUserId);
 
       await this.events.log(trx, {
         type: 'receipt',
@@ -825,15 +919,16 @@ export class GoodsReceiptsService {
   }
 
   private async getDetail(id: string): Promise<GoodsReceiptDetail> {
-    const [view, lines, events] = await Promise.all([
+    const [view, lines, events, journalEntries] = await Promise.all([
       this.repository.findView(id),
       this.repository.findLineViews(id),
       this.events.list('receipt', id),
+      this.repository.findJournalEntries(id),
     ]);
 
     if (!view) throw this.notFound();
 
-    return { ...view, lines, events };
+    return { ...view, lines, events, journal_entries: journalEntries };
   }
 
   private async requireScoped(
@@ -1076,6 +1171,31 @@ export class GoodsReceiptsService {
     }
 
     return prepared;
+  }
+
+  /* N1_PAY: weighed lines are checked against the scale reading and consume it (same transaction) */
+  private async applyWeighing(
+    trx: Knex.Transaction,
+    receiptId: string,
+    branchId: string,
+    userId: string,
+    dtoLines: GoodsReceiptLineDto[],
+    prepared: PreparedReceiptLine[],
+  ): Promise<void> {
+    await this.weighing.applyToReceipt(trx, {
+      receiptId,
+      branchId,
+      userId,
+      lines: prepared.map((line, index) => ({
+        line_no: index + 1,
+        item_id: line.item_id,
+        uom_id: line.uom_id,
+        quantity: new Decimal(line.qty_received)
+          .plus(line.qty_rejected)
+          .toFixed(4),
+        scale_reading_id: dtoLines[index]?.scale_reading_id ?? null,
+      })),
+    });
   }
 
   private withLineNo(error: unknown, lineNo: number): unknown {

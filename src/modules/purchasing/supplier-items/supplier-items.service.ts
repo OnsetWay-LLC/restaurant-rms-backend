@@ -55,6 +55,22 @@ export interface AgreedPrice {
   min_order_qty: string;
   lead_time_days: number | null;
   below_min_order_qty: boolean;
+  /* FR-PUR-002: the agreement ended before the date asked (needs a confirmation) */
+  expired: boolean;
+  valid_from: string | null;
+  valid_to: string | null;
+}
+
+export interface ExpiringAgreement {
+  id: string;
+  supplier_id: string;
+  supplier_name: string;
+  item_id: string;
+  item_name: string | null;
+  uom_id: string;
+  agreed_price: string | null;
+  valid_to: string;
+  days_left: number;
 }
 
 function isUniqueViolation(error: unknown): boolean {
@@ -117,29 +133,40 @@ export class SupplierItemsService {
     this.assertDates(dto.valid_from, dto.valid_to);
 
     try {
-      if (dto.is_preferred) await this.clearPreferred(this.db(), dto.item_id);
+      return await this.db().transaction(async (trx) => {
+        await this.assertNoOverlap(
+          trx,
+          supplierId,
+          dto.item_id,
+          dto.uom_id,
+          dto.valid_from ?? null,
+          dto.valid_to ?? null,
+        );
 
-      const [row] = await this.db()('pur_supplier_items')
-        .withSchema(APP)
-        .insert({
-          supplier_id: supplierId,
-          item_id: dto.item_id,
-          uom_id: dto.uom_id,
-          supplier_item_code: dto.supplier_item_code?.trim() || null,
-          agreed_price: dto.agreed_price ?? null,
-          currency_code: dto.currency_code?.toUpperCase() ?? null,
-          tax_group_code: dto.tax_group_code?.trim().toUpperCase() || null,
-          min_order_qty: dto.min_order_qty ?? 0,
-          lead_time_days: dto.lead_time_days ?? null,
-          is_preferred: dto.is_preferred ?? false,
-          valid_from: dto.valid_from ?? null,
-          valid_to: dto.valid_to ?? null,
-          notes: dto.notes?.trim() || null,
-          created_by: actorUserId,
-        })
-        .returning<SupplierItemRow[]>('*');
+        if (dto.is_preferred) await this.clearPreferred(trx, dto.item_id);
 
-      return row;
+        const [row] = await trx('pur_supplier_items')
+          .withSchema(APP)
+          .insert({
+            supplier_id: supplierId,
+            item_id: dto.item_id,
+            uom_id: dto.uom_id,
+            supplier_item_code: dto.supplier_item_code?.trim() || null,
+            agreed_price: dto.agreed_price ?? null,
+            currency_code: dto.currency_code?.toUpperCase() ?? null,
+            tax_group_code: dto.tax_group_code?.trim().toUpperCase() || null,
+            min_order_qty: dto.min_order_qty ?? 0,
+            lead_time_days: dto.lead_time_days ?? null,
+            is_preferred: dto.is_preferred ?? false,
+            valid_from: dto.valid_from ?? null,
+            valid_to: dto.valid_to ?? null,
+            notes: dto.notes?.trim() || null,
+            created_by: actorUserId,
+          })
+          .returning<SupplierItemRow[]>('*');
+
+        return row;
+      });
     } catch (error) {
       throw this.mapError(error);
     }
@@ -191,17 +218,33 @@ export class SupplierItemsService {
     }
 
     try {
-      if (dto.is_preferred) {
-        await this.clearPreferred(this.db(), current.item_id);
-      }
+      return await this.db().transaction(async (trx) => {
+        const active = dto.is_active ?? current.is_active;
 
-      const [row] = await this.db()('pur_supplier_items')
-        .withSchema(APP)
-        .where({ id })
-        .update({ ...data, updated_at: new Date(), updated_by: actorUserId })
-        .returning<SupplierItemRow[]>('*');
+        if (active) {
+          await this.assertNoOverlap(
+            trx,
+            supplierId,
+            current.item_id,
+            current.uom_id,
+            dto.valid_from !== undefined ? dto.valid_from : current.valid_from,
+            dto.valid_to !== undefined ? dto.valid_to : current.valid_to,
+            id,
+          );
+        }
 
-      return row;
+        if (dto.is_preferred) {
+          await this.clearPreferred(trx, current.item_id);
+        }
+
+        const [row] = await trx('pur_supplier_items')
+          .withSchema(APP)
+          .where({ id })
+          .update({ ...data, updated_at: new Date(), updated_by: actorUserId })
+          .returning<SupplierItemRow[]>('*');
+
+        return row;
+      });
     } catch (error) {
       throw this.mapError(error);
     }
@@ -250,21 +293,35 @@ export class SupplierItemsService {
     qty?: number | string,
   ): Promise<AgreedPrice | null> {
     const on = date ?? new Date().toISOString().slice(0, 10);
-    const row = await db<SupplierItemRow>('pur_supplier_items')
+    const key = {
+      supplier_id: supplierId,
+      item_id: itemId,
+      uom_id: uomId,
+      is_active: true,
+    };
+    let row = await db<SupplierItemRow>('pur_supplier_items')
       .withSchema(APP)
-      .where({
-        supplier_id: supplierId,
-        item_id: itemId,
-        uom_id: uomId,
-        is_active: true,
-      })
+      .where(key)
       .andWhere((builder) => {
         void builder.whereNull('valid_from').orWhere('valid_from', '<=', on);
       })
       .andWhere((builder) => {
         void builder.whereNull('valid_to').orWhere('valid_to', '>=', on);
       })
-      .first();
+      .orderByRaw('valid_from DESC NULLS LAST')
+      .first<SupplierItemRow | undefined>();
+    let expired = false;
+
+    if (!row) {
+      /* FR-PUR-002: the latest agreement that already ended */
+      row = await db<SupplierItemRow>('pur_supplier_items')
+        .withSchema(APP)
+        .where(key)
+        .andWhere('valid_to', '<', on)
+        .orderBy('valid_to', 'desc')
+        .first<SupplierItemRow | undefined>();
+      expired = Boolean(row);
+    }
 
     if (!row) return null;
 
@@ -276,7 +333,33 @@ export class SupplierItemsService {
       lead_time_days: row.lead_time_days,
       below_min_order_qty:
         qty !== undefined && new Decimal(qty).lt(row.min_order_qty),
+      expired,
+      valid_from: row.valid_from,
+      valid_to: row.valid_to,
     };
+  }
+
+  /*
+   * FR-PUR-002 — agreements that end within `days` days (alert list).
+   */
+  async expiring(days: number): Promise<ExpiringAgreement[]> {
+    const result = await this.db().raw<{ rows: ExpiringAgreement[] }>(
+      `SELECT si.id, si.supplier_id, s.name AS supplier_name, si.item_id,
+              i.name AS item_name, si.uom_id, si.agreed_price::text AS agreed_price,
+              si.valid_to::text AS valid_to,
+              (si.valid_to - CURRENT_DATE)::int AS days_left
+         FROM ${APP}.pur_supplier_items si
+         JOIN ${APP}.pur_suppliers s ON s.id = si.supplier_id
+         LEFT JOIN ${APP}.inv_items i ON i.id = si.item_id
+        WHERE si.is_active
+          AND si.valid_to IS NOT NULL
+          AND si.valid_to >= CURRENT_DATE
+          AND si.valid_to <= CURRENT_DATE + ?::int
+        ORDER BY si.valid_to ASC, s.name ASC`,
+      [days],
+    );
+
+    return result.rows;
   }
 
   /* preferred supplier of an item (used to suggest the supplier) */
@@ -360,6 +443,62 @@ export class SupplierItemsService {
       .withSchema(APP)
       .where({ item_id: itemId, is_preferred: true })
       .update({ is_preferred: false });
+  }
+
+  /*
+   * FR-PUR-002 — two active agreements of the same (supplier, item, unit)
+   * may not cover the same day. A lock per key keeps two requests from
+   * both passing the check.
+   */
+  private async assertNoOverlap(
+    trx: Knex.Transaction,
+    supplierId: string,
+    itemId: string,
+    uomId: string,
+    from: string | null,
+    to: string | null,
+    excludeId?: string,
+  ): Promise<void> {
+    await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [
+      `pur_si:${supplierId}:${itemId}:${uomId}`,
+    ]);
+
+    const result = await trx.raw<{
+      rows: {
+        id: string;
+        valid_from: string | null;
+        valid_to: string | null;
+      }[];
+    }>(
+      `SELECT id, valid_from::text AS valid_from, valid_to::text AS valid_to
+         FROM ${APP}.pur_supplier_items
+        WHERE supplier_id = ? AND item_id = ? AND uom_id = ? AND is_active
+          AND (?::uuid IS NULL OR id <> ?::uuid)
+          AND COALESCE(valid_from, DATE '0001-01-01') <= COALESCE(?::date, DATE '9999-12-31')
+          AND COALESCE(valid_to, DATE '9999-12-31') >= COALESCE(?::date, DATE '0001-01-01')
+        LIMIT 1`,
+      [
+        supplierId,
+        itemId,
+        uomId,
+        excludeId ?? null,
+        excludeId ?? null,
+        to,
+        from,
+      ],
+    );
+    const hit = result.rows[0];
+
+    if (hit) {
+      throw new ConflictException({
+        code: 'SUPPLIER_ITEM_OVERLAP',
+        message:
+          'This supplier already has an active price for the item and unit in an overlapping period.',
+        conflicting_id: hit.id,
+        valid_from: hit.valid_from,
+        valid_to: hit.valid_to,
+      });
+    }
   }
 
   private async requireSupplier(supplierId: string): Promise<void> {

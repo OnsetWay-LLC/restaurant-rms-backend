@@ -1,4 +1,5 @@
-export type TaxReturnFormCode = 'JO_GST' | 'JO_SPECIAL';
+/* the code of a return template (JO_GST, JO_SPECIAL, GENERIC_VAT, or one the owner created) */
+export type TaxReturnFormCode = string;
 export type TaxReturnStatus = 'draft' | 'approved' | 'superseded';
 
 /* how a figure of a box was obtained */
@@ -26,6 +27,8 @@ export interface ReturnBox {
   tax?: BoxFigure;
   /* what the accountant has to provide when a figure is `needs_input` */
   required_source?: string;
+  /* sales boxes taken from the output tax ledger: the actual rates behind the figure (a column can hold several rates) */
+  rates?: { rate: string; value: string; tax: string }[];
 }
 
 /* what the accountant types: { "7": { value: "0" }, "3.16": { value, tax } } */
@@ -51,6 +54,8 @@ export interface CalculatorInput {
   purchases: PurchaseDocLine[];
   prior_carry: string | null;
   manual: ManualInputs;
+  /* the OUTPUT tax ledger of the period; absent: sales boxes fall back to the ledger totals */
+  output_ledger?: OutputLedgerFigures;
 }
 
 export interface Warning {
@@ -66,6 +71,17 @@ export interface CalculatedReturn {
   net_payable: string;
   complete: boolean;
   warnings: Warning[];
+  /* the output ledger totals behind the sales boxes (kept in the approved snapshot) */
+  output_ledger?: OutputLedgerFigures;
+  /* T2: the template (code, version) the boxes were calculated with; absent on snapshots approved before templates existed */
+  template?: {
+    code: string;
+    version: number;
+    id: string | null;
+    official_form_code: string | null;
+  };
+  /* T2: keys of the boxes still waiting for a figure */
+  missing?: string[];
 }
 
 export interface TaxReturnRow {
@@ -89,4 +105,36 @@ export interface TaxReturnRow {
   updated_at: Date;
   approved_by: string | null;
   approved_at: Date | null;
+  /* T2: the template the return was prepared with (null on returns created before templates existed) */
+  template_id: string | null;
+  template_code: string | null;
+  template_version: number | null;
+  due_date: string | null;
+  paid_amount: string | null;
+  paid_on: string | null;
+  payment_reference: string | null;
+}
+
+/*
+ * What the OUTPUT tax ledger contributes to the sales boxes (by the rate
+ * the documents carry; the rates are the owner's, not this code's).
+ */
+export interface OutputLedgerFigures {
+  /* documents (lines) behind the figures */
+  documents: number;
+  /* standard-rated sales and their tax, by actual rate (percent, 4 decimals) */
+  by_rate: { rate: string; value: string; tax: string }[];
+  zero_rated: string;
+  exempt: string;
+  /* lines without a tax group: excluded from every box */
+  unknown: { value: string; tax: string; lines: number };
+  /* tax found on zero-rated / exempt lines (should be 0) */
+  tax_on_non_taxable: string;
+  /* total tax of the ledger report (every line) */
+  report_tax: string;
+  gl_output_vat: string;
+  difference: string;
+  documents_rounding: string;
+  other_gl_movements: string;
+  reconciliation_status: 'reconciled' | 'differences' | 'accounts_not_mapped';
 }

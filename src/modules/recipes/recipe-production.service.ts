@@ -29,6 +29,8 @@ import type {
   RecipeIngredient,
   RecipeVersion,
 } from './recipe-book.types';
+import type { PickStrategy } from './recipe-production-orders.types';
+import { RecipeProductionSettingsService } from './recipe-production-settings.service';
 import { RecipeProductionRepository } from './recipe-production.repository';
 import type {
   PreviewLine,
@@ -80,6 +82,7 @@ export class RecipeProductionService {
     private readonly uomConversionService: UomConversionService,
     private readonly stockMovementsService: StockMovementsService,
     private readonly availabilityService: RecipeAvailabilityService,
+    private readonly productionSettings: RecipeProductionSettingsService,
   ) {}
 
   /*
@@ -146,6 +149,7 @@ export class RecipeProductionService {
     return {
       recipe_id: plan.recipe.id,
       recipe_name: plan.recipe.name,
+      recipe_names: plan.recipe.names,
       is_branch_copy: plan.recipe.branch_id !== null,
       version_id: plan.version.id,
       version_no: plan.version.version_no,
@@ -175,6 +179,15 @@ export class RecipeProductionService {
     clientKey: string | undefined,
     scope: DataScope,
     actorUserId: string,
+    options?: {
+      pick_strategy?: PickStrategy;
+      /*
+       * X1_REMAINING (BR-PRD-02): batches the cook chose by hand at pick time,
+       * per ingredient item (base quantity). What they do not cover is taken
+       * by the pick strategy as usual.
+       */
+      batch_overrides?: Map<string, { batch_id: string; qty: string }[]>;
+    },
   ): Promise<ProductionDetail> {
     const key = clientKey?.trim() || null;
 
@@ -202,6 +215,15 @@ export class RecipeProductionService {
           scope,
         );
         const today = await fetchRestaurantToday(trx);
+        /* Q2: FEFO unless the production settings (or the order) say FIFO */
+        const pickStrategy: PickStrategy =
+          options?.pick_strategy ??
+          (
+            await this.productionSettings.effective(
+              trx,
+              plan.warehouse.branch_id,
+            )
+          ).pick_strategy;
 
         if (dto.expiry_date < today) {
           throw new UnprocessableEntityException({
@@ -229,23 +251,57 @@ export class RecipeProductionService {
         let costComplete = true;
 
         for (const [index, { ingredient, qty }] of plan.lines.entries()) {
-          let rows: StockMovement[];
+          let rows: StockMovement[] = [];
 
           try {
-            rows = await this.stockMovementsService.postProductionMovement(
-              trx,
-              {
-                item_id: ingredient.inventory_item_id,
-                warehouse_id: plan.warehouse.id,
-                location_id: null,
-                qty_signed: qty.negated().toFixed(4),
-                source_type: SOURCE_TYPE,
-                source_ref_id: productionId,
-                reason,
-              },
-              actorUserId,
-              scope,
-            );
+            let remaining = qty;
+
+            for (const part of options?.batch_overrides?.get(
+              ingredient.inventory_item_id,
+            ) ?? []) {
+              const take = Decimal.min(new Decimal(part.qty), remaining);
+
+              if (!take.gt(0)) continue;
+
+              rows = rows.concat(
+                await this.stockMovementsService.postProductionMovement(
+                  trx,
+                  {
+                    item_id: ingredient.inventory_item_id,
+                    warehouse_id: plan.warehouse.id,
+                    location_id: null,
+                    qty_signed: take.negated().toFixed(4),
+                    source_type: SOURCE_TYPE,
+                    source_ref_id: productionId,
+                    reason,
+                    batch_id: part.batch_id,
+                  },
+                  actorUserId,
+                  scope,
+                ),
+              );
+              remaining = remaining.minus(take);
+            }
+
+            if (remaining.gt(0) || rows.length === 0) {
+              rows = rows.concat(
+                await this.stockMovementsService.postProductionMovement(
+                  trx,
+                  {
+                    item_id: ingredient.inventory_item_id,
+                    warehouse_id: plan.warehouse.id,
+                    location_id: null,
+                    qty_signed: remaining.negated().toFixed(4),
+                    source_type: SOURCE_TYPE,
+                    source_ref_id: productionId,
+                    reason,
+                    pick_strategy: pickStrategy,
+                  },
+                  actorUserId,
+                  scope,
+                ),
+              );
+            }
           } catch (error) {
             /*
              * Say which ingredient is short.
@@ -431,6 +487,25 @@ export class RecipeProductionService {
         throw new ConflictException({
           code: 'PRODUCTION_ALREADY_REVERSED',
           message: 'The batch is already reversed.',
+        });
+      }
+
+      /*
+       * BR-PRD-14: a closed order carries a variance entry. It is
+       * reversed by reopening the order, which comes first.
+       */
+      const closedOrder = await trx('prd_orders')
+        .withSchema('app')
+        .where({ production_batch_id: id, status: 'closed' })
+        .select<{ order_no: string }[]>('order_no')
+        .first();
+
+      if (closedOrder) {
+        throw new ConflictException({
+          code: 'ORDER_CLOSED_REOPEN_FIRST',
+          message:
+            'The production order of this batch is closed; reopen it first.',
+          order_no: closedOrder.order_no,
         });
       }
 

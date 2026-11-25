@@ -38,7 +38,7 @@ import {
   UpdateComboSlotDto,
 } from './dto/combo.dto';
 import { ReorderDto } from './dto/category.dto';
-import { AddBarcodeDto, LookupQueryDto } from './dto/item.dto';
+import { AddBarcodeDto, ScanQueryDto } from './dto/item.dto';
 import {
   AvailabilityScheduleDto,
   BranchPriceDto,
@@ -58,6 +58,8 @@ import type { BranchMenu, ComboDetail } from './menu-combos.types';
 import type { ItemPrices, ItemTaxGroups } from './menu-config.types';
 import { MAX_MENU_IMAGE_SIZE } from './menu-image-storage';
 import { MenuItemsService } from './menu-items.service';
+import { MenuScanService } from './menu-scan.service';
+import type { MenuScanInfo } from './menu-scan.service';
 import type { MenuItemDetail, UploadedImage } from './menu.types';
 
 const IMAGE_UPLOAD = ImageUploadInterceptor(MAX_MENU_IMAGE_SIZE);
@@ -75,36 +77,52 @@ export class MenuCombosController {
     private readonly availabilityService: MenuAvailabilityService,
     private readonly itemsService: MenuItemsService,
     private readonly combosRepository: MenuCombosRepository,
+    private readonly scanService: MenuScanService,
   ) {}
 
   /*
    * 2.15 — one barcode scan finds an item or a combo.
+   * X4 — `scan` carries everything the POS needs (prices / tax group per
+   * channel, 86 state, allergens, category, image) when branch_id is sent.
    */
   @Get('lookup')
   @RequirePermission('mnu.item.view', { scope: 'any' })
-  async lookup(
-    @Query() query: LookupQueryDto,
-  ): Promise<
-    | { type: 'item'; item: MenuItemDetail; combo: null }
-    | { type: 'combo'; item: null; combo: ComboDetail }
+  async lookup(@Query() query: ScanQueryDto): Promise<
+    | {
+        type: 'item';
+        item: MenuItemDetail;
+        combo: null;
+        scan: MenuScanInfo;
+      }
+    | {
+        type: 'combo';
+        item: null;
+        combo: ComboDetail;
+        scan: MenuScanInfo;
+      }
   > {
     const barcode = query.barcode.trim();
     const comboId = await this.combosRepository.findComboIdByBarcode(barcode);
 
     if (comboId) {
+      const combo = await this.combosService.get(comboId);
+
       return {
         type: 'combo',
         item: null,
-        combo: await this.combosService.get(comboId),
+        combo,
+        scan: await this.scanService.forCombo(
+          combo,
+          query.branch_id,
+          query.channel,
+        ),
       };
     }
 
+    let item: MenuItemDetail;
+
     try {
-      return {
-        type: 'item',
-        item: await this.itemsService.lookup(barcode),
-        combo: null,
-      };
+      item = await this.itemsService.lookup(barcode);
     } catch (error) {
       if (error instanceof NotFoundException) {
         throw new NotFoundException({
@@ -114,6 +132,17 @@ export class MenuCombosController {
       }
       throw error;
     }
+
+    return {
+      type: 'item',
+      item,
+      combo: null,
+      scan: await this.scanService.forItem(
+        item,
+        query.branch_id,
+        query.channel,
+      ),
+    };
   }
 
   @Patch('combos/reorder')

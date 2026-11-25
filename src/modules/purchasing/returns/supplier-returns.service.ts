@@ -12,9 +12,6 @@ import type { Knex } from 'knex';
 import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
 import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
-import { SupplierAccountsService } from '../../accounting/inventory-posting/supplier-accounts.service';
-import { PostingService } from '../../accounting/journal-entries/posting.service';
-import { MappingsService } from '../../accounting/mappings/mappings.service';
 import type { CreateStockMovementDto } from '../../inventory/stock-movements/dto/create-stock-movement.dto';
 import { StockMovementsService } from '../../inventory/stock-movements/stock-movements.service';
 import { PurchaseEventsService } from '../common/document-events.service';
@@ -22,7 +19,6 @@ import { PurchaseNumbersService } from '../common/document-numbers.service';
 import {
   MONEY_DP,
   PUR_RETURN_SOURCE_TYPE,
-  PUR_SOURCE_MODULE,
 } from '../common/purchasing.constants';
 import { PurchaseTaxService } from '../common/purchase-tax.service';
 import { DebitNotesService } from '../debit-notes/debit-notes.service';
@@ -71,9 +67,6 @@ export class SupplierReturnsService {
     private readonly events: PurchaseEventsService,
     private readonly taxService: PurchaseTaxService,
     private readonly stockMovements: StockMovementsService,
-    private readonly postingService: PostingService,
-    private readonly mappingsService: MappingsService,
-    private readonly supplierAccounts: SupplierAccountsService,
     private readonly unlinked: UnlinkedReturnsService,
     private readonly debitNotes: DebitNotesService,
   ) {}
@@ -311,6 +304,7 @@ export class SupplierReturnsService {
         ).map((row) => [row.id, row]),
       );
 
+      let costTotal = new Decimal(0);
       let invoicedNet = new Decimal(0);
       let invoicedTax = new Decimal(0);
       /* the invoiced part of every receipt line, with its tax */
@@ -345,6 +339,7 @@ export class SupplierReturnsService {
           0,
           qty.minus(received.minus(invoiced).minus(returned)),
         );
+        let lineTax = new Decimal(0);
 
         if (fromInvoiced.gt(0)) {
           const part = this.taxService.line(
@@ -353,6 +348,7 @@ export class SupplierReturnsService {
             new Decimal(source.tax_rate),
           );
 
+          lineTax = part.tax;
           invoicedNet = invoicedNet.plus(part.net);
           invoicedTax = invoicedTax.plus(part.tax);
           creditByReceiptLine.set(
@@ -373,6 +369,11 @@ export class SupplierReturnsService {
               source.batch_no,
             )
           : null;
+
+        /* the VAT posts inside the stock entry of this line */
+        await this.repository.updateLine(trx, line.id, {
+          posted_tax: fmt(lineTax),
+        });
 
         const movementDto: CreateStockMovementDto = {
           item_id: line.item_id,
@@ -405,8 +406,14 @@ export class SupplierReturnsService {
           throw this.withLineNo(error, line.line_no);
         }
 
+        const lineCost = rows
+          .reduce((sum, row) => sum.plus(row.total_cost ?? 0), new Decimal(0))
+          .abs();
+
+        costTotal = costTotal.plus(lineCost);
         await this.repository.updateLine(trx, line.id, {
           movement_group_id: rows[0]?.movement_group_id ?? null,
+          cost_amount: fmt(lineCost),
         });
         await this.repository.addReturned(
           trx,
@@ -417,20 +424,8 @@ export class SupplierReturnsService {
         source.qty_returned = returned.plus(qty).toFixed(MONEY_DP);
       }
 
-      let taxEntryId: string | null = null;
-
-      if (invoicedTax.gt(0)) {
-        taxEntryId = await this.postTaxReversal(
-          trx,
-          header.supplier_id,
-          receipt.branch_id,
-          header.return_date,
-          header.return_number,
-          id,
-          invoicedTax,
-          actorUserId,
-        );
-      }
+      const postedInfo = await this.repository.postingInfo(id, trx);
+      const mainEntry = postedInfo.journal_entries[0]?.id ?? null;
 
       /*
        * The supplier's credit goes against the invoices that billed
@@ -450,7 +445,10 @@ export class SupplierReturnsService {
         status: 'posted',
         posted_at: new Date(),
         posted_by: actorUserId,
-        tax_journal_entry_id: taxEntryId,
+        tax_journal_entry_id: invoicedTax.gt(0) ? mainEntry : null,
+        journal_entry_id: mainEntry,
+        cost_amount: fmt(costTotal),
+        posted_tax: fmt(invoicedTax),
       });
       await this.debitNotes.createForPostedReturn(
         trx,
@@ -480,6 +478,102 @@ export class SupplierReturnsService {
                 : ''
             }`
           : null,
+        actorUserId,
+      });
+    });
+
+    return this.buildView(id);
+  }
+
+  /*
+   * Reverses a posted return: the stock comes back (its entry is
+   * mirrored), the receipt lines can be returned again, the supplier
+   * credits and the debit note are cancelled. Blocked while a refund
+   * voucher is linked to the return.
+   */
+  async reverse(
+    id: string,
+    dto: CancelSupplierReturnDto,
+    user: AuthenticatedUserContext,
+    scope: DataScope,
+  ): Promise<SupplierReturnView> {
+    await this.requireScoped(id, scope);
+
+    const actorUserId = user.claims.sub;
+
+    await this.repository.transaction(async (trx) => {
+      const header = await this.repository.findHeader(id, trx, true);
+
+      if (!header || header.status !== 'posted') {
+        throw new ConflictException({
+          code: 'RETURN_NOT_POSTED',
+          message: 'Only a posted return can be reversed.',
+          status: header?.status ?? null,
+        });
+      }
+
+      const info = await this.repository.postingInfo(id, trx);
+
+      if (new Decimal(info.refunded).gt(0)) {
+        throw new ConflictException({
+          code: 'RETURN_HAS_REFUND',
+          message:
+            'A receipt voucher is linked to this return. Void the refund first.',
+          refunded_amount: new Decimal(info.refunded).toFixed(MONEY_DP),
+        });
+      }
+
+      const why = dto.reason.trim();
+      const reason = `Reversal of ${header.return_number}: ${why}`;
+      const lines = await this.repository.findLines(id, trx);
+
+      for (const line of lines) {
+        if (line.movement_group_id) {
+          const moved = await trx('inv_stock_movements')
+            .withSchema('app')
+            .where({ movement_group_id: line.movement_group_id })
+            .whereNull('reversed_movement_id')
+            .select<{ id: string }[]>('id');
+
+          for (const movement of moved) {
+            await this.stockMovements.postInternalReversal(
+              trx,
+              movement.id,
+              reason.slice(0, 500),
+              actorUserId,
+            );
+          }
+        }
+
+        if (line.receipt_line_id) {
+          await this.repository.addReturned(
+            trx,
+            line.receipt_line_id,
+            new Decimal(line.qty).negated().toFixed(MONEY_DP),
+          );
+        }
+      }
+
+      await this.repository.releaseInvoiceCredits(trx, id);
+      await this.repository.cancelDebitNotesOfReturn(
+        trx,
+        id,
+        dto.reason.trim(),
+        actorUserId,
+      );
+      await this.repository.updateHeader(trx, id, {
+        status: 'reversed',
+        reversed_at: new Date(),
+        reversed_by: actorUserId,
+        reverse_reason: dto.reason.trim().slice(0, 500),
+      });
+      await this.events.log(trx, {
+        type: 'return',
+        id,
+        event: 'reversed',
+        from: 'posted',
+        to: 'reversed',
+        note: dto.reason,
         actorUserId,
       });
     });
@@ -600,69 +694,6 @@ export class SupplierReturnsService {
     }
 
     return unappliedTotal;
-  }
-
-  private async postTaxReversal(
-    trx: Knex.Transaction,
-    supplierId: string,
-    bookId: string,
-    date: string,
-    number: string,
-    returnId: string,
-    tax: Decimal,
-    actorUserId: string,
-  ): Promise<string> {
-    const supplier = await this.repository.findSupplier(supplierId, trx);
-
-    if (!supplier) {
-      throw new NotFoundException({
-        code: 'SUPPLIER_NOT_FOUND',
-        message: 'Supplier was not found.',
-      });
-    }
-
-    const payableId = await this.supplierAccounts.requireSupplierAccount(
-      trx,
-      supplier,
-      bookId,
-      actorUserId,
-    );
-    const inputVatId = await this.mappingsService.resolveAccountId(
-      'input_vat',
-      bookId,
-      trx,
-    );
-    const value = fmt(tax);
-    const description = `${number} — input VAT reversal (supplier return)`;
-
-    const entry = await this.postingService.postEntry(
-      trx,
-      {
-        entry_date: date,
-        entry_type: 'purchase',
-        description,
-        source_module: PUR_SOURCE_MODULE,
-        source_event_id: returnId,
-        amounts_in: 'branch_currency',
-        lines: [
-          {
-            account_id: payableId,
-            branch_id: bookId,
-            debit: value,
-            description,
-          },
-          {
-            account_id: inputVatId,
-            branch_id: bookId,
-            credit: value,
-            description,
-          },
-        ],
-      },
-      actorUserId,
-    );
-
-    return entry.id;
   }
 
   private withLineNo(error: unknown, lineNo: number): unknown {
@@ -924,10 +955,21 @@ export class SupplierReturnsService {
       });
     }
 
-    const [lines, events] = await Promise.all([
+    const [lines, events, info] = await Promise.all([
       this.repository.findLines(id),
       this.repository.findEvents(id),
+      this.repository.postingInfo(id),
     ]);
+    /* what the supplier owes back: stock cost + the VAT reversed with it */
+    const credit =
+      header.cost_amount === null
+        ? new Decimal(header.total)
+        : new Decimal(header.cost_amount).plus(header.posted_tax ?? 0);
+    const refunded = new Decimal(info.refunded);
+    const refundable =
+      header.status === 'posted'
+        ? Decimal.max(credit.minus(refunded), 0)
+        : new Decimal(0);
 
     return {
       id: header.id,
@@ -952,6 +994,21 @@ export class SupplierReturnsService {
       approved_at: header.approved_at,
       approval_note: header.approval_note,
       tax_journal_entry_id: header.tax_journal_entry_id,
+      stock_movement_group_id:
+        lines.find((line) => line.movement_group_id)?.movement_group_id ?? null,
+      journal_entry_id: header.journal_entry_id,
+      journal_entries: info.journal_entries,
+      debit_note_id: info.debit_note_id,
+      cost_amount:
+        header.cost_amount === null
+          ? null
+          : new Decimal(header.cost_amount).toFixed(MONEY_DP),
+      tax_amount:
+        header.posted_tax === null
+          ? null
+          : new Decimal(header.posted_tax).toFixed(MONEY_DP),
+      refunded_amount: refunded.toFixed(MONEY_DP),
+      refundable_amount: refundable.toFixed(MONEY_DP),
       posted_at: header.posted_at,
       posted_by: header.posted_by,
       cancelled_at: header.cancelled_at,

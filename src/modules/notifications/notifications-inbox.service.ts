@@ -4,6 +4,8 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 
+import { NtfChannelsService } from './channels/ntf-channels.service';
+import type { Readiness } from './channels/ntf-channels.service';
 import type {
   ArchiveAllQueryDto,
   ListNotificationsQueryDto,
@@ -74,6 +76,7 @@ export class NotificationsInboxService {
   constructor(
     private readonly repository: NotificationsRepository,
     private readonly bus: NotificationsStreamBus,
+    private readonly channels: NtfChannelsService,
   ) {}
 
   async list(
@@ -188,7 +191,7 @@ export class NotificationsInboxService {
       userId,
     ]);
 
-    return this.preferencesView(row);
+    return this.preferencesView(row, await this.channels.readiness());
   }
 
   async updatePreferences(
@@ -219,11 +222,9 @@ export class NotificationsInboxService {
       categories[entry.category] = {
         ...(categories[entry.category] ?? {}),
         ...(entry.in_app !== undefined ? { in_app: entry.in_app } : {}),
-        /*
-         * E-mail and push are not available yet.
-         */
-        email: false,
-        push: false,
+        /* Z2_FIN: e-mail and push are real channels now (used only when configured) */
+        ...(entry.email !== undefined ? { email: entry.email } : {}),
+        ...(entry.push !== undefined ? { push: entry.push } : {}),
       };
     }
 
@@ -278,14 +279,16 @@ export class NotificationsInboxService {
 
   private preferencesView(
     row: PreferencesRow | undefined,
+    readiness: Readiness,
   ): NotificationPreferences {
     return {
       categories: NOTIFICATION_CATEGORIES.map((category) => ({
         category,
         in_app: row?.categories[category]?.in_app !== false,
-        email: false,
-        push: false,
-        available: { email: false, push: false },
+        email: row?.categories[category]?.email === true,
+        push: row?.categories[category]?.push === true,
+        /* Z2_FIN: true only when the channel is configured and enabled by the admin */
+        available: { email: readiness.email, push: readiness.push },
         locked: lockedTypesOf(category),
       })),
       muted_types: row?.muted_types ?? [],

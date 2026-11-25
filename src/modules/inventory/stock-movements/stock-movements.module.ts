@@ -6,6 +6,9 @@ import { DatabaseModule } from '../../../database/database.module';
 import { AccountingModule } from '../../accounting/accounting.module';
 import { UomModule } from '../../uom/uom.module';
 
+import { VouchersRepository } from '../vouchers/vouchers.repository';
+
+import { MovementVoucherService } from './movement-voucher.service';
 import { StockMovementsController } from './stock-movements.controller';
 import { StockMovementsRepository } from './stock-movements.repository';
 import { StockMovementsService } from './stock-movements.service';
@@ -26,7 +29,12 @@ import { SupplyLinksCoreModule } from '../warehouse-supply-links/supply-links-co
 
   controllers: [StockMovementsController],
 
-  providers: [StockMovementsService, StockMovementsRepository],
+  providers: [
+    StockMovementsService,
+    StockMovementsRepository,
+    MovementVoucherService,
+    VouchersRepository,
+  ],
 
   exports: [StockMovementsService],
 })

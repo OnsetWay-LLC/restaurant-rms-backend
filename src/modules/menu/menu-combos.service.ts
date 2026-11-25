@@ -26,6 +26,7 @@ import type { Combo, ComboDetail } from './menu-combos.types';
 import { TaxGroupLookupService } from '../tax/tax-group-lookup.service';
 import { MenuConfigRepository } from './menu-config.repository';
 import { SALES_CHANNELS } from './menu-config.types';
+import { normalizeChannels } from './menu-extras.helpers';
 import type { ItemPrices, ItemTaxGroups } from './menu-config.types';
 import { removeMenuImage, saveMenuImage } from './menu-image-storage';
 import { MenuLocaleService } from './menu-locale.service';
@@ -115,6 +116,17 @@ export class MenuCombosService {
       dto.descriptions,
       { field: 'descriptions', required: false, maxLength: 500 },
     );
+    const badges = this.locale.mergeTranslations(
+      settings,
+      {},
+      dto.badge_label,
+      dto.badge_labels,
+      { field: 'badge_labels', required: false, maxLength: 40 },
+    );
+    const channels =
+      dto.channels === undefined
+        ? [...SALES_CHANNELS]
+        : normalizeChannels(dto.channels);
     const currencyPrices = this.locale.mergeCurrencyPrices(
       settings,
       {},
@@ -141,7 +153,9 @@ export class MenuCombosService {
           status,
           sort_order: dto.sort_order ?? 0,
           is_featured: dto.is_featured ?? false,
-          badge_label: dto.badge_label?.trim() || null,
+          badge_label: badges?.primary ?? null,
+          badge_labels: badges?.map ?? {},
+          channels,
           archived_at: status === 'archived' ? new Date() : null,
           created_by: actorUserId,
         })
@@ -214,8 +228,22 @@ export class MenuCombosService {
         data.default_tax_group_code = taxGroupCode;
       if (dto.sort_order !== undefined) data.sort_order = dto.sort_order;
       if (dto.is_featured !== undefined) data.is_featured = dto.is_featured;
-      if (dto.badge_label !== undefined)
-        data.badge_label = dto.badge_label?.trim() || null;
+
+      const badges = this.locale.mergeTranslations(
+        settings,
+        combo.badge_labels,
+        dto.badge_label,
+        dto.badge_labels,
+        { field: 'badge_labels', required: false, maxLength: 40 },
+      );
+
+      if (badges) {
+        data.badge_label = badges.primary;
+        data.badge_labels = badges.map;
+      }
+
+      if (dto.channels !== undefined)
+        data.channels = normalizeChannels(dto.channels);
 
       if (dto.category_id !== undefined) {
         await this.resolvePlacement(dto.category_id, combo.branch_id);

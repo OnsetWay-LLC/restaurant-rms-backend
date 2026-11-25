@@ -123,6 +123,10 @@ export class RecipeBookRepository {
       void query.where((builder) => {
         void builder
           .whereILike('r.name', term)
+          .orWhereRaw(
+            'EXISTS (SELECT 1 FROM jsonb_each_text(r.names) AS n WHERE n.value ILIKE ?)',
+            [term],
+          )
           .orWhereILike('mi.name', term)
           .orWhereILike('oi.name', term);
       });
@@ -296,6 +300,23 @@ export class RecipeBookRepository {
     ).then((row) => Number(row?.count ?? 0));
   }
 
+  /*
+   * Q2 - unit codes by id (portion_uom_code).
+   */
+  async uomCodes(db: Db, ids: string[]): Promise<Map<string, string>> {
+    const result = new Map<string, string>();
+
+    if (ids.length === 0) return result;
+
+    const rows = await many<{ id: string; code: string }>(
+      db.from(`${S}.uom_units`).select('id', 'code').whereIn('id', ids),
+    );
+
+    for (const row of rows) result.set(row.id, row.code);
+
+    return result;
+  }
+
   /* ------------------------------ ingredients --------------------- */
 
   listIngredients(db: Db, versionIds: string[]): Promise<RecipeIngredient[]> {
@@ -439,6 +460,7 @@ export class RecipeBookRepository {
         .select(
           'r.id as recipe_id',
           'r.name as recipe_name',
+          'r.names as recipe_names',
           'r.recipe_type',
           'r.branch_id',
           'b.name as branch_name',

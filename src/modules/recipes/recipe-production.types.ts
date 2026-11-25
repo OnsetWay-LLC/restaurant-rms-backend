@@ -10,6 +10,8 @@ export interface ProductionBatchRow {
   production_no: string;
   recipe_id: string;
   recipe_name: string;
+  /* Q2 - name per menu language */
+  recipe_names: Record<string, string>;
   version_id: string;
   version_no: number;
   branch_id: string | null;
@@ -85,6 +87,7 @@ export interface PreviewLine {
 export interface ProductionPreview {
   recipe_id: string;
   recipe_name: string;
+  recipe_names: Record<string, string>;
   /* the branch copy when the warehouse branch has one */
   is_branch_copy: boolean;
   version_id: string;

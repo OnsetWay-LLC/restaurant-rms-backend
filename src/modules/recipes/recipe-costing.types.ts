@@ -21,6 +21,8 @@ export interface CostLine {
 export interface CostBreakdown {
   recipe_id: string;
   recipe_name: string;
+  /* Q2 - name per menu language */
+  recipe_names: Record<string, string>;
   recipe_type: 'menu' | 'prep';
   version_id: string;
   version_no: number;
@@ -65,6 +67,7 @@ export interface RecipeCost extends CostBreakdown {
 export interface CostReportRow {
   recipe_id: string;
   recipe_name: string;
+  recipe_names: Record<string, string>;
   is_branch_copy: boolean;
   menu_item_id: string;
   menu_item_name: string | null;

@@ -21,6 +21,12 @@ import {
   periodForDate,
 } from './fiscal-calendar';
 
+import {
+  closedBooksOf,
+  hierarchicalCloseEnforced,
+  markHeadOffice,
+  unclosedBranches,
+} from './branch-close.guard';
 import { FiscalRepository } from './fiscal.repository';
 
 import type {
@@ -249,11 +255,30 @@ export class FiscalService {
         });
       }
 
+      /*
+       * Z2_FIN / BR-ORG-13 - the company-wide period closes last: every
+       * branch must be closed first (switch org_settings
+       * .hierarchical_close_enforced).
+       */
+      if (await hierarchicalCloseEnforced(trx)) {
+        const open = await unclosedBranches(trx, id);
+
+        if (open.length > 0) {
+          throw new ConflictException({
+            code: 'PERIOD_BRANCHES_NOT_CLOSED',
+            message: 'Close the branches of this period first (BR-ORG-13).',
+            branches: open,
+          });
+        }
+      }
+
       const closed = await this.fiscalRepository.updatePeriod(trx, id, {
         status: 'closed',
         closed_at: trx.fn.now(),
         closed_by: actorUserId,
       });
+
+      await markHeadOffice(trx, id, 'closed', actorUserId);
 
       /*
        * NTF — everyone who posts or follows the periods.
@@ -340,12 +365,16 @@ export class FiscalService {
         });
       }
 
-      return this.fiscalRepository.updatePeriod(trx, id, {
+      const reopened = await this.fiscalRepository.updatePeriod(trx, id, {
         status: 'open',
         reopened_at: trx.fn.now(),
         reopened_by: actorUserId,
         reopen_reason: dto.reason.trim(),
       });
+
+      await markHeadOffice(trx, id, 'reopened', actorUserId, dto.reason.trim());
+
+      return reopened;
     });
 
     return this.toPeriodView(period, settings, await this.today());
@@ -442,6 +471,22 @@ export class FiscalService {
         code: 'PERIOD_CLOSED',
         message: 'The period of this date is closed.',
         period_id: period.id,
+      });
+    }
+
+    /* Z2_FIN: a branch that closed its period no longer accepts postings */
+    const closedBooks = await closedBooksOf(
+      trx,
+      period.id,
+      options.bookIds ?? [],
+    );
+
+    if (closedBooks.length > 0) {
+      throw new ConflictException({
+        code: 'PERIOD_CLOSED',
+        message: 'The period of this date is closed for the branch.',
+        period_id: period.id,
+        branch_id: closedBooks[0].branch_id,
       });
     }
 

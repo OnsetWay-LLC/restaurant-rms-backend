@@ -11,10 +11,12 @@ import {
 import type { Knex } from 'knex';
 
 import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
+import { ActivationGuardService } from '../../glue/activation-guard.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 
 import { BookAccessService } from '../books/book-access.service';
 import { BooksService } from '../books/books.service';
+import { PostingDimensionsHook } from '../cost-centers/posting-dimensions.hook';
 import { FiscalService } from '../fiscal/fiscal.service';
 import { isValidDate } from '../fiscal/fiscal-calendar';
 import type { AccPeriod } from '../fiscal/fiscal.types';
@@ -57,6 +59,8 @@ export class JournalEntriesService {
     private readonly notifications: NotificationsService,
     private readonly booksService: BooksService,
     private readonly access: BookAccessService,
+    private readonly activationGuard: ActivationGuardService,
+    private readonly dimensionsHook: PostingDimensionsHook,
   ) {}
 
   async listEntries(
@@ -214,6 +218,8 @@ export class JournalEntriesService {
         );
         const bookId = await this.assertOneBook(user, validated, CREATE);
 
+        /* Z1_GLUE: refused for a branch whose ACC module is not active (when enforce_activation is on) */
+        await this.activationGuard.assert(bookId, 'ACC', dto.entry_date, trx);
         await this.fiscalService.assertDatePostable(trx, dto.entry_date, {
           bookIds: [bookId],
         });
@@ -233,8 +239,10 @@ export class JournalEntriesService {
 
         const created = await this.journalEntriesRepository.insertEntry(trx, {
           book_branch_id: bookId,
-          entry_number:
-            await this.journalEntriesRepository.nextEntryNumber(trx),
+          entry_number: await this.journalEntriesRepository.nextEntryNumber(
+            trx,
+            dto.entry_date,
+          ),
           entry_date: dto.entry_date,
           entry_type: dto.is_opening ? 'opening' : 'manual',
           status: 'draft',
@@ -453,6 +461,9 @@ export class JournalEntriesService {
         updated_at: trx.fn.now(),
         updated_by: actorUserId,
       });
+
+      /* X1_REMAINING: a manual entry gets the default cost centres when it is posted (switch auto_cost_center_tagging) */
+      await this.dimensionsHook.afterEntryInserted(trx, id, actorUserId);
 
       await this.notifications.resolve(trx, this.entryEntity(entry));
 

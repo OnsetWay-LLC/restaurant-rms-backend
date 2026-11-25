@@ -4,7 +4,6 @@ import {
   ArrayMinSize,
   IsArray,
   IsInt,
-  IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
@@ -25,11 +24,14 @@ export class RfqQuoteLineDto {
   @Min(0)
   unit_price!: number;
 
-  /* required: use the exempt group when there is no tax */
+  /*
+   * optional: when empty the server takes the supplier agreement's group,
+   * else the restaurant's default purchase tax group
+   */
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
   @MaxLength(40)
-  tax_group_code!: string;
+  tax_group_code?: string;
 
   @IsOptional()
   @Type(() => Number)
@@ -63,12 +65,24 @@ export class RecordRfqQuoteDto {
   @MaxLength(500)
   notes?: string;
 
+  /*
+   * Optional when the supplier attached a file (a quote by file only);
+   * with neither lines nor a file: 422 RFQ_QUOTE_EMPTY.
+   */
+  @IsOptional()
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(300)
   @ValidateNested({ each: true })
   @Type(() => RfqQuoteLineDto)
-  lines!: RfqQuoteLineDto[];
+  lines?: RfqQuoteLineDto[];
+
+  /* total of a file-only quote (informative) */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 4, allowNaN: false, allowInfinity: false })
+  @Min(0)
+  total_amount?: number;
 }
 
 export class AwardRfqDto {

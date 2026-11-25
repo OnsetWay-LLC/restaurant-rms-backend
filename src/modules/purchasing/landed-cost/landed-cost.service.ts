@@ -48,7 +48,7 @@ interface LandedCostRow {
   description: string;
   cost_date: string;
   reference: string | null;
-  allocation_method: 'value' | 'qty';
+  allocation_method: 'value' | 'qty' | 'weight';
   amount: string;
   status: 'draft' | 'posted' | 'reversed';
   journal_entry_id: string | null;
@@ -702,7 +702,7 @@ export class LandedCostService {
     landedId: string,
     branchId: string,
     receiptIds: string[],
-    method: 'value' | 'qty',
+    method: 'value' | 'qty' | 'weight',
     amount: Decimal,
   ): Promise<void> {
     const unique = [...new Set(receiptIds)];
@@ -745,12 +745,45 @@ export class LandedCostService {
     const eligible = lines.filter(
       (l) => l.movement_group_id && new Decimal(l.base_qty).gt(0),
     );
+    /* FR-PUR-013 — by weight: base quantity x the kg per base unit of the item */
+    const itemWeights = new Map<string, Decimal>();
+
+    if (method === 'weight') {
+      const itemIds = [...new Set(eligible.map((l) => l.item_id))];
+      const found = await trx('pur_item_weights')
+        .withSchema(APP)
+        .whereIn('item_id', itemIds)
+        .select<{ item_id: string; weight_per_base_unit: string }[]>(
+          'item_id',
+          'weight_per_base_unit',
+        );
+
+      for (const row of found) {
+        itemWeights.set(row.item_id, new Decimal(row.weight_per_base_unit));
+      }
+
+      const missing = itemIds.filter((itemId) => !itemWeights.has(itemId));
+
+      if (missing.length > 0) {
+        throw new UnprocessableEntityException({
+          code: 'ITEM_WEIGHT_MISSING',
+          message:
+            'Set the weight of every item on the receipts before allocating by weight.',
+          item_ids: missing,
+        });
+      }
+    }
+
     const weights = eligible.map((l) => ({
       id: l.id,
       weight:
         method === 'value'
           ? new Decimal(l.total_cost ?? 0)
-          : new Decimal(l.base_qty),
+          : method === 'qty'
+            ? new Decimal(l.base_qty)
+            : new Decimal(l.base_qty).times(
+                itemWeights.get(l.item_id) ?? new Decimal(0),
+              ),
     }));
 
     if (weights.every((w) => w.weight.lte(0))) {

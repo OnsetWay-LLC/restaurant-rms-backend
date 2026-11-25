@@ -32,6 +32,16 @@ export class PurchaseInvoiceLineDto {
   @Max(999999999999)
   qty!: number;
 
+  /*
+   * Free goods on top of qty (goods lines only): received = qty + free_qty.
+   * Tax is on qty only; the cost per unit is the paid value / all units.
+   */
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 4, allowNaN: false, allowInfinity: false })
+  @Min(0)
+  @Max(999999999999)
+  free_qty?: number;
+
   /* default for a goods line: the receipt cost */
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 4, allowNaN: false, allowInfinity: false })

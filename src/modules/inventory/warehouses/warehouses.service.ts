@@ -228,10 +228,12 @@ export class WarehousesService {
       assertBranchInScope(scope, filters.branch_id);
     }
 
-    return this.warehousesRepository.findAll(restaurant.id, {
+    const rows = await this.warehousesRepository.findAll(restaurant.id, {
       scope,
       ...filters,
     });
+
+    return rows.map((row) => this.withIsStore(row));
   }
 
   /*
@@ -259,6 +261,14 @@ export class WarehousesService {
     }
 
     const hasStock = await this.warehousesRepository.hasStock(id);
+
+    if (hasStock && warehouse.warehouse_type === 'store') {
+      throw new ConflictException({
+        code: 'STORE_HAS_STOCK',
+        message:
+          'The branch store still has stock. Transfer or adjust it to zero first.',
+      });
+    }
 
     if (hasStock && !warehouse.relocation_warehouse_id) {
       throw new ConflictException({
@@ -419,8 +429,12 @@ export class WarehousesService {
       warehouse.branch_id,
     );
 
-    return warehouse;
+    return this.withIsStore(warehouse);
   }
+  private withIsStore(warehouse: Warehouse): Warehouse {
+    return { ...warehouse, is_store: warehouse.warehouse_type === 'store' };
+  }
+
   async getWarehouseByIdInternal(id: string): Promise<Warehouse> {
     return this.findWarehouseOrThrow(id);
   }
@@ -494,6 +508,16 @@ export class WarehousesService {
       'inv.warehouse.freeze',
       warehouse.branch_id,
     );
+
+    if (
+      warehouse.warehouse_type === 'store' &&
+      (await this.warehousesRepository.hasStock(id))
+    ) {
+      throw new ConflictException({
+        code: 'STORE_HAS_STOCK',
+        message: 'The branch store still has stock and cannot be frozen.',
+      });
+    }
 
     if (warehouse.status === 'frozen') {
       throw new ConflictException({

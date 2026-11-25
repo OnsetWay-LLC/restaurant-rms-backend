@@ -58,16 +58,31 @@ export interface RfqListItem extends RfqRow {
   quote_count: number;
 }
 
+export interface RfqAttachmentView {
+  id: string;
+  file_name: string;
+  size_bytes: number;
+  content_type: string;
+  uploaded_at: Date;
+}
+
 export interface RfqSupplierView {
   supplier_id: string;
   code: string;
   name: string;
   has_quote: boolean;
   email_to: string | null;
-  email_status: 'not_sent' | 'sent' | 'failed' | 'viewed' | 'responded';
+  /* reason of the last failed send (code), null when it did not fail */
+  email_error: string | null;
+  email_status:
+    'not_sent' | 'sent' | 'failed' | 'viewed' | 'responded' | 'no_response';
   sent_at: Date | null;
   viewed_at: Date | null;
   responded_at: Date | null;
+  /* lines | file | both — null until the supplier has a quote */
+  quote_mode: 'lines' | 'file' | 'both' | null;
+  total_amount: string | null;
+  attachments: RfqAttachmentView[];
 }
 
 export interface RfqQuoteLineView {
@@ -91,6 +106,8 @@ export interface RfqQuoteView {
   payment_terms_days: number | null;
   notes: string | null;
   subtotal: string;
+  quote_mode: 'lines' | 'file' | 'both';
+  total_amount: string | null;
   received_at: Date;
   lines: RfqQuoteLineView[];
 }

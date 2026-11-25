@@ -28,7 +28,7 @@ export class SecurityNotifierService {
     user: NotifiedUser,
     lockedUntil: Date,
     factor: 'password' | 'mfa',
-  ): Promise<void> {
+  ): Promise<unknown> {
     return this.notifications.notify(db, {
       type: 'security.account_locked',
       params: {
@@ -78,7 +78,7 @@ export class SecurityNotifierService {
     });
   }
 
-  mfaEnabled(db: Db, userId: string): Promise<void> {
+  mfaEnabled(db: Db, userId: string): Promise<unknown> {
     return this.notifications.notify(db, {
       type: 'security.mfa_enabled',
       params: { method: 'email' },
@@ -93,7 +93,7 @@ export class SecurityNotifierService {
     db: Db,
     userId: string,
     method: 'change' | 'reset',
-  ): Promise<void> {
+  ): Promise<unknown> {
     return this.notifications.notify(db, {
       type: 'security.password_changed',
       params: { method, at: new Date().toISOString() },

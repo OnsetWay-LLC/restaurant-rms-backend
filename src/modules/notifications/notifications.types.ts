@@ -123,4 +123,25 @@ export interface NotifyInput {
    * Same key → the event is stored once (double click, retry).
    */
   dedupeKey?: string;
+  /*
+   * Z2_FIN - channels beyond the in-app inbox. true = a system rule forces the
+   * channel for every recipient (e.g. the cheque alert e-mail switch); the
+   * user's own e-mail / push preference is ignored (a muted type still wins).
+   * Left out, a channel is used only when the user switched it on in his
+   * preferences AND the channel is configured. in_app: false = e-mail / push
+   * only, no inbox row.
+   */
+  deliver?: { in_app?: boolean; email?: boolean; push?: boolean };
+}
+
+/*
+ * Z2_FIN - what notify() did, so a caller can report honestly (e.g. the
+ * cheque alert log). queued = waiting in the delivery queue; skipped = the
+ * channel is not configured (nothing will be sent).
+ */
+export interface NotifyResult {
+  notification_id: string | null;
+  in_app: number;
+  email: { queued: number; skipped: number };
+  push: { queued: number; skipped: number };
 }

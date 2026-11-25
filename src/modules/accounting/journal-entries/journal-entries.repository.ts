@@ -2,6 +2,8 @@ import { Injectable } from '@nestjs/common';
 import type { Knex } from 'knex';
 
 import { DatabaseService } from '../../../database/database.service';
+import { GlueSettingsService } from '../../glue/glue-settings.service';
+import { NumberingGlueService } from '../../glue/numbering-glue.service';
 
 import type {
   CountRow,
@@ -24,7 +26,11 @@ interface MaxNumberRow {
 
 @Injectable()
 export class JournalEntriesRepository {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly glueSettings: GlueSettingsService,
+    private readonly numberingGlue: NumberingGlueService,
+  ) {}
 
   transaction<T>(handler: (trx: Knex.Transaction) => Promise<T>): Promise<T> {
     return this.databaseService.getConnection().transaction(handler);
@@ -34,11 +40,35 @@ export class JournalEntriesRepository {
    * JE-000001, JE-000002… — serialized with an advisory lock (no
    * sequence → no extra GRANT for the app DB user).
    */
-  async nextEntryNumber(trx: Knex.Transaction): Promise<string> {
+  async nextEntryNumber(
+    trx: Knex.Transaction,
+    entryDate?: string | null,
+  ): Promise<string> {
+    /*
+     * X1_REMAINING: with glue_settings.numbering_central AND journal_numbering_central
+     * (default ON) the number comes from the central numbering settings
+     * (acc_journal: prefix / digits / yearly reset); otherwise the old counter.
+     */
+    const settings = await this.glueSettings.get();
+
+    if (settings.journal_numbering_central) {
+      return this.numberingGlue.issue(
+        trx,
+        'acc_journal',
+        entryDate ?? null,
+        () => this.legacyEntryNumber(trx),
+      );
+    }
+
+    return this.legacyEntryNumber(trx);
+  }
+
+  private async legacyEntryNumber(trx: Knex.Transaction): Promise<string> {
     await trx.raw("SELECT pg_advisory_xact_lock(hashtext('acc_entry_number'))");
 
+    /* only the old JE-000123 shape counts; central numbers (JE-2026-000123) are ignored here */
     const result = await trx.raw<{ rows: MaxNumberRow[] }>(`
-      SELECT MAX(SUBSTRING(entry_number FROM 4)::integer) AS max_no
+      SELECT MAX(substring(entry_number from '^JE-([0-9]+)$')::integer) AS max_no
         FROM ${APP_SCHEMA}.${ENTRIES}
     `);
 

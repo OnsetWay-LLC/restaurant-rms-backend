@@ -11,12 +11,20 @@ import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.
 import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 
+import {
+  ACCOUNTING_CLASSES,
+  COGS_KEY_BY_CLASS,
+  INVENTORY_KEY_BY_CLASS,
+} from '../../accounting/accounting.constants';
+import type { AccountingClass } from '../../accounting/accounting.constants';
 import { BooksService } from '../../accounting/books/books.service';
 import { SupplierAccountsService } from '../../accounting/inventory-posting/supplier-accounts.service';
+import { FxRatesService } from '../../accounting/fx/fx-rates.service';
 import { JournalEntriesService } from '../../accounting/journal-entries/journal-entries.service';
 import { PostingService } from '../../accounting/journal-entries/posting.service';
 import type { PostingLineInput } from '../../accounting/journal-entries/journal-entries.types';
 import { MappingsService } from '../../accounting/mappings/mappings.service';
+import { RulePostingService } from '../../accounting/posting-rules/rule-posting.service';
 import { ApprovalsService } from '../../approvals/approvals.service';
 import type {
   ApprovalActor,
@@ -35,6 +43,8 @@ import type { ListPurchaseInvoicesQueryDto } from './dto/list-purchase-invoices-
 import type { PurchaseInvoiceLineDto } from './dto/purchase-invoice-line.dto';
 import type { UpdatePurchaseInvoiceDto } from './dto/update-purchase-invoice.dto';
 import { InvoiceMatchService } from './invoice-match.service';
+import { toBookCurrency } from './invoice-fx';
+import type { InvoiceFx } from './invoice-fx';
 import { PurchaseInvoicesRepository } from './purchase-invoices.repository';
 import type {
   InvoiceMatchResultView,
@@ -77,6 +87,16 @@ export function checkDeclaredTotal(
   return { difference: diff.toFixed(4), within };
 }
 
+interface FreeAdjustment {
+  line_id: string;
+  item_id: string;
+  accounting_class: AccountingClass;
+  total_amount: Decimal;
+  inventory_amount: Decimal;
+  cogs_amount: Decimal;
+  qty_basis: Decimal;
+}
+
 /*
  * PUR — supplier invoices. draft → (blocked) → pending_approval →
  * posted → reversed · draft / blocked → cancelled.
@@ -86,8 +106,9 @@ export function checkDeclaredTotal(
  * is new:
  *   Dr input VAT                      (tax of the invoice)
  *   Cr supplier account               (tax)
- * A goods line always takes the receipt price (the price is entered
- * once, on the order / receipt), so there is no price variance.
+ * A goods line takes the receipt price unless the invoice line sends its own
+ * unit_price (P2): the difference is the price variance (Dr/Cr inventory
+ * adjustment) and is checked against the match tolerance.
  * Expense (service) lines post in full: Dr expense account + Dr input
  * VAT / Cr supplier account.
  */
@@ -107,6 +128,8 @@ export class PurchaseInvoicesService {
     private readonly mappings: MappingsService,
     private readonly supplierAccounts: SupplierAccountsService,
     private readonly journalEntries: JournalEntriesService,
+    private readonly fxRates: FxRatesService,
+    private readonly rulePosting: RulePostingService,
   ) {}
 
   /* ------------------------------ reads ----------------------------- */
@@ -178,6 +201,14 @@ export class PurchaseInvoicesService {
 
     assertBranchInScope(scope, prepared.branchId);
 
+    const foreign = await this.applyForeignCurrency(
+      prepared.lines,
+      prepared.branchId,
+      dto.currency_code,
+      dto.exchange_rate,
+      dto.invoice_date,
+      dto.declared_total,
+    );
     const dueDate =
       dto.due_date ??
       (await this.defaultDueDate(dto.invoice_date, supplier, prepared.orderId));
@@ -188,9 +219,10 @@ export class PurchaseInvoicesService {
         invoiceDate: dto.invoice_date,
         dueDate,
         notes: dto.notes,
-        declaredTotal: dto.declared_total,
+        declaredTotal: foreign.declared,
+        fx: foreign.fx,
       },
-      prepared,
+      { ...prepared, lines: foreign.lines },
       actorUserId,
     );
 
@@ -274,6 +306,32 @@ export class PurchaseInvoicesService {
         )
       : undefined;
 
+    if (
+      !dto.lines &&
+      (dto.currency_code !== undefined || dto.exchange_rate !== undefined)
+    ) {
+      throw new UnprocessableEntityException({
+        code: 'FX_REQUIRES_LINES',
+        message:
+          'Send the lines again (in the invoice currency) when the currency or the rate changes.',
+      });
+    }
+
+    /* the invoice currency stays unless the caller names another one */
+    const foreign = prepared
+      ? await this.applyForeignCurrency(
+          prepared.lines,
+          prepared.branchId,
+          dto.currency_code ?? current.currency_code ?? undefined,
+          dto.exchange_rate ??
+            (dto.currency_code === undefined && current.exchange_rate
+              ? Number(current.exchange_rate)
+              : undefined),
+          invoiceDate,
+          dto.declared_total,
+        )
+      : undefined;
+
     try {
       await this.repository.transaction(async (trx) => {
         const invoice = await this.lockInStatus(trx, id, ['draft', 'blocked']);
@@ -294,11 +352,40 @@ export class PurchaseInvoicesService {
         if (dto.due_date) data.due_date = dto.due_date;
         if (dto.notes !== undefined) data.notes = dto.notes.trim() || null;
         if (dto.declared_total !== undefined) {
-          data.declared_total = new Decimal(dto.declared_total).toFixed(4);
+          let declared = new Decimal(dto.declared_total);
+
+          if (foreign?.declared !== undefined) {
+            declared = new Decimal(foreign.declared);
+          } else if (
+            !foreign &&
+            current.currency_code &&
+            current.exchange_rate
+          ) {
+            /* a foreign-currency invoice keeps the rate it was written with */
+            declared = toBookCurrency(
+              dto.declared_total,
+              current.exchange_rate,
+            );
+            data.original_declared_total = new Decimal(
+              dto.declared_total,
+            ).toFixed(4);
+          }
+
+          data.declared_total = declared.toFixed(4);
           data.declared_total_diff = null;
         }
 
-        if (prepared) {
+        if (prepared && foreign) {
+          data.currency_code = foreign.fx?.currency_code ?? null;
+          data.exchange_rate = foreign.fx?.exchange_rate ?? null;
+          data.exchange_rate_date = foreign.fx?.exchange_rate_date ?? null;
+          data.exchange_rate_stale = foreign.fx?.stale ?? false;
+          data.original_declared_total =
+            foreign.fx?.original_declared_total ?? null;
+        }
+
+        if (prepared && foreign) {
+          prepared.lines = foreign.lines;
           await this.repository.replaceLines(trx, id, prepared.lines);
           await this.repository.replaceInvoiceOrders(
             trx,
@@ -470,10 +557,14 @@ export class PurchaseInvoicesService {
     actorUserId: string,
   ): Promise<void> {
     if (await this.runMatch(id, actorUserId, false)) {
+      const head = await this.repository.findById(id);
+
       throw new ConflictException({
         code: 'INVOICE_BLOCKED',
         message:
           'The invoice is outside the match tolerance. Fix it or override the match with a reason.',
+        /* P2: the declared-total reason is visible even when no line failed */
+        declared_total_diff: head?.declared_total_diff ?? null,
         match_results: await this.repository.findMatchResults(id),
       });
     }
@@ -690,9 +781,9 @@ export class PurchaseInvoicesService {
         });
       }
 
-      const total = (taken.get(receiptLine.id) ?? new Decimal(0)).plus(
-        line.qty,
-      );
+      const total = (taken.get(receiptLine.id) ?? new Decimal(0))
+        .plus(line.qty)
+        .plus(line.free_qty);
       const available = new Decimal(receiptLine.qty_received)
         .minus(receiptLine.qty_returned)
         .minus(receiptLine.qty_invoiced);
@@ -719,6 +810,7 @@ export class PurchaseInvoicesService {
     let taxTotal = new Decimal(0);
     let varianceTotal = new Decimal(0);
     const expenseByAccount = new Map<string, Decimal>();
+    const freeAdjustments: FreeAdjustment[] = [];
 
     for (const line of lines) {
       taxTotal = taxTotal.plus(line.tax_amount);
@@ -737,6 +829,28 @@ export class PurchaseInvoicesService {
           received_unit_cost: receiptLine.unit_cost,
           price_variance: variance.toFixed(4),
         });
+
+        /*
+         * Free goods: the receipt booked every unit at the receipt cost,
+         * but the supplier is paid only for the paid units. The excess
+         * comes off the stock that is still on hand and off cost of sales
+         * for what was already used.
+         */
+        const freeQty = new Decimal(line.free_qty);
+
+        if (freeQty.gt(0)) {
+          freeAdjustments.push(
+            await this.splitFreeAdjustment(
+              trx,
+              line.id,
+              receiptLine,
+              new Decimal(line.qty).plus(freeQty),
+              freeQty
+                .times(receiptLine.unit_cost)
+                .toDecimalPlaces(4, Decimal.ROUND_HALF_UP),
+            ),
+          );
+        }
       } else if (line.expense_account_id) {
         expenseByAccount.set(
           line.expense_account_id,
@@ -778,6 +892,27 @@ export class PurchaseInvoicesService {
       );
     }
     for (const [accountId, amount] of expenseByAccount) add(accountId, amount);
+
+    for (const adjustment of freeAdjustments) {
+      const klass = adjustment.accounting_class;
+
+      add(
+        await this.mappings.resolveAccountId(
+          INVENTORY_KEY_BY_CLASS[klass],
+          bookId,
+          trx,
+        ),
+        adjustment.inventory_amount.negated(),
+      );
+      add(
+        await this.mappings.resolveAccountId(
+          COGS_KEY_BY_CLASS[klass],
+          bookId,
+          trx,
+        ),
+        adjustment.cogs_amount.negated(),
+      );
+    }
 
     let journalEntryId: string | null = null;
 
@@ -824,38 +959,87 @@ export class PurchaseInvoicesService {
       }
 
       if (entryLines.length > 0) {
-        const entry = await this.postingService.postEntry(
-          trx,
-          {
-            entry_date: invoice.invoice_date.slice(0, 10),
-            entry_type: 'purchase',
-            description,
-            source_module: PUR_SOURCE_MODULE,
-            source_event_id: invoice.id,
-            amounts_in: 'branch_currency',
-            lines: entryLines,
-          },
-          actorUserId,
-        );
+        /*
+         * Z1_GLUE: goods-only invoices may be posted through a configurable rule
+         * (event pur.invoice, switch posting_rules_enabled). The supplier line
+         * of the rule uses the mapping key accounts_payable, which resolves to
+         * THIS supplier's own account.
+         */
+        const byRule =
+          expenseByAccount.size === 0 && freeAdjustments.length === 0
+            ? await this.rulePosting.tryPost(
+                trx,
+                {
+                  event_key: 'pur.invoice',
+                  book_branch_id: bookId,
+                  entry_date: invoice.invoice_date.slice(0, 10),
+                  entry_type: 'purchase',
+                  description,
+                  source_module: PUR_SOURCE_MODULE,
+                  source_event_id: invoice.id,
+                  amounts: {
+                    tax: taxTotal.toFixed(4),
+                    variance: varianceTotal.abs().toFixed(4),
+                    expense: '0.0000',
+                    total: others.abs().toFixed(4),
+                  },
+                  context: {
+                    variance_direction: varianceTotal.isZero()
+                      ? 'none'
+                      : varianceTotal.gt(0)
+                        ? 'debit'
+                        : 'credit',
+                  },
+                  account_overrides: { accounts_payable: supplierAccountId },
+                },
+                actorUserId,
+              )
+            : null;
+        const entry =
+          byRule ??
+          (await this.postingService.postEntry(
+            trx,
+            {
+              entry_date: invoice.invoice_date.slice(0, 10),
+              entry_type: 'purchase',
+              description,
+              source_module: PUR_SOURCE_MODULE,
+              source_event_id: invoice.id,
+              amounts_in: 'branch_currency',
+              lines: entryLines,
+            },
+            actorUserId,
+          ));
 
         journalEntryId = entry.id;
       }
     }
 
-    /* the quantities now invoiced */
+    for (const adjustment of freeAdjustments) {
+      await this.recordFreeAdjustment(
+        trx,
+        invoice.id,
+        adjustment,
+        journalEntryId,
+      );
+    }
+
+    /* the quantities now invoiced: the paid and the free goods */
     for (const line of lines) {
+      const invoicedQty = new Decimal(line.qty).plus(line.free_qty).toFixed(4);
+
       if (line.receipt_line_id) {
         await this.repository.addReceiptLineInvoiced(
           trx,
           line.receipt_line_id,
-          line.qty,
+          invoicedQty,
         );
       }
       if (line.order_line_id) {
         await this.repository.addOrderLineInvoiced(
           trx,
           line.order_line_id,
-          line.qty,
+          invoicedQty,
         );
       }
     }
@@ -980,7 +1164,10 @@ export class PurchaseInvoicesService {
       );
 
       for (const line of lines) {
-        const negated = new Decimal(line.qty).negated().toFixed(4);
+        const negated = new Decimal(line.qty)
+          .plus(line.free_qty)
+          .negated()
+          .toFixed(4);
 
         if (line.receipt_line_id) {
           await this.repository.addReceiptLineInvoiced(
@@ -998,6 +1185,7 @@ export class PurchaseInvoicesService {
         }
       }
 
+      await this.restoreFreeAdjustments(trx, id);
       await this.repository.update(trx, id, {
         status: 'reversed',
         reversed_at: new Date(),
@@ -1021,6 +1209,145 @@ export class PurchaseInvoicesService {
     });
 
     return this.getDetail(id);
+  }
+
+  /* ------------------------------ free goods ------------------------ */
+
+  /*
+   * Splits the cost of the free units between the stock still on hand
+   * in the receiving warehouse (credit inventory) and what was already
+   * used (credit cost of sales).
+   */
+  private async splitFreeAdjustment(
+    trx: Knex.Transaction,
+    lineId: string,
+    receiptLine: InvoiceReceiptLineRow,
+    totalQty: Decimal,
+    adjustment: Decimal,
+  ): Promise<FreeAdjustment> {
+    const stock = await trx('inv_stock_movements')
+      .withSchema('app')
+      .where({
+        item_id: receiptLine.item_id,
+        warehouse_id: receiptLine.receipt_warehouse_id,
+      })
+      .sum<{ total: string | null }[]>({ total: 'qty_signed' })
+      .first();
+    const item = await trx('inv_items')
+      .withSchema('app')
+      .where({ id: receiptLine.item_id })
+      .first<{ accounting_class: string | null } | undefined>(
+        'accounting_class',
+      );
+    const onHand = Decimal.max(new Decimal(stock?.total ?? 0), 0);
+    const remaining = Decimal.min(totalQty, onHand);
+    const inventoryPart = adjustment
+      .times(remaining)
+      .div(totalQty)
+      .toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+
+    return {
+      line_id: lineId,
+      item_id: receiptLine.item_id,
+      accounting_class: (ACCOUNTING_CLASSES as readonly string[]).includes(
+        item?.accounting_class ?? '',
+      )
+        ? (item?.accounting_class as AccountingClass)
+        : 'food',
+      total_amount: adjustment,
+      inventory_amount: inventoryPart,
+      cogs_amount: adjustment.minus(inventoryPart),
+      qty_basis: totalQty,
+    };
+  }
+
+  /* lowers the average cost of the item and keeps a record of it */
+  private async recordFreeAdjustment(
+    trx: Knex.Transaction,
+    invoiceId: string,
+    adjustment: FreeAdjustment,
+    journalEntryId: string | null,
+  ): Promise<void> {
+    const stock = await trx('inv_stock_movements')
+      .withSchema('app')
+      .where({ item_id: adjustment.item_id })
+      .sum<{ total: string | null }[]>({ total: 'qty_signed' })
+      .first();
+    const item = await trx('inv_items')
+      .withSchema('app')
+      .where({ id: adjustment.item_id })
+      .forUpdate()
+      .first<{ moving_avg_cost: string } | undefined>('moving_avg_cost');
+    const before = new Decimal(item?.moving_avg_cost ?? 0);
+    const onHand = new Decimal(stock?.total ?? 0);
+    const after =
+      onHand.gt(0) && adjustment.inventory_amount.gt(0)
+        ? Decimal.max(before.minus(adjustment.inventory_amount.div(onHand)), 0)
+        : before;
+
+    await trx('inv_items')
+      .withSchema('app')
+      .where({ id: adjustment.item_id })
+      .update({ moving_avg_cost: after.toFixed(4) });
+    await trx('inv_cost_adjustments')
+      .withSchema('app')
+      .insert({
+        item_id: adjustment.item_id,
+        source_type: 'pur_invoice_free',
+        source_id: invoiceId,
+        source_line_id: adjustment.line_id,
+        total_amount: adjustment.total_amount.toFixed(4),
+        inventory_amount: adjustment.inventory_amount.toFixed(4),
+        cogs_amount: adjustment.cogs_amount.toFixed(4),
+        qty_basis: adjustment.qty_basis.toFixed(4),
+        avg_before: before.toFixed(4),
+        avg_after: after.toFixed(4),
+        journal_entry_id: journalEntryId,
+      });
+    await this.repository.updateLine(trx, adjustment.line_id, {
+      free_cost_adjustment: adjustment.total_amount.toFixed(4),
+    });
+  }
+
+  /* an invoice reversal gives the average cost back */
+  private async restoreFreeAdjustments(
+    trx: Knex.Transaction,
+    invoiceId: string,
+  ): Promise<void> {
+    const rows = await trx('inv_cost_adjustments')
+      .withSchema('app')
+      .where({ source_id: invoiceId })
+      .whereNull('reversed_at')
+      .select<{ id: string; item_id: string; inventory_amount: string }[]>(
+        'id',
+        'item_id',
+        'inventory_amount',
+      );
+
+    for (const row of rows) {
+      const stock = await trx('inv_stock_movements')
+        .withSchema('app')
+        .where({ item_id: row.item_id })
+        .sum<{ total: string | null }[]>({ total: 'qty_signed' })
+        .first();
+      const onHand = new Decimal(stock?.total ?? 0);
+
+      if (onHand.gt(0) && new Decimal(row.inventory_amount).gt(0)) {
+        const give = new Decimal(row.inventory_amount).div(onHand);
+
+        await trx.raw(
+          `UPDATE app.inv_items
+              SET moving_avg_cost = moving_avg_cost + ?::numeric
+            WHERE id = ?`,
+          [give.toFixed(4), row.item_id],
+        );
+      }
+
+      await trx('inv_cost_adjustments')
+        .withSchema('app')
+        .where({ id: row.id })
+        .update({ reversed_at: new Date() });
+    }
   }
 
   /* ------------------------------ helpers --------------------------- */
@@ -1172,6 +1499,7 @@ export class PurchaseInvoicesService {
       dueDate: string;
       notes?: string;
       declaredTotal?: number;
+      fx?: InvoiceFx | null;
     },
     prepared: {
       lines: PreparedInvoiceLine[];
@@ -1183,7 +1511,11 @@ export class PurchaseInvoicesService {
   ): Promise<string> {
     try {
       return await this.repository.transaction(async (trx) => {
-        const number = await this.numbers.next(trx, 'invoice');
+        const number = await this.numbers.next(
+          trx,
+          'invoice',
+          prepared.branchId,
+        );
         const invoice = await this.repository.insert(trx, {
           invoice_number: number,
           supplier_id: header.supplier.id,
@@ -1199,6 +1531,11 @@ export class PurchaseInvoicesService {
             header.declaredTotal !== undefined
               ? new Decimal(header.declaredTotal).toFixed(4)
               : null,
+          currency_code: header.fx?.currency_code ?? null,
+          exchange_rate: header.fx?.exchange_rate ?? null,
+          exchange_rate_date: header.fx?.exchange_rate_date ?? null,
+          exchange_rate_stale: header.fx?.stale ?? false,
+          original_declared_total: header.fx?.original_declared_total ?? null,
           ...this.totals(prepared.lines),
           created_by: actorUserId,
         });
@@ -1403,10 +1740,26 @@ export class PurchaseInvoicesService {
       const rate = group
         ? (rates.get(group) ?? new Decimal(0))
         : new Decimal(0);
-      /* a goods line always takes the receipt price: no price variance */
+      /*
+       * P2: a goods line takes the receipt cost unless the supplier invoice
+       * states another unit_price (price variance; the match tolerance
+       * decides whether it can be posted).
+       */
       const price = new Decimal(
-        receiptLine ? receiptLine.unit_cost : (line.unit_price ?? 0),
+        receiptLine
+          ? (line.unit_price ?? receiptLine.unit_cost)
+          : (line.unit_price ?? 0),
       );
+      const free = new Decimal(line.free_qty ?? 0);
+
+      if (free.gt(0) && !receiptLine) {
+        throw new UnprocessableEntityException({
+          code: 'FREE_QTY_NEEDS_RECEIPT_LINE',
+          message: 'Free quantity is only for goods lines (receipt_line_id).',
+          line_no: index + 1,
+        });
+      }
+
       const computed = this.tax.line(line.qty, price, rate);
       const variance = receiptLine
         ? price
@@ -1425,6 +1778,7 @@ export class PurchaseInvoicesService {
         description: line.description?.trim() || null,
         uom_id: receiptLine?.uom_id ?? null,
         qty: new Decimal(line.qty).toFixed(4),
+        free_qty: free.toFixed(4),
         unit_price: price.toFixed(4),
         tax_group_code: group,
         tax_rate: rate.toFixed(4),
@@ -1437,6 +1791,104 @@ export class PurchaseInvoicesService {
     }
 
     return { lines: prepared, branchId, orderId, orderIds: [...orderIds] };
+  }
+
+  /*
+   * BR-PUR-13 — a foreign-currency invoice: the service lines and the
+   * declared total are converted once into the currency of the book at
+   * the rate (given, or from the FX table of the invoice date). Goods
+   * lines already carry the receipt cost in the book currency.
+   */
+  private async applyForeignCurrency(
+    lines: PreparedInvoiceLine[],
+    branchId: string,
+    currencyCode: string | undefined,
+    exchangeRate: number | undefined,
+    invoiceDate: string,
+    declaredTotal: number | undefined,
+  ): Promise<{
+    lines: PreparedInvoiceLine[];
+    declared: number | undefined;
+    fx: InvoiceFx | null;
+  }> {
+    const currency = currencyCode?.trim().toUpperCase();
+    const branch = await this.repository
+      .db('branches')
+      .withSchema('app')
+      .select('currency_code')
+      .where({ id: branchId })
+      .first<{ currency_code: string | null } | undefined>();
+    const bookCurrency = (branch?.currency_code ?? 'JOD').toUpperCase();
+
+    if (!currency || currency === bookCurrency) {
+      return { lines, declared: declaredTotal, fx: null };
+    }
+
+    let rate: Decimal;
+    let rateDate = invoiceDate.slice(0, 10);
+    let stale = false;
+
+    if (exchangeRate !== undefined) {
+      rate = new Decimal(exchangeRate);
+    } else {
+      const resolved = await this.fxRates.resolve(
+        this.repository.db,
+        currency,
+        bookCurrency,
+        rateDate,
+      );
+
+      if (!resolved) {
+        throw new UnprocessableEntityException({
+          code: 'FX_RATE_MISSING',
+          message: `There is no ${currency}/${bookCurrency} exchange rate on or before ${rateDate}. Enter the rate or add it in the FX table.`,
+          from_currency: currency,
+          to_currency: bookCurrency,
+          date: rateDate,
+        });
+      }
+
+      rate = new Decimal(resolved.rate);
+      rateDate = resolved.rate_date;
+      stale = resolved.is_stale;
+    }
+
+    const converted: PreparedInvoiceLine[] = lines.map((line) => {
+      if (line.receipt_line_id) return line;
+
+      const price = toBookCurrency(line.unit_price, rate);
+      const computed = this.tax.line(
+        line.qty,
+        price,
+        new Decimal(line.tax_rate),
+      );
+
+      return {
+        ...line,
+        unit_price: price.toFixed(4),
+        net_amount: computed.net.toFixed(4),
+        tax_amount: computed.tax.toFixed(4),
+        line_total: computed.total.toFixed(4),
+      };
+    });
+
+    return {
+      lines: converted,
+      declared:
+        declaredTotal !== undefined
+          ? toBookCurrency(declaredTotal, rate).toNumber()
+          : undefined,
+      fx: {
+        currency_code: currency,
+        exchange_rate: rate.toFixed(8),
+        exchange_rate_date: rateDate,
+        stale,
+        original_declared_total:
+          declaredTotal !== undefined
+            ? new Decimal(declaredTotal).toFixed(4)
+            : null,
+      },
+    };
   }
 
   private noLines(): UnprocessableEntityException {

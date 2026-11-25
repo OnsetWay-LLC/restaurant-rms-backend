@@ -70,8 +70,8 @@ export class CreateLandedCostDto {
   @IsUUID()
   counter_account_id!: string;
 
-  @IsIn(['value', 'qty'])
-  allocation_method!: 'value' | 'qty';
+  @IsIn(['value', 'qty', 'weight'])
+  allocation_method!: 'value' | 'qty' | 'weight';
 
   /* WITHOUT tax */
   @IsNumber({ maxDecimalPlaces: 4, allowNaN: false, allowInfinity: false })
@@ -110,8 +110,8 @@ export class UpdateLandedCostDto {
   counter_account_id?: string;
 
   @IsOptional()
-  @IsIn(['value', 'qty'])
-  allocation_method?: 'value' | 'qty';
+  @IsIn(['value', 'qty', 'weight'])
+  allocation_method?: 'value' | 'qty' | 'weight';
 
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 4, allowNaN: false, allowInfinity: false })

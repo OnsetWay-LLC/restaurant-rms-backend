@@ -10,7 +10,9 @@ export type StockMovementType =
   | 'adjustment'
   | 'waste'
   | 'count'
-  | 'production';
+  | 'production'
+  /* a return to the supplier; posted by the purchase return only */
+  | 'supplier_return';
 
 /*
  * Phase 1: types accepted by POST /inventory/movements.
@@ -38,7 +40,10 @@ export const STOCK_MOVEMENT_TYPES: StockMovementType[] = [
    * in). Posted by the recipes module only.
    */
   'production',
+  'supplier_return',
 ];
+
+export type ReceiveKind = 'opening' | 'supplier' | 'transfer' | 'adjustment';
 
 export interface StockMovement {
   id: string;
@@ -79,6 +84,13 @@ export interface StockMovement {
    * Phase 3d — supplier of a receipt.
    */
   supplier_id: string | null;
+
+  /*
+   * Read-only, added to the list: where the stock came from
+   * (opening | supplier | transfer | adjustment) and the supplier name.
+   */
+  receive_kind?: ReceiveKind | null;
+  supplier_name?: string | null;
 
   /*
    * WHS — shelf (NULL = stock from before shelves, "unassigned").

@@ -23,6 +23,7 @@ import { PermissionGuard } from '../../../auth/guards/permission.guard';
 import { CreatePurchaseOrderDto } from './dto/create-purchase-order.dto';
 import { ListPurchaseOrdersQueryDto } from './dto/list-purchase-orders-query.dto';
 import { PurchaseReasonDto } from './dto/purchase-reason.dto';
+import { SubmitPurchaseOrderDto } from './dto/submit-purchase-order.dto';
 import { UpdatePurchaseOrderDto } from './dto/update-purchase-order.dto';
 import { PurchaseOrdersService } from './purchase-orders.service';
 import type {
@@ -96,8 +97,14 @@ export class PurchaseOrdersController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUserContext,
     @CurrentDataScope() scope: DataScope,
+    @Body() dto: SubmitPurchaseOrderDto,
   ): Promise<PurchaseOrderView> {
-    return this.orders.submit(id, user.claims.sub, scope);
+    return this.orders.submit(
+      id,
+      user.claims.sub,
+      scope,
+      dto.confirm_below_moq ?? false,
+    );
   }
 
   @Post(':id/actions/send')

@@ -15,6 +15,7 @@ import type {
 } from './menu-combos.types';
 import { MenuConfigRepository } from './menu-config.repository';
 import type { SalesChannel } from './menu-config.types';
+import { soldOnChannel } from './menu-extras.helpers';
 import { MenuLocaleService } from './menu-locale.service';
 import { MenuModifiersService } from './menu-modifiers.service';
 import {
@@ -71,7 +72,13 @@ export class MenuBranchService {
     const now = await this.configRepository.localNow(
       branch.timezone_code ?? 'UTC',
     );
-    const items = await this.combosRepository.listBranchItems(branchId, false);
+    /*
+     * An item whose channels do not include this one is not on the menu
+     * (like an archived item, not "unavailable").
+     */
+    const items = (
+      await this.combosRepository.listBranchItems(branchId, false)
+    ).filter((item) => soldOnChannel(item, channel));
     const ids = items.map((item) => item.id);
     const prices = await this.pricingService.resolvePrices(
       items,
@@ -120,6 +127,9 @@ export class MenuBranchService {
                   price_delta: option.price_delta,
                   is_default: option.is_default,
                   sort_order: option.sort_order,
+                  layer_art: option.layer_art ?? null,
+                  layer_count: option.layer_count ?? null,
+                  layer_image_url: option.layer_image_url ?? null,
                 })),
             },
           ];
@@ -159,6 +169,8 @@ export class MenuBranchService {
         sort_order: item.sort_order,
         is_featured: item.is_featured,
         badge_label: item.badge_label,
+        badge_labels: item.badge_labels ?? {},
+        builder: item.builder ?? null,
         has_image: item.has_image,
         image_url: item.image_url,
         is_open_price: item.is_open_price,
@@ -287,10 +299,12 @@ export class MenuBranchService {
     items: Map<string, MenuEntry>,
     includeUnavailable: boolean,
   ): Promise<BranchMenuCombo[]> {
-    const combos = await this.combosRepository.listCombos({
-      status: 'active',
-      branch_id: branch.id,
-    });
+    const combos = (
+      await this.combosRepository.listCombos({
+        status: 'active',
+        branch_id: branch.id,
+      })
+    ).filter((combo) => soldOnChannel(combo, channel));
     const ids = combos.map((combo) => combo.id);
     const prices = await this.pricingService.resolvePrices(
       combos,
@@ -392,6 +406,7 @@ export class MenuBranchService {
         sort_order: combo.sort_order,
         is_featured: combo.is_featured,
         badge_label: combo.badge_label,
+        badge_labels: combo.badge_labels ?? {},
         available: reason === null,
         unavailable_reason: reason,
         slots: comboSlots,

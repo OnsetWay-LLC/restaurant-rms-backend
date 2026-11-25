@@ -6,10 +6,13 @@ import {
   IsBoolean,
   IsIn,
   IsNotEmpty,
+  IsNumber,
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
+  Min,
   ValidateNested,
 } from 'class-validator';
 
@@ -50,6 +53,22 @@ export class ApprovalLevelDto {
   @ArrayMaxSize(50)
   @IsUUID('all', { each: true })
   user_ids?: string[];
+
+  /*
+   * FR-TRF-004 — value tier: the level applies when
+   * min_amount <= document amount < max_amount (omit = no limit).
+   */
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @Min(0)
+  @Max(999999999999)
+  min_amount?: number | null;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @Min(0)
+  @Max(999999999999)
+  max_amount?: number | null;
 }
 
 /*

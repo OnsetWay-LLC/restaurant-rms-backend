@@ -1,3 +1,4 @@
+import type { SalesChannel } from './menu-config.types';
 import type { Allergen, ItemStatus, Translations } from './menu.types';
 
 export interface Combo {
@@ -24,6 +25,8 @@ export interface Combo {
   sort_order: number;
   is_featured: boolean;
   badge_label: string | null;
+  badge_labels: Translations;
+  channels: SalesChannel[];
   archived_at: Date | null;
   created_by: string | null;
   updated_by: string | null;
@@ -75,6 +78,9 @@ export interface BranchMenuModifierOption {
   price_delta: string;
   is_default: boolean;
   sort_order: number;
+  layer_art: string | null;
+  layer_count: number | null;
+  layer_image_url: string | null;
 }
 
 export interface BranchMenuModifierGroup {
@@ -100,6 +106,8 @@ export interface BranchMenuItem {
   sort_order: number;
   is_featured: boolean;
   badge_label: string | null;
+  badge_labels: Translations;
+  builder: string | null;
   has_image: boolean;
   image_url: string | null;
   is_open_price: boolean;
@@ -149,6 +157,7 @@ export interface BranchMenuCombo {
   sort_order: number;
   is_featured: boolean;
   badge_label: string | null;
+  badge_labels: Translations;
   available: boolean;
   unavailable_reason: string | null;
   slots: {

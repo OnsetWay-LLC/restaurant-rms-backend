@@ -40,6 +40,22 @@ export class RecipeAvailabilityRepository {
     );
   }
 
+  /* the menu item's own name (when no branch check carries it) */
+  async menuItemNames(
+    db: Db,
+    menuItemId: string,
+  ): Promise<{ name: string; names: Record<string, string> } | null> {
+    const row: unknown = await db
+      .from(`${S}.mnu_items`)
+      .select('name', 'names')
+      .where({ id: menuItemId })
+      .first();
+    const found = row as
+      { name: string | null; names: Record<string, string> | null } | undefined;
+
+    return found ? { name: found.name ?? '', names: found.names ?? {} } : null;
+  }
+
   /*
    * Active menu recipes with an approved version (head office and branch
    * copies), optionally for one menu item.
@@ -52,6 +68,8 @@ export class RecipeAvailabilityRepository {
       .select(
         'r.id',
         'r.name',
+        'r.names as recipe_names',
+        'mi.names as menu_item_names',
         'r.menu_item_id',
         'r.branch_id',
         'r.current_version_id',

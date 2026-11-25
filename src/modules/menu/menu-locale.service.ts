@@ -271,6 +271,7 @@ export class MenuLocaleService {
       'mnu_modifier_options',
       'mnu_combos',
       'mnu_combo_slots',
+      'rcp_recipes',
     ]) {
       await db.raw(
         `UPDATE ${S}.${table}
@@ -282,6 +283,9 @@ export class MenuLocaleService {
 
     for (const table of ['mnu_items', 'mnu_combos']) {
       await db.raw(`UPDATE ${S}.${table} SET description = descriptions->>?`, [
+        primary,
+      ]);
+      await db.raw(`UPDATE ${S}.${table} SET badge_label = badge_labels->>?`, [
         primary,
       ]);
     }
@@ -301,6 +305,7 @@ export class MenuLocaleService {
       ['modifier_options', 'mnu_modifier_options'],
       ['combos', 'mnu_combos'],
       ['combo_slots', 'mnu_combo_slots'],
+      ['recipes', 'rcp_recipes'],
     ]) {
       const rows: unknown = await this.knex
         .from(`${S}.${table}`)

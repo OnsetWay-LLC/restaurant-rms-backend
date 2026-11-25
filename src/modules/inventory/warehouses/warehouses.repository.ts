@@ -51,6 +51,7 @@ export class WarehousesRepository {
         restaurant_profile_id: restaurantProfileId,
         is_system: false,
       })
+      .whereNot('warehouse_type', 'store')
       .whereNull('archived_at')
       .count<{ count: string }[]>('* as count');
 

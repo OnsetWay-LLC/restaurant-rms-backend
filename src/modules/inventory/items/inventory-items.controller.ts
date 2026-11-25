@@ -11,7 +11,9 @@ import {
   UseGuards,
 } from '@nestjs/common';
 
+import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
 import type { DataScope } from '../../../auth/authorization/data-scope';
+import { CurrentUser } from '../../../auth/decorators/current-user.decorator';
 import { CurrentDataScope } from '../../../auth/decorators/data-scope.decorator';
 import { RequirePermission } from '../../../auth/decorators/require-permission.decorator';
 import { PermissionGuard } from '../../../auth/guards/permission.guard';
@@ -61,8 +63,11 @@ export class InventoryItemsController {
   @RequirePermission('inv.item.configure', {
     scope: 'tenant',
   })
-  createItem(@Body() dto: CreateInventoryItemDto): Promise<InventoryItem> {
-    return this.inventoryItemsService.createItem(dto);
+  createItem(
+    @Body() dto: CreateInventoryItemDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<InventoryItem> {
+    return this.inventoryItemsService.createItem(dto, user);
   }
 
   @Patch(':id')
@@ -72,8 +77,9 @@ export class InventoryItemsController {
   updateItem(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateInventoryItemDto,
+    @CurrentUser() user: AuthenticatedUserContext,
   ): Promise<InventoryItem> {
-    return this.inventoryItemsService.updateItem(id, dto);
+    return this.inventoryItemsService.updateItem(id, dto, user);
   }
 
   @Patch(':id/costing-method')
