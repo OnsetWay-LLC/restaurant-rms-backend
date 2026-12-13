@@ -130,6 +130,11 @@ export interface TransferLineView extends TransferLine {
   item_sku: string;
   item_name: string;
   base_uom_id: string;
+  /* A9: unit codes/names so the screen does not show "base unit" */
+  base_uom_code: string | null;
+  base_uom_name: string | null;
+  uom_entered_code: string | null;
+  uom_entered_name: string | null;
   batch_no: string | null;
   from_location_code: string | null;
 

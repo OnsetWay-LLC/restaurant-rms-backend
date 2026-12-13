@@ -10,6 +10,10 @@ import type { Knex } from 'knex';
 import { DatabaseService } from '../../database/database.service';
 import type { BranchMenuItem } from '../menu/menu-combos.types';
 import type { SalesChannel } from '../menu/menu-config.types';
+import { MenuBuilderService } from '../menu/menu-builder.service';
+import { MenuMealService } from '../menu/menu-meal.service';
+import { TaxEngineService } from '../tax/tax-engine.service';
+import type { ComputeTaxDto } from '../tax/dto/compute.dto';
 import { PromotionsService } from '../promotions/promotions.service';
 import type { CartLineInput } from '../promotions/promotions.service';
 
@@ -67,6 +71,9 @@ export class DrcCartService {
     private readonly settings: DrcSettingsService,
     private readonly coverage: DrcCoverageService,
     private readonly promotions: PromotionsService,
+    private readonly builders: MenuBuilderService,
+    private readonly meals: MenuMealService,
+    private readonly taxEngine: TaxEngineService,
   ) {}
 
   private db(): Knex {
@@ -245,6 +252,49 @@ export class DrcCartService {
       branch.id,
       this.channelOf(cart.order_type),
     );
+    /* E8: a meal is ONE cart line; it is checked now and re-priced at every quote */
+    if (dto.combo_id !== undefined) {
+      const meal = this.meals.resolve(menu, {
+        combo_id: dto.combo_id,
+        quantity: dto.quantity,
+        combo: dto.combo,
+      });
+      const selection = JSON.stringify(dto.combo);
+      const sameMeal = (await this.lines(cart.id)).find(
+        (line) =>
+          line.combo_id === dto.combo_id &&
+          JSON.stringify(line.combo_selection ?? null) === selection &&
+          (line.notes ?? '') === (dto.notes ?? ''),
+      );
+
+      if (sameMeal) {
+        await this.db()('drc_cart_lines')
+          .withSchema(APP)
+          .where({ id: sameMeal.id })
+          .update({
+            quantity: new Decimal(sameMeal.quantity)
+              .plus(dto.quantity)
+              .toFixed(3),
+          });
+      } else {
+        await this.db()('drc_cart_lines')
+          .withSchema(APP)
+          .insert({
+            cart_id: cart.id,
+            item_id: meal.components[0].item.id,
+            quantity: qty(dto.quantity),
+            modifiers: '[]',
+            combo_id: dto.combo_id,
+            combo_selection: selection,
+            notes: dto.notes ?? null,
+          });
+      }
+
+      await this.touch(cart.id);
+
+      return this.viewOf(cart, session);
+    }
+
     const item = findItem(menu.categories, dto.item_id);
 
     if (!item) {
@@ -258,6 +308,9 @@ export class DrcCartService {
     const issues: QuoteIssue[] = [];
 
     this.checkItem(item, dto.modifiers ?? [], issues, undefined);
+
+    /* E3: validates the picks now (422 MNU_BUILDER_INVALID); stored as the selection */
+    await this.builders.resolve(branch.id, item, dto.builder);
 
     if (issues.length > 0) {
       throw new UnprocessableEntityException({
@@ -273,6 +326,8 @@ export class DrcCartService {
         line.item_id === dto.item_id &&
         JSON.stringify(sortedModifiers(line.modifiers)) ===
           JSON.stringify(modifiers) &&
+        JSON.stringify(line.builder ?? null) ===
+          JSON.stringify(dto.builder ?? null) &&
         (line.notes ?? '') === (dto.notes ?? ''),
     );
 
@@ -304,6 +359,7 @@ export class DrcCartService {
           item_id: dto.item_id,
           quantity: qty(dto.quantity),
           modifiers: JSON.stringify(modifiers),
+          builder: dto.builder ? JSON.stringify(dto.builder) : null,
           notes: dto.notes ?? null,
         });
     }
@@ -492,6 +548,21 @@ export class DrcCartService {
 
   /* ---------------- the quote ---------------- */
 
+  /*
+   * D19: delivery.eta_minutes is the DRIVE time only (the zone's setting).
+   * estimate.from = preparation time, estimate.to = preparation + drive
+   * (pickup / dine-in: both equal the preparation time).
+   */
+  private estimateOf(
+    prep: number,
+    delivery: Quote['delivery'],
+  ): Quote['estimate'] {
+    return {
+      from_minutes: prep,
+      to_minutes: prep + (delivery?.eta_minutes ?? 0),
+    };
+  }
+
   async quote(cart: CartRow, session: DrcSessionContext): Promise<Quote> {
     const issues: QuoteIssue[] = [];
     const warnings: string[] = [];
@@ -506,6 +577,11 @@ export class DrcCartService {
       discount_total: money(0),
       delivery_fee: money(0),
       delivery_fee_discount: money(0),
+      service_charge: money(0),
+      sales_tax: money(0),
+      special_tax: money(0),
+      price_includes_tax: false,
+      tax_breakdown: [],
       total: money(0),
       applied_promotions: [],
       coupon: null,
@@ -561,6 +637,78 @@ export class DrcCartService {
     let subtotal = new Decimal(0);
 
     for (const row of rows) {
+      /* E8: a meal line */
+      if (row.combo_id) {
+        try {
+          const meal = this.meals.resolve(menu, {
+            combo_id: row.combo_id,
+            quantity: Number(row.quantity),
+            combo: row.combo_selection as never,
+          });
+          const comboMenu = menu.combos.find((c) => c.id === row.combo_id);
+          const unit = new Decimal(meal.price.unit_price);
+          const total = new Decimal(meal.price.line_price);
+
+          subtotal = subtotal.plus(total);
+
+          for (const a of comboMenu?.allergens ?? []) allergens.add(String(a));
+
+          lines.push({
+            line_id: row.id,
+            item_id: meal.components[0].item.id,
+            name: meal.combo.name,
+            names: meal.combo.names as Record<string, string>,
+            quantity: qty(row.quantity),
+            unit_price: money(unit),
+            modifiers_total: money(0),
+            line_total: money(total),
+            modifiers: [],
+            notes: row.notes,
+            builder: null,
+            builder_extra: '0.0000',
+            meal: meal.snapshot,
+            meal_selection: row.combo_selection,
+            meal_components: meal.components.map((c) => ({
+              item_id: c.item.id,
+              name: c.item.name,
+              names: c.item.names,
+              quantity: c.quantity,
+              modifiers: c.modifiers.map((m) => ({
+                group_id: m.group_id,
+                option_id: m.option_id,
+                name: m.name,
+                price_delta: '0.0000',
+              })),
+            })),
+            image_url: comboMenu?.image_url ?? null,
+            allergens: (comboMenu?.allergens ?? []).map(String),
+            available: true,
+          });
+          engineLines.push({
+            line_no: lines.length,
+            menu_item_id: meal.components[0].item.id,
+            category_id: comboMenu?.category_id ?? undefined,
+            quantity: qty(row.quantity),
+            unit_price: money(unit),
+            modifiers_total: money(0),
+          });
+        } catch (error) {
+          const body = (
+            error as { getResponse?: () => Record<string, unknown> }
+          ).getResponse?.();
+
+          issues.push({
+            line_id: row.id,
+            item_id: row.item_id,
+            code: 'MNU_COMBO_INVALID',
+            message: 'This meal is no longer valid.',
+            details: body?.details ?? [],
+          });
+        }
+
+        continue;
+      }
+
       const item = findItem(menu.categories, row.item_id);
 
       if (!item) {
@@ -580,8 +728,31 @@ export class DrcCartService {
         issues,
         row.id,
       );
+      let built: Awaited<ReturnType<MenuBuilderService['resolve']>> = null;
+
+      try {
+        built = await this.builders.resolve(
+          branch.id,
+          item,
+          row.builder ?? undefined,
+        );
+      } catch (error) {
+        const body = (
+          error as { getResponse?: () => Record<string, unknown> }
+        ).getResponse?.();
+
+        issues.push({
+          line_id: row.id,
+          item_id: item.id,
+          code: 'MNU_BUILDER_INVALID',
+          message: `${item.name}: the "build your order" selection is no longer valid.`,
+          details: body?.details ?? [],
+        });
+      }
+
       const unit = new Decimal(item.price ?? 0);
-      const lineTotal = unit.plus(mods).times(row.quantity);
+      const modsWithBuilder = new Decimal(mods).plus(built?.extra ?? 0);
+      const lineTotal = unit.plus(modsWithBuilder).times(row.quantity);
 
       subtotal = subtotal.plus(lineTotal);
 
@@ -594,10 +765,12 @@ export class DrcCartService {
         names: item.names,
         quantity: qty(row.quantity),
         unit_price: money(unit),
-        modifiers_total: money(mods),
+        modifiers_total: money(modsWithBuilder),
         line_total: money(lineTotal),
         modifiers: picked,
         notes: row.notes,
+        builder: built?.snapshot ?? null,
+        builder_extra: built?.extra ?? '0.0000',
         image_url: item.image_url,
         allergens: item.allergens.map(String),
         available: issues.length === before,
@@ -608,7 +781,7 @@ export class DrcCartService {
         category_id: categoryOf.get(item.id),
         quantity: qty(row.quantity),
         unit_price: money(unit),
-        modifiers_total: money(mods),
+        modifiers_total: money(modsWithBuilder),
       });
     }
 
@@ -663,6 +836,8 @@ export class DrcCartService {
         modifiers_total: money(0),
         line_total: money(comboTotal),
         modifiers: [],
+        builder: null,
+        builder_extra: '0.0000',
         notes: row.notes,
         image_url: combo.image_url,
         allergens: combo.allergens.map(String),
@@ -798,7 +973,15 @@ export class DrcCartService {
     if (discount.greaterThan(subtotal)) discount = subtotal;
 
     const feeNet = Decimal.max(deliveryFee.minus(feeDiscount), 0);
-    const total = subtotal.minus(discount).plus(feeNet);
+    const taxed = await this.taxOf(
+      branch.id,
+      cart.order_type,
+      lines,
+      subtotal,
+      discount,
+      warnings,
+    );
+    const total = (taxed ? taxed.grand : subtotal.minus(discount)).plus(feeNet);
     const cod = this.codOption(settings, total, lines.length > 0);
 
     const quote: Quote = {
@@ -812,11 +995,17 @@ export class DrcCartService {
       discount_total: money(discount),
       delivery_fee: money(deliveryFee),
       delivery_fee_discount: money(feeDiscount),
+      service_charge: money(taxed?.service ?? 0),
+      sales_tax: money(taxed?.sales ?? 0),
+      special_tax: money(taxed?.special ?? 0),
+      price_includes_tax: taxed?.inclusive ?? false,
+      tax_breakdown: taxed?.breakdown ?? [],
       total: money(total),
       applied_promotions: applied,
       coupon,
       delivery,
       needs_address: needsAddress,
+      estimate: this.estimateOf(settings.min_prep_minutes, delivery),
       allergens: [...allergens].sort(),
       payment_options: {
         cod,
@@ -847,6 +1036,71 @@ export class DrcCartService {
     );
 
     return quote;
+  }
+
+  /*
+   * T2: the tax engine prices the cart as a preview (nothing is logged). The
+   * order discount is spread over the lines by their share. A tax set-up
+   * problem must not stop ordering: it adds a warning and the old total stays.
+   */
+  private async taxOf(
+    branchId: string,
+    orderType: CustomerOrderType,
+    lines: QuoteLine[],
+    subtotal: Decimal,
+    discount: Decimal,
+    warnings: string[],
+  ) {
+    if (lines.length === 0 || subtotal.lessThanOrEqualTo(0)) return null;
+
+    let left = discount;
+    const request = {
+      branch_id: branchId,
+      channel: POS_TYPE_OF[orderType],
+      lines: lines.map((l, i) => {
+        const gross = new Decimal(l.unit_price)
+          .plus(l.modifiers_total)
+          .times(l.quantity);
+        const share =
+          i === lines.length - 1
+            ? left
+            : discount.times(gross).div(subtotal).toDecimalPlaces(3);
+
+        left = left.minus(share);
+
+        return {
+          line_no: i + 1,
+          item_id: l.item_id,
+          quantity: Number(l.quantity),
+          unit_price: Number(
+            new Decimal(l.unit_price).plus(l.modifiers_total).toFixed(3),
+          ),
+          discount_amount: Number(share.toFixed(3)),
+        };
+      }),
+    } as ComputeTaxDto;
+
+    try {
+      const r = await this.taxEngine.compute(request, null, { preview: true });
+
+      return {
+        grand: new Decimal(r.totals.grand_total),
+        service: new Decimal(r.totals.service_charge),
+        sales: new Decimal(r.totals.sales_tax),
+        special: new Decimal(r.totals.special_tax),
+        inclusive: r.price_includes_tax,
+        breakdown: r.breakdown.map((b) => ({
+          tax_type: String(b.tax_type),
+          rate: String(b.rate),
+          base: money(b.base),
+          amount: money(b.amount),
+        })),
+      };
+    } catch (error) {
+      warnings.push(`TAX_UNAVAILABLE: ${errorMessage(error)}`);
+
+      return null;
+    }
   }
 
   /* BR-DRC-06: cash on delivery with a per-branch cap */

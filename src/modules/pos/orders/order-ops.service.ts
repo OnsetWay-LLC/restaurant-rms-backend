@@ -199,6 +199,20 @@ export class OrderOpsService {
         removed_by: from.opened_by,
       });
 
+    /* B8: a free-item reward follows its line to the other order */
+    await trx('pos_order_discounts')
+      .withSchema(APP)
+      .where({
+        order_id: from.id,
+        source: 'loyalty_reward',
+        status: 'active',
+      })
+      .whereIn(
+        'line_id',
+        lines.map((l) => l.id),
+      )
+      .update({ order_id: to.id });
+
     return lines.length;
   }
 

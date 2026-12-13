@@ -225,6 +225,7 @@ import { TaxTemplatesService } from './tax-engine/tax-templates.service';
     /* R2_REPORT_COVERAGE: the report hub reuses the report services */
     ReportsService,
     FinancialStatementsService,
+    PartyLedgerService,
     OutputTaxLedgerService,
     TaxReturnsService,
     TaxFilingService,

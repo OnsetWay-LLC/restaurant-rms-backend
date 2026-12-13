@@ -291,7 +291,7 @@ export class PrintJobsQueryDto {
   branch_id!: string;
 
   @IsOptional()
-  @IsIn(['queued', 'printed', 'failed', 'rerouted'])
+  @IsIn(['queued', 'printed', 'failed', 'rerouted', 'simulated'])
   status?: string;
 
   @IsOptional()

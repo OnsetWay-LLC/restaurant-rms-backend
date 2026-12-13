@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 
 import type { DataScope } from '../../../auth/authorization/data-scope';
 import { DatabaseService } from '../../../database/database.service';
+import { MockPaymentGateway } from '../../direct-channels/providers/drc-providers';
 import type {
   ChargeInput,
   ChargeResult,
@@ -27,6 +28,20 @@ function providerToken(providerCode: string, token: string): string {
   if (token === 'tok_declined') return 'pm_card_chargeDeclined';
 
   return token;
+}
+
+/*
+ * D17: with NO payment provider enabled, a development / test run still needs
+ * the online checkout to work: tok_success pays, tok_declined is refused with
+ * card_declined (the built-in mock, no network). Never in production, and a
+ * configured provider is never replaced by it. DRC_DEV_MOCK_GATEWAY=false
+ * turns it off.
+ */
+function devMockAllowed(): boolean {
+  return (
+    process.env.NODE_ENV !== 'production' &&
+    process.env.DRC_DEV_MOCK_GATEWAY !== 'false'
+  );
 }
 
 export interface StartedOnlinePayment {
@@ -66,7 +81,20 @@ export class PayDrcGatewayAdapter implements PaymentGateway {
 
   async charge(input: ChargeInput): Promise<ChargeResult> {
     try {
-      const config = await this.configs.resolveEnabled(null);
+      let config;
+
+      try {
+        config = await this.configs.resolveEnabled(null);
+      } catch (error) {
+        if (!devMockAllowed()) throw error;
+
+        this.logger.warn(
+          'no payment provider is enabled: using the built-in dev mock (tok_success / tok_declined)',
+        );
+
+        return await new MockPaymentGateway().charge(input);
+      }
+
       const view = await this.intents.create(
         {
           amount: input.amount,
@@ -124,6 +152,11 @@ export class PayDrcGatewayAdapter implements PaymentGateway {
   }
 
   async refund(gatewayRef: string, amount: string): Promise<ChargeResult> {
+    /* a payment made through the dev mock has no intent to refund at a provider */
+    if (devMockAllowed() && gatewayRef.startsWith('mock_')) {
+      return new MockPaymentGateway().refund(gatewayRef);
+    }
+
     try {
       const intent = await this.databaseService
         .getConnection()('pay_intents')

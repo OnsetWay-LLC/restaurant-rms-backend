@@ -193,6 +193,7 @@ const DIGITAL_KEYS = [
   'cart_effect',
   'builder',
   'builders',
+  'builder_branches',
   'ordering_enabled',
 ];
 const PRINT_KEYS = [
@@ -566,6 +567,37 @@ function validateDigital(value: unknown): Json {
 
   if (source.builders !== undefined) {
     result.builders = validateBuilders(source.builders);
+  }
+
+  /* E1: null / absent = every branch; a list = only those branches (their existence is checked by the service) */
+  if (source.builder_branches !== undefined) {
+    const list = source.builder_branches;
+
+    if (list === null) {
+      result.builder_branches = null;
+    } else {
+      const uuid =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+      if (
+        !Array.isArray(list) ||
+        list.length > 500 ||
+        !list.every((x) => typeof x === 'string' && uuid.test(x))
+      ) {
+        badRequest(
+          'digital.builder_branches',
+          'digital.builder_branches must be null or a list of branch ids',
+        );
+      }
+
+      if (new Set(list).size !== list.length) {
+        unprocessable('BRANCH_NOT_FOUND', 'Duplicate branch id.', {
+          field: 'digital.builder_branches',
+        });
+      }
+
+      result.builder_branches = list;
+    }
   }
 
   return result;

@@ -9,6 +9,8 @@ import Decimal from 'decimal.js';
 import { assertBranchInScope } from '../../auth/authorization/data-scope';
 import type { DataScope } from '../../auth/authorization/data-scope';
 
+import { DatabaseService } from '../../database/database.service';
+
 import { MenuConfigRepository } from './menu-config.repository';
 import type { MenuBranchRow, PricedKind } from './menu-config.repository';
 import { SALES_CHANNELS } from './menu-config.types';
@@ -80,7 +82,134 @@ export class MenuPricingService {
     private readonly menuRepository: MenuRepository,
     private readonly taxGroupLookup: TaxGroupLookupService,
     private readonly locale: MenuLocaleService,
+    private readonly databaseService: DatabaseService,
   ) {}
+
+  /*
+   * A7: every channel / branch price change is written to a history table
+   * (never fails the change itself).
+   */
+  private async logPrice(input: {
+    itemId: string;
+    channel: string;
+    branchId: string | null;
+    source: 'channel' | 'branch';
+    oldPrice: string | null;
+    newPrice: string | null;
+    userId: string | null;
+  }): Promise<void> {
+    try {
+      const db = this.databaseService.getConnection();
+      let currency: string | null = (await this.locale.settings())
+        .base_currency;
+
+      if (input.branchId) {
+        const branch = await db('branches')
+          .withSchema('app')
+          .where({ id: input.branchId })
+          .select<{ currency_code: string | null }[]>('currency_code')
+          .first();
+
+        currency = branch?.currency_code ?? currency;
+      }
+
+      await db('mnu_price_history').withSchema('app').insert({
+        item_id: input.itemId,
+        channel: input.channel,
+        branch_id: input.branchId,
+        source: input.source,
+        currency_code: currency,
+        old_price: input.oldPrice,
+        new_price: input.newPrice,
+        changed_by: input.userId,
+      });
+    } catch {
+      /* history is best-effort */
+    }
+  }
+
+  async priceHistory(
+    itemId: string,
+    q: {
+      branch_id?: string;
+      channel?: string;
+      from?: string;
+      to?: string;
+      page?: number;
+      limit?: number;
+    },
+    entity: 'item' | 'combo' = 'item',
+  ) {
+    if (entity === 'item') await this.loadItem(itemId);
+
+    for (const value of [q.from, q.to]) {
+      if (value !== undefined && Number.isNaN(Date.parse(value))) {
+        throw new BadRequestException({
+          code: 'VALIDATION_FAILED',
+          message: 'from and to must be valid dates.',
+        });
+      }
+    }
+
+    if (q.channel !== undefined) assertChannel(q.channel);
+
+    const page = q.page && q.page > 0 ? q.page : 1;
+    const limit = q.limit && q.limit > 0 ? Math.min(q.limit, 200) : 20;
+    const build = () => {
+      const query = this.databaseService
+        .getConnection()('mnu_price_history as h')
+        .withSchema('app')
+        .leftJoin('branches as b', 'b.id', 'h.branch_id')
+        .leftJoin('sec_users as u', 'u.id', 'h.changed_by')
+        .where('h.item_id', itemId)
+        .where('h.entity_type', entity);
+
+      if (q.branch_id) void query.where('h.branch_id', q.branch_id);
+      if (q.channel) void query.where('h.channel', q.channel);
+      if (q.from) void query.where('h.changed_at', '>=', q.from);
+      if (q.to) void query.where('h.changed_at', '<=', q.to);
+
+      return query;
+    };
+    const rows = await build()
+      .select(
+        'h.channel',
+        'h.branch_id',
+        'b.name as branch_name',
+        'h.currency_code',
+        'h.old_price',
+        'h.new_price',
+        'h.source',
+        'h.changed_by',
+        'u.full_name as changed_by_name',
+        'h.changed_at',
+      )
+      .orderBy('h.changed_at', 'desc')
+      .limit(limit)
+      .offset((page - 1) * limit);
+    const total = await build()
+      .count<{ count: string }[]>({ count: '*' })
+      .first();
+
+    return {
+      items: rows.map((r: Record<string, unknown>) => ({
+        channel: r.channel,
+        branch_id: r.branch_id ?? null,
+        branch_name: r.branch_name ?? null,
+        currency_code: r.currency_code,
+        old_price: r.old_price,
+        new_price: r.new_price,
+        source: r.source,
+        changed_by: r.changed_by
+          ? { id: r.changed_by, name: r.changed_by_name ?? null }
+          : null,
+        changed_at: r.changed_at,
+      })),
+      total: Number(total?.count ?? 0),
+      page,
+      limit,
+    };
+  }
 
   async prices(itemId: string): Promise<ItemPrices> {
     const item = await this.loadItem(itemId);
@@ -117,12 +246,26 @@ export class MenuPricingService {
     const item = await this.loadItem(itemId);
 
     this.assertFixedPrice(item);
+
+    const before = (await this.prices(itemId)).channels.find(
+      (row) => row.channel === channel,
+    );
+
     await this.repository.upsertChannelPrice(
       itemId,
       channel,
       new Decimal(price).toFixed(4),
       actorUserId,
     );
+    await this.logPrice({
+      itemId,
+      channel,
+      branchId: null,
+      source: 'channel',
+      oldPrice: before?.price ?? null,
+      newPrice: new Decimal(price).toFixed(4),
+      userId: actorUserId,
+    });
 
     return this.prices(itemId);
   }
@@ -135,12 +278,26 @@ export class MenuPricingService {
 
     await this.loadItem(itemId);
 
+    const before = (await this.prices(itemId)).channels.find(
+      (row) => row.channel === channel,
+    );
+
     if ((await this.repository.deleteChannelPrice(itemId, channel)) === 0) {
       throw new NotFoundException({
         code: 'PRICE_NOT_FOUND',
         message: 'The item has no price for this channel.',
       });
     }
+
+    await this.logPrice({
+      itemId,
+      channel,
+      branchId: null,
+      source: 'channel',
+      oldPrice: before?.price ?? null,
+      newPrice: null,
+      userId: null,
+    });
 
     return this.prices(itemId);
   }
@@ -163,6 +320,11 @@ export class MenuPricingService {
     assertBranchInScope(scope, branchId);
     this.assertFixedPrice(item);
     await this.assertBranch(item, branchId);
+
+    const before = (await this.prices(itemId)).branch_overrides.find(
+      (row) => row.branch_id === branchId && row.channel === channel,
+    );
+
     await this.repository.upsertBranchPrice(
       itemId,
       branchId,
@@ -170,6 +332,15 @@ export class MenuPricingService {
       new Decimal(price).toFixed(4),
       actorUserId,
     );
+    await this.logPrice({
+      itemId,
+      channel,
+      branchId,
+      source: 'branch',
+      oldPrice: before?.price ?? null,
+      newPrice: new Decimal(price).toFixed(4),
+      userId: actorUserId,
+    });
 
     return this.prices(itemId);
   }
@@ -185,6 +356,10 @@ export class MenuPricingService {
     await this.loadItem(itemId);
     assertBranchInScope(scope, branchId);
 
+    const before = (await this.prices(itemId)).branch_overrides.find(
+      (row) => row.branch_id === branchId && row.channel === channel,
+    );
+
     if (
       (await this.repository.deleteBranchPrice(itemId, branchId, channel)) === 0
     ) {
@@ -194,7 +369,45 @@ export class MenuPricingService {
       });
     }
 
+    await this.logPrice({
+      itemId,
+      channel,
+      branchId,
+      source: 'branch',
+      oldPrice: before?.price ?? null,
+      newPrice: null,
+      userId: null,
+    });
+
     return this.prices(itemId);
+  }
+
+  /* B18: the price of a combo in a branch on a channel */
+  async comboEffectivePrice(
+    combo: { id: string; base_price: string },
+    branchId: string,
+    channelParam: string,
+  ): Promise<EffectivePrice> {
+    const channel = assertChannel(channelParam);
+    const branch = await this.repository.findBranch(branchId);
+
+    if (!branch) {
+      throw new NotFoundException({
+        code: 'BRANCH_NOT_FOUND',
+        message: 'Branch was not found.',
+      });
+    }
+
+    assertChannelEnabled(branch, channel);
+
+    const [result] = await this.resolvePrices(
+      [{ id: combo.id, base_price: combo.base_price }],
+      branch,
+      channel,
+      'combo',
+    );
+
+    return result;
   }
 
   async effectivePrice(

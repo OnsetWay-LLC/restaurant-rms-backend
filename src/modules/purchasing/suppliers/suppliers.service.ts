@@ -266,6 +266,59 @@ export class SuppliersService {
     });
   }
 
+  /*
+   * POST /purchasing/suppliers/:id/restore (A11). Archived → active again.
+   * Its supply links, removed at archive time, are NOT brought back.
+   */
+  async restoreSupplier(
+    id: string,
+    actorUserId: string,
+  ): Promise<SupplierView> {
+    await this.suppliersRepository.transaction(async (trx) => {
+      const supplier = await this.suppliersRepository.lockById(trx, id);
+
+      if (!supplier) {
+        throw this.supplierNotFound();
+      }
+
+      if (!supplier.archived_at) {
+        throw new ConflictException({
+          code: 'NOT_ARCHIVED',
+          message: 'This supplier is not archived.',
+        });
+      }
+
+      if (await this.suppliersRepository.findLiveClash(supplier)) {
+        throw new ConflictException({
+          code: 'CODE_TAKEN',
+          message:
+            'An active supplier with the same name or tax number already exists.',
+        });
+      }
+
+      try {
+        await this.suppliersRepository.update(trx, id, {
+          status: 'active',
+          archived_at: null,
+          updated_at: trx.fn.now(),
+          updated_by: actorUserId,
+        });
+      } catch (error) {
+        if (hasPostgresCode(error, '23505')) {
+          throw new ConflictException({
+            code: 'CODE_TAKEN',
+            message:
+              'An active supplier with the same name or tax number already exists.',
+          });
+        }
+
+        throw error;
+      }
+    });
+
+    return this.getSupplier(id);
+  }
+
   private mapUniqueError(error: unknown): unknown {
     if (
       hasPostgresCode(error, '23505') &&

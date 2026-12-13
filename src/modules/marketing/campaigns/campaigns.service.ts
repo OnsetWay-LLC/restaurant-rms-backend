@@ -5,6 +5,8 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+
 import Decimal from 'decimal.js';
 import type { Knex } from 'knex';
 
@@ -27,6 +29,8 @@ import {
   bucketOf,
   buildVars,
   fillTemplateUrl,
+  isE164,
+  isEmail,
   messageCost,
   randomToken,
   rowsOf,
@@ -332,6 +336,29 @@ export class CampaignsService {
     return this.get(id);
   }
 
+  /*
+   * B23: a second person approves a draft campaign before it is scheduled.
+   * Schedule and launch are refused until a campaign is approved.
+   * The approver cannot be the person who created the campaign.
+   */
+  async approve(id: string, userId: string) {
+    const campaign = await this.get(id);
+
+    if (campaign.created_by === userId) {
+      throw new UnprocessableEntityException({
+        code: 'MKT_APPROVER_SAME_AS_CREATOR',
+        message: 'The campaign must be approved by someone else.',
+      });
+    }
+
+    await this.db()('mkt_campaigns')
+      .withSchema(APP)
+      .where({ id })
+      .update({ approved_by: userId, approved_at: new Date() });
+
+    return this.get(id);
+  }
+
   async remove(id: string): Promise<void> {
     const c = await this.get(id);
 
@@ -433,6 +460,93 @@ export class CampaignsService {
     };
   }
 
+  /*
+   * B23: sends ONE test message of the campaign's template to an address the
+   * user types. It goes through the active provider, is not stored as a
+   * campaign message, costs no budget, and skips consent and suppression.
+   */
+  async sendTest(id: string, to: string, locale: 'ar' | 'en' = 'ar') {
+    const campaign = await this.get(id);
+    const template = await this.templates.get(campaign.template_id);
+    const channel = campaign.channel;
+    const destination = to.trim();
+
+    if (channel === 'push') {
+      throw new UnprocessableEntityException({
+        code: 'MKT_SEND_TEST_CHANNEL_UNSUPPORTED',
+        message: 'A test message cannot be sent on the push channel.',
+      });
+    }
+
+    const valid =
+      channel === 'email' ? isEmail(destination) : isE164(destination);
+
+    if (!valid) {
+      throw new UnprocessableEntityException({
+        code: 'MKT_SEND_TEST_DESTINATION_INVALID',
+        message:
+          channel === 'email'
+            ? 'to must be a valid e-mail address.'
+            : 'to must be a phone number in E.164 format (+9627...).',
+      });
+    }
+
+    const provider = await this.providers.activeFor(channel);
+    const impl = provider
+      ? this.registry.get(provider.provider_code)
+      : undefined;
+
+    if (!provider || !impl) {
+      throw new UnprocessableEntityException({
+        code: 'MKT_NO_ACTIVE_PROVIDER',
+        message: 'There is no active provider for this channel.',
+      });
+    }
+
+    const vars = buildVars({
+      customerName: 'Test Customer',
+      restaurantName: (await this.restaurant.getProfile()).name,
+      couponCode: 'TEST10',
+      unsubscribeUrl: 'https://example.invalid/unsubscribe/test',
+      linkUrl: 'https://example.invalid/c/test',
+      occasionLabel: '',
+    });
+    const rendered = this.templates.render(template, locale, vars);
+    const { segments } = messageCost('0', channel, rendered.body);
+    const result = await impl
+      .send({
+        messageId: randomUUID(),
+        channel,
+        destination,
+        customerId: randomUUID(),
+        senderId: provider.sender_id,
+        subject: rendered.subject,
+        body: `[TEST] ${rendered.body}`,
+        segments,
+        config: provider.config,
+        credentials: this.providers.credentialsOf(provider),
+      })
+      .catch((error: unknown) => ({
+        ok: false as const,
+        errorCode: 'PROVIDER_ERROR',
+        errorMessage: error instanceof Error ? error.message : 'Provider error',
+      }));
+
+    return {
+      campaign_id: id,
+      channel,
+      to: destination,
+      provider: provider.provider_code,
+      ok: result.ok,
+      provider_message_id:
+        'providerMessageId' in result
+          ? (result.providerMessageId ?? null)
+          : null,
+      error_code: result.ok ? null : (result.errorCode ?? null),
+      error_message: result.ok ? null : (result.errorMessage ?? null),
+    };
+  }
+
   /* ------------------------------ schedule ------------------------------ */
 
   /* what would happen if the campaign were scheduled at this time */
@@ -475,6 +589,8 @@ export class CampaignsService {
       });
     }
 
+    this.assertApproved(campaign);
+
     const at = this.assertFuture(dto.scheduled_at) as Date;
     const evaluation = await this.scheduleEvaluate(
       id,
@@ -499,6 +615,16 @@ export class CampaignsService {
   }
 
   /* ------------------------------ launch ------------------------------ */
+
+  private assertApproved(campaign: CampaignRow): void {
+    if (!campaign.approved_at) {
+      throw new UnprocessableEntityException({
+        code: 'MKT_CAMPAIGN_NOT_APPROVED',
+        message:
+          'The campaign must be approved before it is scheduled or launched.',
+      });
+    }
+  }
 
   /* template, opt-out and provider checks that need no audience */
   private async preflight(campaign: CampaignRow): Promise<TemplateRow> {
@@ -545,6 +671,8 @@ export class CampaignsService {
         message: `A ${campaign.status} campaign cannot be launched.`,
       });
     }
+
+    this.assertApproved(campaign);
 
     await this.preflight(campaign);
 

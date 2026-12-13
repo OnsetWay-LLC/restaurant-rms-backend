@@ -38,6 +38,8 @@ interface TransitTake {
   qty: Decimal;
   to_warehouse_id: string;
   to_location_id: string | null;
+  /* A8: the shelf each batch left from (recall puts it back there) */
+  location_by_batch?: Map<string, string | null>;
 }
 
 /*
@@ -668,14 +670,31 @@ export class TransferVouchersService {
         });
       }
 
-      const takes: TransitTake[] = lines
-        .map((line) => ({
+      const takes: TransitTake[] = [];
+
+      for (const line of lines) {
+        const qty = lineBalance(line).inTransit;
+
+        if (!qty.gt(0)) continue;
+
+        takes.push({
           line,
-          qty: lineBalance(line).inTransit,
+          qty,
           to_warehouse_id: transfer.source_warehouse_id,
-          to_location_id: line.from_location_id,
-        }))
-        .filter((take) => take.qty.gt(0));
+          to_location_id: await this.returnShelf(
+            trx,
+            transfer.source_warehouse_id,
+            line.item_id,
+            line.from_location_id,
+          ),
+          location_by_batch: await this.issuedShelves(
+            trx,
+            line.id,
+            transfer.source_warehouse_id,
+            line.item_id,
+          ),
+        });
+      }
 
       let voucherId: string | null = null;
 
@@ -809,6 +828,79 @@ export class TransferVouchersService {
   }
 
   /*
+   * A8: the shelf a returned / recalled item goes back to. The shelf it
+   * left from; if that shelf is archived, the item's default shelf in the
+   * warehouse, else the first active shelf. null only when the warehouse
+   * has no active shelf at all.
+   */
+  private async returnShelf(
+    trx: Knex.Transaction,
+    warehouseId: string,
+    itemId: string,
+    original: string | null,
+  ): Promise<string | null> {
+    const active = async (id: string): Promise<boolean> => {
+      const row = await trx('whs_locations')
+        .withSchema('app')
+        .where({ id, warehouse_id: warehouseId, is_active: true })
+        .select<{ id: string }[]>('id')
+        .first();
+
+      return !!row;
+    };
+
+    if (original && (await active(original))) return original;
+
+    const preferred = await trx('inv_item_default_locations')
+      .withSchema('app')
+      .where({ item_id: itemId, warehouse_id: warehouseId })
+      .select<{ location_id: string }[]>('location_id')
+      .first();
+
+    if (preferred && (await active(preferred.location_id))) {
+      return preferred.location_id;
+    }
+
+    const first = await trx('whs_locations')
+      .withSchema('app')
+      .where({ warehouse_id: warehouseId, is_active: true })
+      .orderBy('code')
+      .select<{ id: string }[]>('id')
+      .first();
+
+    return first?.id ?? null;
+  }
+
+  /* A8: batch -> the shelf the goods were issued from (from the issue voucher lines) */
+  private async issuedShelves(
+    trx: Knex.Transaction,
+    transferLineId: string,
+    warehouseId: string,
+    itemId: string,
+  ): Promise<Map<string, string | null>> {
+    const rows = await trx('trf_voucher_lines as vl')
+      .withSchema('app')
+      .join('trf_vouchers as v', 'v.id', 'vl.voucher_id')
+      .where('vl.transfer_line_id', transferLineId)
+      .where('v.voucher_type', 'GIV')
+      .whereNotNull('vl.location_id')
+      .select<{ batch_id: string | null; location_id: string }[]>(
+        'vl.batch_id',
+        'vl.location_id',
+      );
+    const result = new Map<string, string | null>();
+
+    for (const row of rows) {
+      result.set(
+        row.batch_id ?? '',
+        await this.returnShelf(trx, warehouseId, itemId, row.location_id),
+      );
+    }
+
+    return result;
+  }
+
+  /*
    * Takes each quantity out of transit batch by batch (earliest expiry
    * first, only this transfer's batches) to the target warehouse.
    */
@@ -842,7 +934,9 @@ export class TransferVouchersService {
             from_location_id: transit.shelf_id,
             batch_id: part.batch_id,
             to_warehouse_id: take.to_warehouse_id,
-            to_location_id: take.to_location_id,
+            to_location_id:
+              take.location_by_batch?.get(part.batch_id ?? '') ??
+              take.to_location_id,
             qty: qty.toFixed(4),
             source_type: sourceType,
             source_ref_id: voucher.id,

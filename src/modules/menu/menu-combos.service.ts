@@ -15,12 +15,15 @@ import {
   ComboSlotItemDto,
   CreateComboDto,
   ListCombosQueryDto,
+  UpdateComboChoiceDto,
   UpdateComboDto,
   UpdateComboSlotDto,
 } from './dto/combo.dto';
 import { ReorderDto } from './dto/category.dto';
 import { AddBarcodeDto } from './dto/item.dto';
 
+import { checkV2Slot, storedBounds } from './menu-combo-meals';
+import type { ChoiceLite, SlotIssue } from './menu-combo-meals';
 import { MenuCombosRepository } from './menu-combos.repository';
 import type { Combo, ComboDetail } from './menu-combos.types';
 import { TaxGroupLookupService } from '../tax/tax-group-lookup.service';
@@ -30,6 +33,7 @@ import { normalizeChannels } from './menu-extras.helpers';
 import type { ItemPrices, ItemTaxGroups } from './menu-config.types';
 import { removeMenuImage, saveMenuImage } from './menu-image-storage';
 import { MenuLocaleService } from './menu-locale.service';
+import { logBasePriceChange } from './menu-price-log';
 import type { MenuSettings } from './menu-locale.service';
 import { assertChannel } from './menu-pricing.service';
 import { categoryTaxGroup } from './menu-tax.helpers';
@@ -284,6 +288,20 @@ export class MenuCombosService {
         })
         .catch(rethrowSku);
 
+      if (
+        typeof data.base_price === 'string' &&
+        !new Decimal(data.base_price).equals(combo.base_price)
+      ) {
+        await logBasePriceChange(trx, {
+          entityType: 'combo',
+          id,
+          oldPrice: combo.base_price,
+          newPrice: data.base_price,
+          currency: settings.base_currency,
+          userId: actorUserId,
+        });
+      }
+
       if (dto.currency_prices !== undefined) {
         await this.configRepository.saveCurrencyPrices(
           trx,
@@ -332,10 +350,19 @@ export class MenuCombosService {
     await this.repository.knex.transaction(async (trx) => {
       const combo = await this.lock(trx, id);
       const slot = await this.loadSlot(trx, id, slotId);
+      const v2 = dto.mode !== undefined ? dto.mode : slot.mode;
+      const included =
+        dto.included !== undefined ? dto.included : (slot.included ?? []);
+      const maxExtra = dto.max_extra ?? slot.max_extra;
+      const touchesV2 =
+        dto.mode !== undefined ||
+        dto.included !== undefined ||
+        dto.max_extra !== undefined;
       const min = dto.min_select ?? slot.min_select;
       const max = dto.max_select ?? slot.max_select;
 
-      this.assertRange(min, max);
+      /* a v2 slot ignores the min/max sent: they are computed from `included` */
+      if (v2 === null) this.assertRange(min, max);
 
       const data: Record<string, unknown> = {};
       const names = this.locale.mergeTranslations(
@@ -351,8 +378,25 @@ export class MenuCombosService {
         data.names = names.map;
       }
 
-      if (dto.min_select !== undefined) data.min_select = dto.min_select;
-      if (dto.max_select !== undefined) data.max_select = dto.max_select;
+      if (v2 === null) {
+        if (dto.min_select !== undefined) data.min_select = dto.min_select;
+        if (dto.max_select !== undefined) data.max_select = dto.max_select;
+
+        if (touchesV2) {
+          data.mode = null;
+          data.included = JSON.stringify([]);
+          data.max_extra = 0;
+        }
+      } else {
+        const bounds = storedBounds(v2, included, maxExtra);
+
+        data.mode = v2;
+        data.included = JSON.stringify(included);
+        data.max_extra = v2 === 'extra' ? maxExtra : 0;
+        data.min_select = bounds.min;
+        data.max_select = Math.max(bounds.max, 1);
+      }
+
       if (dto.sort_order !== undefined) data.sort_order = dto.sort_order;
 
       if (Object.keys(data).length === 0) {
@@ -363,6 +407,7 @@ export class MenuCombosService {
       }
 
       await this.repository.updateSlot(trx, slotId, data);
+      await this.validateSlot(trx, slotId, dto.max_extra);
       await this.touch(trx, combo, actorUserId);
     });
 
@@ -396,6 +441,7 @@ export class MenuCombosService {
 
       await this.loadSlot(trx, id, slotId);
       await this.insertSlotItems(trx, slotId, combo.branch_id, [dto]);
+      await this.validateSlot(trx, slotId);
       await this.touch(trx, combo, actorUserId);
     });
 
@@ -407,19 +453,85 @@ export class MenuCombosService {
     slotId: string,
     itemId: string,
     actorUserId: string,
+    choiceId?: string,
   ): Promise<ComboDetail> {
     await this.repository.knex.transaction(async (trx) => {
       const combo = await this.lock(trx, id);
 
       await this.loadSlot(trx, id, slotId);
 
-      if ((await this.repository.deleteSlotItem(trx, slotId, itemId)) === 0) {
+      if (
+        (await this.repository.deleteSlotItem(
+          trx,
+          slotId,
+          itemId,
+          choiceId,
+        )) === 0
+      ) {
         throw new NotFoundException({
           code: 'SLOT_ITEM_NOT_FOUND',
           message: 'The item is not in this slot.',
         });
       }
 
+      await this.validateSlot(trx, slotId);
+      await this.touch(trx, combo, actorUserId);
+    });
+
+    return this.get(id);
+  }
+
+  /* E6: change one choice without deleting and adding it again */
+  async updateChoice(
+    id: string,
+    slotId: string,
+    choiceId: string,
+    dto: UpdateComboChoiceDto,
+    actorUserId: string,
+  ): Promise<ComboDetail> {
+    await this.repository.knex.transaction(async (trx) => {
+      const combo = await this.lock(trx, id);
+
+      await this.loadSlot(trx, id, slotId);
+
+      const data: Record<string, unknown> = {};
+
+      if (dto.price_delta !== undefined)
+        data.price_delta = new Decimal(dto.price_delta).toFixed(4);
+
+      if (dto.extra_price !== undefined)
+        data.extra_price =
+          dto.extra_price === null
+            ? null
+            : new Decimal(dto.extra_price).toFixed(4);
+
+      if (dto.preset_modifiers !== undefined)
+        data.preset_modifiers = JSON.stringify(dto.preset_modifiers);
+
+      if (dto.sort_order !== undefined) data.sort_order = dto.sort_order;
+
+      if (Object.keys(data).length === 0) {
+        throw new UnprocessableEntityException({
+          code: 'NOTHING_TO_UPDATE',
+          message: 'At least one field is required.',
+        });
+      }
+
+      if (
+        (await this.repository.updateSlotChoice(
+          trx,
+          slotId,
+          choiceId,
+          data,
+        )) === 0
+      ) {
+        throw new NotFoundException({
+          code: 'SLOT_ITEM_NOT_FOUND',
+          message: 'The choice is not in this slot.',
+        });
+      }
+
+      await this.validateSlot(trx, slotId);
       await this.touch(trx, combo, actorUserId);
     });
 
@@ -830,10 +942,38 @@ export class MenuCombosService {
     );
 
     for (const slot of slots) {
-      const active = items.filter(
-        (item) =>
-          item.combo_slot_id === slot.id && item.item_status === 'active',
+      const mine = items.filter((item) => item.combo_slot_id === slot.id);
+      const active = mine.filter(
+        (item) => item.item_status === 'active',
       ).length;
+
+      /* E6: a v2 slot needs >= 1 active choice; a `fixed` one needs every included choice active */
+      if (slot.mode !== null) {
+        const brokenFixed =
+          slot.mode === 'fixed' &&
+          (slot.included ?? []).some(
+            (entry) =>
+              !mine.some(
+                (item) =>
+                  item.choice_id === entry.choice_id &&
+                  item.item_status === 'active',
+              ),
+          );
+
+        if (active < 1 || brokenFixed) {
+          throw new UnprocessableEntityException({
+            code: 'EMPTY_COMBO_SLOT',
+            message:
+              'Every slot needs an active choice, and a fixed slot needs all its included choices active.',
+            slot_id: slot.id,
+            slot_name: slot.name,
+            active_items: active,
+            min_select: slot.min_select,
+          });
+        }
+
+        continue;
+      }
 
       if (active < Math.max(slot.min_select, 1)) {
         throw new UnprocessableEntityException({
@@ -857,10 +997,20 @@ export class MenuCombosService {
     index: number,
     settings: MenuSettings,
   ): Promise<void> {
-    const min = slot.min_select ?? 1;
-    const max = slot.max_select ?? Math.max(min, 1);
+    const mode = slot.mode ?? null;
+    const included = slot.included ?? [];
+    const maxExtra = mode === 'extra' ? (slot.max_extra ?? 0) : 0;
+    let min = slot.min_select ?? 1;
+    let max = slot.max_select ?? Math.max(min, 1);
 
-    this.assertRange(min, max);
+    if (mode === null) {
+      this.assertRange(min, max);
+    } else {
+      const bounds = storedBounds(mode, included, maxExtra);
+
+      min = bounds.min;
+      max = Math.max(bounds.max, 1);
+    }
 
     const names = this.requiredNames(settings, {}, slot.name, slot.names, 120);
     const slotId = await this.repository.insertSlot(trx, {
@@ -870,9 +1020,13 @@ export class MenuCombosService {
       min_select: min,
       max_select: max,
       sort_order: slot.sort_order ?? index,
+      mode,
+      included: JSON.stringify(mode === null ? [] : included),
+      max_extra: maxExtra,
     });
 
     await this.insertSlotItems(trx, slotId, branchId, slot.items ?? []);
+    await this.validateSlot(trx, slotId, slot.max_extra);
   }
 
   private async insertSlotItems(
@@ -883,12 +1037,13 @@ export class MenuCombosService {
   ): Promise<void> {
     if (items.length === 0) return;
 
-    const ids = items.map((item) => item.item_id);
+    const ids = [...new Set(items.map((item) => item.item_id))];
+    const choiceIds = items.map((item) => item.choice_id ?? item.item_id);
 
-    if (new Set(ids).size !== ids.length) {
+    if (new Set(choiceIds).size !== choiceIds.length) {
       throw new UnprocessableEntityException({
         code: 'DUPLICATE_SLOT_ITEM',
-        message: 'An item is listed twice in the slot.',
+        message: 'A choice is listed twice in the slot.',
       });
     }
 
@@ -922,6 +1077,12 @@ export class MenuCombosService {
           item_id: item.item_id,
           price_delta: new Decimal(item.price_delta ?? 0).toFixed(4),
           sort_order: item.sort_order ?? index,
+          choice_id: item.choice_id ?? item.item_id,
+          preset_modifiers: JSON.stringify(item.preset_modifiers ?? []),
+          extra_price:
+            item.extra_price === undefined || item.extra_price === null
+              ? null
+              : new Decimal(item.extra_price).toFixed(4),
         })),
       );
     } catch (error) {
@@ -932,6 +1093,112 @@ export class MenuCombosService {
         });
       }
       throw error;
+    }
+  }
+
+  /*
+   * E6: MNU_COMBO_SLOT_INVALID. Runs after every write on a slot, inside the
+   * transaction, so a bad slot rolls the whole change back.
+   */
+  private async validateSlot(
+    trx: Knex.Transaction,
+    slotId: string,
+    maxExtraOverride?: number,
+  ): Promise<void> {
+    const [slot] = await trx('mnu_combo_slots')
+      .withSchema('app')
+      .where({ id: slotId })
+      .select<
+        {
+          mode: 'fixed' | 'swap' | 'extra' | null;
+          included: { choice_id: string; quantity: number }[];
+          max_extra: number;
+        }[]
+      >('mode', 'included', 'max_extra');
+    const rows = await this.repository.listSlotItems(trx, [slotId]);
+    const choices: ChoiceLite[] = rows.map((row) => ({
+      choice_id: row.choice_id,
+      item_id: row.item_id,
+      price_delta: row.price_delta,
+      extra_price: row.extra_price,
+      preset_modifiers: row.preset_modifiers ?? [],
+    }));
+    const links = await this.repository.listModifierLinks(
+      trx,
+      choices.map((c) => c.item_id),
+    );
+    const refs = await this.repository.listGroupsAndOptions(trx, [
+      ...new Set(links.map((l) => l.modifier_group_id)),
+    ]);
+    const presetCheck = (choice: ChoiceLite): SlotIssue[] => {
+      const issues: SlotIssue[] = [];
+      const perGroup = new Map<string, number>();
+
+      for (const preset of choice.preset_modifiers) {
+        const linked = links.some(
+          (l) =>
+            l.item_id === choice.item_id &&
+            l.modifier_group_id === preset.group_id,
+        );
+        const option = refs.options.find(
+          (o) =>
+            o.id === preset.option_id &&
+            o.modifier_group_id === preset.group_id,
+        );
+
+        if (!linked) {
+          issues.push({
+            code: 'preset_unknown_group',
+            choice_id: choice.choice_id,
+            group_id: preset.group_id,
+          });
+          continue;
+        }
+
+        if (!option) {
+          issues.push({
+            code: 'preset_unknown_option',
+            choice_id: choice.choice_id,
+            option_id: preset.option_id,
+          });
+          continue;
+        }
+
+        perGroup.set(preset.group_id, (perGroup.get(preset.group_id) ?? 0) + 1);
+      }
+
+      for (const [groupId, count] of perGroup) {
+        const group = refs.groups.find((g) => g.id === groupId);
+
+        if (group && count > group.max_select) {
+          issues.push({
+            code: 'preset_over_max',
+            choice_id: choice.choice_id,
+            group_id: groupId,
+            max: group.max_select,
+          });
+        }
+      }
+
+      return issues;
+    };
+    const issues = checkV2Slot(
+      {
+        mode: slot?.mode ?? null,
+        included: slot?.included ?? [],
+        max_extra: maxExtraOverride ?? slot?.max_extra ?? 0,
+      },
+      choices,
+      presetCheck,
+    );
+
+    if (issues.length > 0) {
+      throw new UnprocessableEntityException({
+        code: 'MNU_COMBO_SLOT_INVALID',
+        message: 'The meal slot is not valid.',
+        slot_id: slotId,
+        details: issues,
+      });
     }
   }
 

@@ -7,6 +7,8 @@ import { AccountingModule } from '../../accounting/accounting.module';
 import { NotificationsModule } from '../../notifications/notifications.module';
 import { RestaurantModule } from '../../organization/restaurant/restaurant.module';
 
+import { IdempotencyService } from '../../purchasing/common/idempotency.service';
+
 import { AdvanceDeductionsService } from './advance-deductions.service';
 import { AdvanceExtrasController } from './advance-extras.controller';
 import { AdvanceFollowupService } from './advance-followup.service';
@@ -30,6 +32,7 @@ import { AdvancesService } from './advances.service';
     AdvanceDeductionsService,
     AdvancePolicyService,
     AdvanceFollowupService,
+    IdempotencyService,
   ],
   exports: [AdvanceDeductionsService],
 })

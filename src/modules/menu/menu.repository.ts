@@ -12,6 +12,7 @@ import { DatabaseService } from '../../database/database.service';
 import type {
   ItemBarcode,
   ItemImage,
+  ItemImageRow,
   ItemModifierLink,
   ItemStatus,
   MenuCategory,
@@ -48,6 +49,44 @@ export function imageUrlColumn(knex: Knex, alias = 'i'): Knex.Raw {
   );
 }
 
+/* E11: the public shape of an image (links for the variants, never the original path) */
+export function imageView(row: ItemImageRow): ItemImage {
+  const variants: Record<
+    string,
+    { url: string; width: number; height: number }
+  > = {};
+
+  for (const [name, v] of Object.entries(row.variants_raw ?? {})) {
+    variants[name] = {
+      url: publicUrl(v.path) ?? '',
+      width: v.width,
+      height: v.height,
+    };
+  }
+
+  const {
+    original_path: originalPath,
+    original_mime: _originalMime,
+    variants_raw: variantsRaw,
+    ...rest
+  } = row;
+
+  void _originalMime;
+  void variantsRaw;
+
+  return {
+    ...rest,
+    has_original: originalPath !== null && originalPath !== undefined,
+    original_url: originalPath
+      ? `/api/v1/menu/items/${row.item_id}/images/${row.id}/original`
+      : null,
+    edit: row.edit ?? null,
+    width: row.width ?? null,
+    height: row.height ?? null,
+    variants: row.variants_raw ? variants : null,
+  };
+}
+
 const ITEM_VIEW_COLUMNS = [
   'i.id',
   'i.branch_id',
@@ -73,6 +112,7 @@ const ITEM_VIEW_COLUMNS = [
   'i.badge_labels',
   'i.channels',
   'i.builder',
+  'i.builder_cover',
   'i.archived_at',
   'i.created_by',
   'i.updated_by',
@@ -190,7 +230,46 @@ export class MenuRepository {
 
   /* ------------------------------ 2.2 gallery --------------------- */
 
-  listImages(itemId: string, db?: Db): Promise<ItemImage[]> {
+  /* A5: the gallery links of many items at once (primary first, then sort_order, then created_at) */
+  async listImageUrlsForItems(
+    itemIds: string[],
+  ): Promise<Map<string, string[]>> {
+    const result = new Map<string, string[]>();
+
+    if (itemIds.length === 0) return result;
+
+    const rows = await this.knex
+      .from(`${S}.mnu_item_images as g`)
+      .whereIn('g.item_id', itemIds)
+      .orderBy([
+        { column: 'g.is_primary', order: 'desc' },
+        { column: 'g.sort_order' },
+        { column: 'g.created_at' },
+      ])
+      .select<{ item_id: string; image_path: string | null }[]>(
+        'g.item_id',
+        'g.image_path',
+      );
+
+    for (const row of rows) {
+      const url = publicUrl(row.image_path);
+
+      if (!url) continue;
+
+      const list = result.get(row.item_id) ?? [];
+
+      list.push(url);
+      result.set(row.item_id, list);
+    }
+
+    return result;
+  }
+
+  async listImages(itemId: string, db?: Db): Promise<ItemImage[]> {
+    return (await this.listImageRows(itemId, db)).map(imageView);
+  }
+
+  listImageRows(itemId: string, db?: Db): Promise<ItemImageRow[]> {
     const conn = db ?? this.knex;
 
     return many(
@@ -205,6 +284,12 @@ export class MenuRepository {
           'g.sort_order',
           'g.is_primary',
           'g.created_at',
+          'g.original_path',
+          'g.original_mime',
+          'g.edit',
+          'g.width',
+          'g.height',
+          'g.variants as variants_raw',
         )
         .where('g.item_id', itemId)
         .orderBy([

@@ -4,6 +4,8 @@ import type { Knex } from 'knex';
 import type { AuthenticatedUserContext } from '../../auth/authenticated-user.types';
 import { AuthorizationContextService } from '../../auth/authorization/authorization-context.service';
 import type { DataScope } from '../../auth/authorization/data-scope';
+import type { MealSelectionDto } from '../menu/dto/meal.dto';
+import { picksOfSnapshot } from '../menu/menu-builder.service';
 import { DatabaseService } from '../../database/database.service';
 import { OrderKitchenService } from '../pos/orders/order-kitchen.service';
 import { OrdersService } from '../pos/orders/orders.service';
@@ -32,9 +34,13 @@ interface OrderToPush {
 }
 
 interface LineToPush {
+  combo_id: string | null;
+  combo_line_id: string | null;
+  combo_selection: unknown;
   item_id: string;
   quantity: string;
   modifiers: { group_id: string; option_id: string }[];
+  builder: unknown;
   notes: string | null;
 }
 
@@ -68,7 +74,31 @@ export class DrcPosBridgeService {
     return this.databaseService.getConnection();
   }
 
+  /* D16: a branch with a terminal but no service employee is in MANUAL mode: the cashier accepts each online order */
+  private async autoPushEnabled(branchId: string): Promise<boolean> {
+    const settings = await this.settings.get(branchId);
+
+    return Boolean(settings.pos_terminal_id && settings.pos_user_id);
+  }
+
   async push(orderId: string): Promise<PushResult> {
+    const target = await this.db()('drc_orders')
+      .withSchema(APP)
+      .where({ id: orderId })
+      .select<{ branch_id: string; pos_order_id: string | null }[]>(
+        'branch_id',
+        'pos_order_id',
+      )
+      .first();
+
+    if (target && !target.pos_order_id) {
+      const settings = await this.settings.get(target.branch_id);
+
+      if (settings.pos_terminal_id && !settings.pos_user_id) {
+        return { ok: false, pos_order_id: null, error: 'MANUAL_ACCEPT' };
+      }
+    }
+
     /* claim: one pusher at a time per order */
     const claimed = await this.db()('drc_orders')
       .withSchema(APP)
@@ -104,6 +134,7 @@ export class DrcPosBridgeService {
         .where({ id: orderId })
         .update({
           pos_order_id: posId,
+          accepted_at: new Date(),
           pos_error: null,
           pos_claimed_at: null,
           updated_at: new Date(),
@@ -129,8 +160,8 @@ export class DrcPosBridgeService {
     }
   }
 
-  private async createInPos(orderId: string): Promise<string> {
-    const order = await this.db()('drc_orders')
+  private async loadToPush(orderId: string): Promise<OrderToPush | undefined> {
+    return this.db()('drc_orders')
       .withSchema(APP)
       .where({ id: orderId })
       .select<OrderToPush[]>(
@@ -148,6 +179,10 @@ export class DrcPosBridgeService {
         'pos_order_id',
       )
       .first();
+  }
+
+  private async createInPos(orderId: string): Promise<string> {
+    const order = await this.loadToPush(orderId);
 
     if (!order) throw new Error('order not found');
 
@@ -179,11 +214,61 @@ export class DrcPosBridgeService {
       branch_ids: authorization.allowed_branches,
       excluded_branch_ids: [],
     };
+
+    return this.buildInPos(
+      order,
+      user,
+      scope,
+      settings.pos_terminal_id,
+      settings.auto_send_to_kitchen,
+    );
+  }
+
+  /* D16: the cashier accepts the order on his own terminal, under his own name */
+  async acceptAt(
+    orderId: string,
+    terminalId: string,
+    user: AuthenticatedUserContext,
+    scope: DataScope,
+  ): Promise<string> {
+    const order = await this.loadToPush(orderId);
+
+    if (!order) throw new Error('order not found');
+
+    if (order.pos_order_id) return order.pos_order_id;
+
+    const settings = await this.settings.get(order.branch_id);
+
+    return this.buildInPos(
+      order,
+      user,
+      scope,
+      terminalId,
+      settings.auto_send_to_kitchen,
+    );
+  }
+
+  private async buildInPos(
+    order: OrderToPush,
+    user: AuthenticatedUserContext,
+    scope: DataScope,
+    terminalId: string,
+    autoSend: boolean,
+  ): Promise<string> {
     const lines = await this.db()('drc_order_lines')
       .withSchema(APP)
       .where({ order_id: order.id })
       .orderBy('line_no', 'asc')
-      .select<LineToPush[]>('item_id', 'quantity', 'modifiers', 'notes');
+      .select<LineToPush[]>(
+        'combo_id',
+        'combo_line_id',
+        'combo_selection',
+        'item_id',
+        'quantity',
+        'modifiers',
+        'builder',
+        'notes',
+      );
     const address = order.delivery_address;
     const who = order.customer_id
       ? ''
@@ -203,7 +288,7 @@ export class DrcPosBridgeService {
 
     const created = (await this.orders.create(
       {
-        terminal_id: settings.pos_terminal_id,
+        terminal_id: terminalId,
         order_type: POS_TYPE_OF[order.order_type] as 'delivery',
         customer_id: order.customer_id ?? undefined,
         notes,
@@ -215,12 +300,31 @@ export class DrcPosBridgeService {
 
     try {
       for (const line of lines) {
+        /* E8: a meal = several rows; the carrier row holds the selection, the siblings are skipped */
+        if (line.combo_line_id && line.combo_selection) {
+          await this.orders.addLine(
+            created.id,
+            {
+              item_id: line.item_id,
+              combo_id: line.combo_id ?? undefined,
+              quantity: Number(line.quantity),
+              combo: line.combo_selection as MealSelectionDto,
+            },
+            user,
+            scope,
+          );
+          continue;
+        }
+
+        if (line.combo_line_id) continue;
+
         await this.orders.addLine(
           created.id,
           {
             item_id: line.item_id,
             quantity: Number(line.quantity),
             modifiers: line.modifiers,
+            builder: picksOfSnapshot(line.builder) ?? undefined,
           },
           user,
           scope,
@@ -229,7 +333,7 @@ export class DrcPosBridgeService {
 
       await this.orders.confirm(created.id, user, scope);
 
-      if (settings.auto_send_to_kitchen && !order.scheduled_for) {
+      if (autoSend && !order.scheduled_for) {
         await this.kitchen.send(created.id, {}, user, scope);
       }
     } catch (error) {
@@ -297,6 +401,8 @@ export class DrcPosBridgeService {
       .where('o.status', 'placed')
       .whereNull('o.pos_order_id')
       .where('o.pos_attempts', '<', 30)
+      .whereNotNull('s.pos_terminal_id')
+      .whereNotNull('s.pos_user_id')
       .where((b) => {
         void b
           .whereNull('o.scheduled_for')

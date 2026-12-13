@@ -1,5 +1,14 @@
 import { Type } from 'class-transformer';
-import { IsInt, IsOptional, IsUUID, Matches, Max, Min } from 'class-validator';
+import {
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 
 export class ListSupplierPaymentsQueryDto {
   @IsOptional()
@@ -13,6 +22,11 @@ export class ListSupplierPaymentsQueryDto {
   @IsOptional()
   @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'to must be YYYY-MM-DD' })
   to?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  payment_method?: string;
 
   @IsOptional()
   @Type(() => Number)

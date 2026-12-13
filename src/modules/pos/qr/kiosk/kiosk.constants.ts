@@ -47,6 +47,8 @@ export interface KioskOrderRow {
   card_ref: string | null;
   card_txn_ref: string | null;
   card_auth_code: string | null;
+  card_brand: string | null;
+  card_last4: string | null;
   card_checked_at: Date | null;
   card_attempts: number;
   attempt_started_at: Date;

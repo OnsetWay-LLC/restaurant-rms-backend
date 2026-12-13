@@ -27,6 +27,7 @@ import type {
 } from './dto/kds.dto';
 import { KdsSettingsService } from './kds-settings.service';
 import { KdsSyncService } from './kds-sync.service';
+import { KdsRecipesService } from './kds-recipes.service';
 import { KdsPosBridge } from './pos-bridge';
 import { APP, timerLevel } from './kds.types';
 import type {
@@ -41,6 +42,9 @@ import type {
 export interface TicketItemView {
   id: string;
   line_id: string;
+  /* A1: the dish and its approved recipe at this branch (null = no recipe) */
+  menu_item_id: string;
+  recipe_id: string | null;
   name: string;
   quantity: string;
   course: number;
@@ -48,6 +52,10 @@ export interface TicketItemView {
   fire_status: 'held' | 'fired';
   notes: string | null;
   modifiers: string[];
+  /* E3: the build-your-order picks (null for a normal line) */
+  builder: unknown;
+  /* E10: set when the line is a component of a meal */
+  combo: { line_id: string; name: string; no: number } | null;
   started_at: Date | null;
   ready_at: Date | null;
   bumped_at: Date | null;
@@ -62,6 +70,7 @@ export interface TicketView {
   order_id: string;
   daily_no: number;
   order_type: string;
+  source: 'pos' | 'qr' | 'online' | 'kiosk';
   table_code: string | null;
   station_id: string | null;
   station_name: string | null;
@@ -85,17 +94,28 @@ export interface TicketView {
 interface TicketJoin extends TicketRow {
   daily_no: number;
   order_type: string;
+  source: 'pos' | 'qr' | 'online' | 'kiosk';
   table_code: string | null;
   station_name: string | null;
   customer_id: string | null;
 }
 
 interface ItemJoin extends ItemRow {
+  combo_line_id: string | null;
+  builder: unknown;
   notes: string | null;
   menu_item_id: string;
 }
 
 const CLOSED_WINDOW_HOURS = 2;
+
+/* where the order came from: pos | qr | online | kiosk */
+const SOURCE_SQL = `(CASE
+  WHEN o.order_type = 'kiosk' OR o.source_channel = 'kiosk' THEN 'kiosk'
+  WHEN o.source_channel IN ('web','app','online','direct','store')
+    OR EXISTS (SELECT 1 FROM ${APP}.drc_orders d WHERE d.pos_order_id = o.id) THEN 'online'
+  WHEN o.order_type = 'qr_order' OR o.client_generated_id LIKE 'qr-draft-%' THEN 'qr'
+  ELSE 'pos' END) AS source`;
 const SYNC_THROTTLE_MS = 1500;
 
 @Injectable()
@@ -107,6 +127,7 @@ export class KdsTicketsService {
     private readonly settings: KdsSettingsService,
     private readonly sync: KdsSyncService,
     private readonly bridge: KdsPosBridge,
+    private readonly recipes: KdsRecipesService,
   ) {}
 
   private db() {
@@ -175,6 +196,7 @@ export class KdsTicketsService {
         'k.*',
         'o.daily_no',
         'o.order_type',
+        this.db().raw(SOURCE_SQL),
         't.code as table_code',
         's.name as station_name',
         'o.customer_id',
@@ -197,6 +219,7 @@ export class KdsTicketsService {
         'k.*',
         'o.daily_no',
         'o.order_type',
+        this.db().raw(SOURCE_SQL),
         't.code as table_code',
         's.name as station_name',
         'o.customer_id',
@@ -237,7 +260,46 @@ export class KdsTicketsService {
         tickets.map((t) => t.id),
       )
       .orderBy([{ column: 'i.course' }, { column: 'l.line_no' }])
-      .select<ItemJoin[]>('i.*', 'l.notes', 'l.item_id as menu_item_id');
+      .select<ItemJoin[]>(
+        'i.*',
+        'l.notes',
+        'l.builder',
+        'l.combo_line_id',
+        'l.item_id as menu_item_id',
+      );
+    const comboIds = [
+      ...new Set(
+        items
+          .map((i) => i.combo_line_id)
+          .filter((id): id is string => id !== null),
+      ),
+    ];
+    const mealRows = comboIds.length
+      ? await this.db()('pos_order_lines')
+          .withSchema(APP)
+          .whereIn('combo_line_id', comboIds)
+          .whereNotNull('combo_snapshot')
+          .orderBy('line_no', 'asc')
+          .select<
+            {
+              order_id: string;
+              combo_line_id: string;
+              combo_snapshot: { name?: string };
+            }[]
+          >('order_id', 'combo_line_id', 'combo_snapshot')
+      : [];
+    const mealNameOf = new Map(
+      mealRows.map((m) => [m.combo_line_id, m.combo_snapshot?.name ?? '']),
+    );
+    const mealNoOf = new Map<string, number>();
+    const perOrder = new Map<string, number>();
+
+    for (const m of mealRows) {
+      const next = (perOrder.get(m.order_id) ?? 0) + 1;
+
+      perOrder.set(m.order_id, next);
+      mealNoOf.set(m.combo_line_id, next);
+    }
     const mods = items.length
       ? await this.db()('pos_order_line_modifiers')
           .withSchema(APP)
@@ -247,6 +309,10 @@ export class KdsTicketsService {
           )
           .select<{ line_id: string; name: string }[]>('line_id', 'name')
       : [];
+    const recipeIds = await this.recipes.recipeIdsFor(
+      branchId,
+      items.map((i) => i.menu_item_id),
+    );
     const allergies = await allergiesOfCustomers(
       this.db(),
       tickets.flatMap((t) => (t.customer_id ? [t.customer_id] : [])),
@@ -285,6 +351,7 @@ export class KdsTicketsService {
         order_id: t.order_id,
         daily_no: t.daily_no,
         order_type: t.order_type,
+        source: t.source,
         table_code: t.table_code,
         station_id: t.station_id,
         station_name: t.station_name,
@@ -306,6 +373,8 @@ export class KdsTicketsService {
         items: shown.map((i) => ({
           id: i.id,
           line_id: i.line_id,
+          menu_item_id: i.menu_item_id,
+          recipe_id: recipeIds.get(i.menu_item_id) ?? null,
           name: i.name,
           quantity: i.quantity,
           course: i.course,
@@ -315,6 +384,14 @@ export class KdsTicketsService {
           modifiers: mods
             .filter((m) => m.line_id === i.line_id)
             .map((m) => m.name),
+          builder: i.builder ?? null,
+          combo: i.combo_line_id
+            ? {
+                line_id: i.combo_line_id,
+                name: mealNameOf.get(i.combo_line_id) ?? '',
+                no: mealNoOf.get(i.combo_line_id) ?? 1,
+              }
+            : null,
           started_at: i.started_at,
           ready_at: i.ready_at,
           bumped_at: i.bumped_at,

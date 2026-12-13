@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { randomInt } from 'node:crypto';
 
 import {
@@ -66,6 +67,7 @@ interface OrderRow {
   pos_order_id: string | null;
   pos_error: string | null;
   pos_attempts: number;
+  accepted_at: Date | null;
   cancelled_at: Date | null;
   cancel_reason: string | null;
   created_at: Date;
@@ -75,6 +77,8 @@ interface OrderRow {
 }
 
 interface LineRow {
+  combo_line_id: string | null;
+  combo_snapshot: unknown;
   line_no: number;
   item_id: string;
   name: string;
@@ -83,6 +87,8 @@ interface LineRow {
   unit_price: string;
   modifiers_total: string;
   modifiers: unknown;
+  builder: unknown;
+  builder_extra: string;
   line_total: string;
   notes: string | null;
 }
@@ -115,6 +121,7 @@ const ORDER_COLUMNS = [
   'o.pos_order_id',
   'o.pos_error',
   'o.pos_attempts',
+  'o.accepted_at',
   'o.cancelled_at',
   'o.cancel_reason',
   'o.created_at',
@@ -188,8 +195,25 @@ export class DrcOrdersService {
     const existing = await this.db()('drc_orders')
       .withSchema(APP)
       .where({ session_id: session.id, idempotency_key: dto.idempotency_key })
-      .select<{ id: string }[]>('id')
+      .select<{ id: string; status: string }[]>('id', 'status')
       .first();
+
+    if (existing && existing.status === 'payment_failed') {
+      /* D17: the same key after a refused payment is refused again, no new order */
+      const failed = await this.db()('drc_payments')
+        .withSchema(APP)
+        .where({ order_id: existing.id, kind: 'charge' })
+        .orderBy('created_at', 'desc')
+        .select<{ error_code: string | null }[]>('error_code')
+        .first();
+
+      throw new UnprocessableEntityException({
+        code: 'DRC_PAYMENT_DECLINED',
+        message:
+          'The payment was declined. Try another card or pay on delivery.',
+        reason: failed?.error_code ?? 'card_declined',
+      });
+    }
 
     if (existing) return this.detailFor(existing.id, session);
 
@@ -483,6 +507,72 @@ export class DrcOrdersService {
           let lineNo = 0;
 
           for (const line of quote.lines) {
+            /* E8: a meal (combo v2) = one order line per component, tied by combo_line_id.
+             * The FIRST row carries the whole price, the snapshot and the selection (the POS
+             * bridge re-creates the meal from it); when its component has several units per meal
+             * the rest of them go on a free second row. */
+            if (line.meal && line.meal_components) {
+              const comboLineId = randomUUID();
+              const comboId = String(line.meal.combo_id);
+              const mealQty = Number(line.quantity);
+              const parts: {
+                index: number;
+                quantity: number;
+                carrier: boolean;
+              }[] = [];
+
+              line.meal_components.forEach((component, index) => {
+                if (index === 0) {
+                  parts.push({ index, quantity: mealQty, carrier: true });
+
+                  if (component.quantity > 1) {
+                    parts.push({
+                      index,
+                      quantity: (component.quantity - 1) * mealQty,
+                      carrier: false,
+                    });
+                  }
+                } else {
+                  parts.push({
+                    index,
+                    quantity: component.quantity * mealQty,
+                    carrier: false,
+                  });
+                }
+              });
+
+              for (const part of parts) {
+                const component = line.meal_components[part.index];
+
+                lineNo += 1;
+                await trx('drc_order_lines')
+                  .withSchema(APP)
+                  .insert({
+                    order_id: row.id,
+                    line_no: lineNo,
+                    item_id: component.item_id,
+                    combo_id: comboId,
+                    combo_line_id: comboLineId,
+                    combo_selection: part.carrier
+                      ? JSON.stringify(line.meal_selection)
+                      : null,
+                    combo_snapshot: part.carrier
+                      ? JSON.stringify(line.meal)
+                      : null,
+                    name: component.name.slice(0, 150),
+                    names: JSON.stringify(component.names ?? null),
+                    quantity: part.quantity,
+                    unit_price: part.carrier ? line.unit_price : '0.0000',
+                    modifiers_total: '0.0000',
+                    modifiers: JSON.stringify(component.modifiers),
+                    line_total: part.carrier ? line.line_total : '0.0000',
+                    notes: line.notes,
+                  });
+              }
+
+              continue;
+            }
+
             /* N8_MISC: a combo becomes one order line per component (the first carries the price) */
             if (line.combo) {
               let first = true;
@@ -531,6 +621,8 @@ export class DrcOrdersService {
                     price_delta: m.price_delta,
                   })),
                 ),
+                builder: line.builder ? JSON.stringify(line.builder) : null,
+                builder_extra: line.builder_extra,
                 line_total: line.line_total,
                 notes: line.notes,
               });
@@ -578,6 +670,11 @@ export class DrcOrdersService {
       subtotal: money(row.subtotal),
       discount_total: money(row.discount_total),
       delivery_fee: money(row.delivery_fee),
+      service_charge: money(row.quote?.service_charge ?? 0),
+      sales_tax: money(row.quote?.sales_tax ?? 0),
+      special_tax: money(row.quote?.special_tax ?? 0),
+      price_includes_tax: row.quote?.price_includes_tax ?? false,
+      tax_breakdown: row.quote?.tax_breakdown ?? [],
       total: money(row.total),
       coupon_code: row.coupon_code,
       payment_method: row.payment_method,
@@ -586,6 +683,7 @@ export class DrcOrdersService {
       notes: row.notes,
       tracker_token: row.tracker_token,
       created_at: row.created_at,
+      accepted_at: row.accepted_at,
       cancelled_at: row.cancelled_at,
       cancel_reason: row.cancel_reason,
       lines: lines
@@ -598,6 +696,10 @@ export class DrcOrdersService {
             unit_price: money(l.unit_price),
             modifiers_total: money(l.modifiers_total),
             modifiers: l.modifiers,
+            combo_line_id: l.combo_line_id,
+            meal: l.combo_snapshot ?? null,
+            builder: l.builder ?? null,
+            builder_extra: money(l.builder_extra),
             line_total: money(l.line_total),
             notes: l.notes,
           }))
@@ -657,7 +759,19 @@ export class DrcOrdersService {
       ...detail,
       invoice: await this.invoiceOf(row.pos_order_id),
       payment_expires_at: await this.paymentExpiry(row),
+      paid_at: await this.paidAtOf(row.id),
     };
+  }
+
+  /* D17: when the online payment succeeded (null for cash / unpaid orders) */
+  private async paidAtOf(orderId: string): Promise<Date | null> {
+    const row = await this.db()('drc_payments')
+      .withSchema(APP)
+      .where({ order_id: orderId, kind: 'charge', status: 'succeeded' })
+      .min<{ paid_at: Date | null }[]>({ paid_at: 'created_at' })
+      .first();
+
+    return row?.paid_at ?? null;
   }
 
   /*
@@ -934,6 +1048,65 @@ export class DrcOrdersService {
       pos_attempts: row.pos_attempts,
       invoice: await this.invoiceOf(row.pos_order_id),
     };
+  }
+
+  /* D16: the cashier's inbox of online orders (status: pending | accepted | rejected | cancelled | all) */
+  async listOnline(
+    query: { branch_id: string; status?: string; limit?: number },
+    scope: DataScope,
+  ) {
+    assertBranchInScope(scope, query.branch_id);
+
+    const q = this.baseQuery().where('o.branch_id', query.branch_id);
+    const status = query.status ?? 'pending';
+
+    if (status === 'pending') {
+      void q
+        .whereNull('o.pos_order_id')
+        .whereIn('o.status', ['placed', 'pending_payment']);
+    } else if (status === 'accepted') {
+      void q.whereNotNull('o.pos_order_id').where('o.status', 'placed');
+    } else if (status !== 'all') {
+      void q.where('o.status', status);
+    }
+
+    const rows = await q
+      .orderBy('o.created_at', 'desc')
+      .limit(query.limit ?? 50)
+      .select<OrderRow[]>(ORDER_COLUMNS);
+    const items = [];
+
+    for (const r of rows) {
+      items.push({
+        ...this.shape(r, await this.linesOf(r.id)),
+        customer: {
+          id: r.customer_id,
+          name: r.guest_name,
+          phone: r.guest_phone,
+        },
+        guest_name: r.guest_name,
+        guest_phone: r.guest_phone,
+        pos_order_id: r.pos_order_id,
+        pos_error: r.pos_error,
+      });
+    }
+
+    return { items };
+  }
+
+  /* the order row for the accept service */
+  async loadForAccept(id: string, scope: DataScope) {
+    const row = await this.load(id);
+
+    assertBranchInScope(scope, row.branch_id);
+
+    return row;
+  }
+
+  async shapeById(id: string) {
+    const row = await this.load(id);
+
+    return this.shape(row, await this.linesOf(id));
   }
 
   async pushForStaff(id: string, scope: DataScope) {

@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '../../../auth/auth.module';
 import { DatabaseModule } from '../../../database/database.module';
 import { CrmModule } from '../../crm/crm.module';
+import { EinvoicingModule } from '../../einvoicing/einvoicing.module';
 import { MenuModule } from '../../menu/menu.module';
 import { PaymentsModule } from '../../payments/payments.module';
 import { PosModule } from '../pos.module';
@@ -53,6 +54,7 @@ import { QrVisitsController } from './qr-visits.controller';
     PosModule,
     QrCoreModule,
     PaymentsModule,
+    EinvoicingModule,
   ],
   controllers: [
     QrAdminController,

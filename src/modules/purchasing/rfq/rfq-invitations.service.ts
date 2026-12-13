@@ -17,6 +17,7 @@ import { PurchaseSettingsService } from '../common/purchase-settings.service';
 
 import type { PublicRfqQuoteDto } from './dto/public-rfq-quote.dto';
 import { RfqsRepository } from './rfqs.repository';
+import { RFQ_LANGUAGES } from './dto/send-rfq.dto';
 import { RfqsService } from './rfqs.service';
 import type { RfqView } from './rfqs.types';
 
@@ -55,11 +56,11 @@ export class RfqInvitationsService {
   ) {}
 
   /* emails every invited supplier of a sent RFQ; failures are recorded, never thrown */
-  async sendAll(rfqId: string): Promise<void> {
+  async sendAll(rfqId: string, language?: string): Promise<void> {
     const rows = await this.invites(rfqId);
 
     for (const row of rows) {
-      await this.sendOne(rfqId, row.supplier_id);
+      await this.sendOne(rfqId, row.supplier_id, language);
     }
   }
 
@@ -67,6 +68,7 @@ export class RfqInvitationsService {
     rfqId: string,
     supplierId: string,
     scope: DataScope,
+    language?: string,
   ): Promise<RfqView> {
     const view = await this.repository.findView(rfqId);
 
@@ -95,12 +97,33 @@ export class RfqInvitationsService {
       });
     }
 
-    await this.sendOne(rfqId, supplierId);
+    await this.sendOne(rfqId, supplierId, language);
 
     return this.rfqs.get(rfqId, scope);
   }
 
-  private async sendOne(rfqId: string, supplierId: string): Promise<void> {
+  /* B28: the asked language, else the restaurant's first menu language, else English */
+  private async mailLanguage(asked: string | undefined): Promise<string> {
+    if (asked) return asked;
+
+    const profile = await this.db
+      .getConnection()('restaurant_profile')
+      .withSchema(APP)
+      .select<{ menu_languages: string[] | null }[]>('menu_languages')
+      .first();
+    const first = profile?.menu_languages?.[0];
+
+    return first && (RFQ_LANGUAGES as readonly string[]).includes(first)
+      ? first
+      : 'en';
+  }
+
+  private async sendOne(
+    rfqId: string,
+    supplierId: string,
+    askedLanguage?: string,
+  ): Promise<void> {
+    const language = await this.mailLanguage(askedLanguage);
     const knex = this.db.getConnection();
     const settings = await this.settings.get();
     const rfq = await this.repository.findView(rfqId);
@@ -146,10 +169,12 @@ export class RfqInvitationsService {
         link: `${base}/${token}`,
         deadline: rfq.deadline,
         expiresOn: expires.toISOString().slice(0, 10),
+        language,
       });
       await table().update({
         token_hash: hashRfqToken(token),
         token_expires_at: expires,
+        language,
         email_to: target.email,
         email_status: 'sent',
         sent_at: new Date(),
@@ -361,7 +386,14 @@ export class RfqInvitationsService {
       .select('name')
       .first<{ name: string } | undefined>();
 
+    const stored = await knex('pur_rfq_suppliers')
+      .withSchema(APP)
+      .where({ rfq_id: invite.rfq_id, supplier_id: invite.supplier_id })
+      .select<{ language: string | null }[]>('language')
+      .first();
+
     return {
+      language: stored?.language ?? null,
       restaurant_name: profile?.name ?? null,
       rfq_number: rfq.rfq_number,
       deadline: rfq.deadline,

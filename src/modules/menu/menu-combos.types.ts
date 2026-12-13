@@ -1,3 +1,9 @@
+import type { BuilderTemplate } from './menu-builder';
+import type {
+  IncludedEntry,
+  PresetModifier,
+  SlotMode,
+} from './menu-combo-meals';
 import type { SalesChannel } from './menu-config.types';
 import type { Allergen, ItemStatus, Translations } from './menu.types';
 
@@ -42,6 +48,10 @@ export interface ComboSlot {
   min_select: number;
   max_select: number;
   sort_order: number;
+  /* E6: v2 (null = the old min/max rule) */
+  mode: SlotMode | null;
+  included: IncludedEntry[];
+  max_extra: number;
 }
 
 export interface ComboSlotItem {
@@ -53,6 +63,10 @@ export interface ComboSlotItem {
   item_status: ItemStatus;
   price_delta: string;
   sort_order: number;
+  /* E6 */
+  choice_id: string;
+  preset_modifiers: PresetModifier[];
+  extra_price: string | null;
 }
 
 export interface ComboBarcode {
@@ -108,8 +122,18 @@ export interface BranchMenuItem {
   badge_label: string | null;
   badge_labels: Translations;
   builder: string | null;
+  /* E2: the "build your order" template of the item in this branch (null = none) */
+  builder_template: BuilderTemplate | null;
+  builder_cover: string | null;
   has_image: boolean;
   image_url: string | null;
+  /* E11: WebP variants of the primary image (null = none made) */
+  image_variants?: Record<
+    string,
+    { url: string; width: number; height: number }
+  > | null;
+  /* A5: every gallery link, primary first */
+  images: string[];
   is_open_price: boolean;
   price: string | null;
   min_amount: string | null;
@@ -166,11 +190,18 @@ export interface BranchMenuCombo {
     names: Translations;
     min_select: number;
     max_select: number;
+    /* E7: meals v2 */
+    mode: SlotMode | null;
+    included: IncludedEntry[];
+    max_extra: number;
     items: {
       item_id: string;
+      choice_id: string;
       name: string;
       names: Translations;
       price_delta: string;
+      preset_modifiers: PresetModifier[];
+      extra_price: string | null;
       available: boolean;
       /*
        * 2.16 — the item keeps its own modifiers and their prices.
@@ -186,6 +217,8 @@ export interface BranchMenu {
   currency_code: string;
   menu_languages: string[];
   menu_version: number;
+  /* E2: the "build your order" feature is on in this branch (published identity) */
+  builder_enabled: boolean;
   local_time: string;
   local_day_of_week: number;
   categories: BranchMenuCategory[];

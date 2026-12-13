@@ -1,7 +1,6 @@
 import { Transform, Type } from 'class-transformer';
 
 import {
-  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -10,8 +9,6 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-
-import type { InventoryItemStatus } from '../inventory-items.types';
 
 /*
  * GET /inventory/items — search + filters + pagination.
@@ -41,9 +38,14 @@ export class ListInventoryItemsQueryDto {
   @MaxLength(200)
   search?: string;
 
+  /*
+   * active (default) | archived | all. Any other value is answered by
+   * the service with 422 INVALID_STATUS (A10), so it is not rejected here.
+   */
   @IsOptional()
-  @IsIn(['active', 'archived'])
-  status?: InventoryItemStatus;
+  @IsString()
+  @MaxLength(20)
+  status?: string;
 
   @IsOptional()
   @IsUUID()

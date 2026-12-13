@@ -519,12 +519,13 @@ export class ConsolidationService {
     return (await this.get(id)).statements;
   }
 
-  async eliminations(runId: string): Promise<EliminationEntry[]> {
+  /* B41: without consolidation_run_id every run's entries come back (newest 1000) */
+  async eliminations(runId?: string): Promise<EliminationEntry[]> {
     const knex = this.databaseService.getConnection();
 
-    await this.get(runId);
+    if (runId) await this.get(runId);
 
-    return knex('org_elimination_entries as x')
+    const query = knex('org_elimination_entries as x')
       .withSchema(APP)
       .join('acc_accounts as a', 'a.id', 'x.gl_account_id')
       .select<EliminationEntry[]>(
@@ -539,9 +540,13 @@ export class ConsolidationService {
         'x.side',
         'x.amount',
       )
-      .where('x.consolidation_run_id', runId)
       .orderBy('x.source_transaction_id', 'asc')
       .orderBy('x.side', 'asc');
+
+    if (runId) void query.where('x.consolidation_run_id', runId);
+    else void query.limit(1000);
+
+    return query;
   }
 
   async exportCsv(

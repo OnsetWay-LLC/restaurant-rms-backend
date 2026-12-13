@@ -75,6 +75,7 @@ export class NotesService {
         'n.updated_at',
         'n.created_by',
         'u.full_name as created_by_name',
+        'u.full_name as author_name',
       )
       .orderBy([
         { column: 'n.is_pinned', order: 'desc' },

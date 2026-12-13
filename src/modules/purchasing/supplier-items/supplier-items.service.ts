@@ -105,17 +105,26 @@ export class SupplierItemsService {
     return this.databaseService.getConnection();
   }
 
+  /* B31: one row shape everywhere (list, create, update, by-item) */
+  private joined() {
+    return this.db()('pur_supplier_items as si')
+      .withSchema(APP)
+      .leftJoin('inv_items as i', 'i.id', 'si.item_id')
+      .leftJoin('uom_units as u', 'u.id', 'si.uom_id')
+      .select('si.*', 'i.name as item_name', 'u.code as uom_code');
+  }
+
+  private async view(id: string): Promise<SupplierItemRow> {
+    return (await this.joined().where('si.id', id).first()) as never;
+  }
+
   async list(
     supplierId: string,
     includeInactive = false,
   ): Promise<
     (SupplierItemRow & { item_name: string | null; uom_code: string | null })[]
   > {
-    const query = this.db()('pur_supplier_items as si')
-      .withSchema(APP)
-      .leftJoin('inv_items as i', 'i.id', 'si.item_id')
-      .leftJoin('uom_units as u', 'u.id', 'si.uom_id')
-      .select('si.*', 'i.name as item_name', 'u.code as uom_code')
+    const query = this.joined()
       .where('si.supplier_id', supplierId)
       .orderBy('i.name', 'asc');
 
@@ -125,6 +134,27 @@ export class SupplierItemsService {
   }
 
   async create(
+    supplierId: string,
+    dto: CreateSupplierItemDto,
+    actorUserId: string,
+  ): Promise<SupplierItemRow> {
+    const row = await this.createRow(supplierId, dto, actorUserId);
+
+    return this.view(row.id);
+  }
+
+  async update(
+    supplierId: string,
+    id: string,
+    dto: UpdateSupplierItemDto,
+    actorUserId: string,
+  ): Promise<SupplierItemRow> {
+    const row = await this.updateRow(supplierId, id, dto, actorUserId);
+
+    return this.view(row.id);
+  }
+
+  private async createRow(
     supplierId: string,
     dto: CreateSupplierItemDto,
     actorUserId: string,
@@ -172,7 +202,7 @@ export class SupplierItemsService {
     }
   }
 
-  async update(
+  private async updateRow(
     supplierId: string,
     id: string,
     dto: UpdateSupplierItemDto,
@@ -364,13 +394,12 @@ export class SupplierItemsService {
 
   /* preferred supplier of an item (used to suggest the supplier) */
   async preferredFor(itemId: string): Promise<SupplierItemRow[]> {
-    return this.db()<SupplierItemRow>('pur_supplier_items')
-      .withSchema(APP)
-      .where({ item_id: itemId, is_active: true })
+    return (await this.joined()
+      .where({ 'si.item_id': itemId, 'si.is_active': true })
       .orderBy([
-        { column: 'is_preferred', order: 'desc' },
-        { column: 'agreed_price', order: 'asc' },
-      ]);
+        { column: 'si.is_preferred', order: 'desc' },
+        { column: 'si.agreed_price', order: 'asc' },
+      ])) as never;
   }
 
   /* ------------------------------ contacts ------------------------ */

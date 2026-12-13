@@ -1,7 +1,9 @@
+import type { MealSelectionDto } from '../menu/dto/meal.dto';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import Decimal from 'decimal.js';
 import type { Knex } from 'knex';
 
+import { picksOfSnapshot } from '../menu/menu-builder.service';
 import { DatabaseService } from '../../database/database.service';
 import { WalletService } from '../crm/wallet/wallet.service';
 import { LoyaltyService } from '../loyalty/points/loyalty.service';
@@ -38,10 +40,14 @@ export interface PromotionRow {
 }
 
 interface PastLine {
+  combo_id: string | null;
+  combo_line_id: string | null;
+  combo_selection: unknown;
   item_id: string;
   quantity: string;
   unit_price: string;
   modifiers: { group_id: string; option_id: string }[];
+  builder: unknown;
   notes: string | null;
 }
 
@@ -386,10 +392,14 @@ export class DrcAccountService {
       .where({ order_id: order.id })
       .orderBy('line_no', 'asc')
       .select<PastLine[]>(
+        'combo_id',
+        'combo_line_id',
+        'combo_selection',
         'item_id',
         'quantity',
         'unit_price',
         'modifiers',
+        'builder',
         'notes',
       );
     const menu = settings.online_enabled
@@ -414,6 +424,30 @@ export class DrcAccountService {
     await this.cart.clear(session);
 
     for (const line of lines) {
+      /* E8: a meal = several rows; only the carrier row (it holds the selection) is re-added */
+      if (line.combo_line_id && !line.combo_selection) continue;
+
+      if (line.combo_line_id && line.combo_selection && line.combo_id) {
+        try {
+          await this.cart.addLine(session, {
+            item_id: line.item_id,
+            combo_id: line.combo_id,
+            quantity: Number(line.quantity),
+            combo: line.combo_selection as MealSelectionDto,
+            notes: line.notes ?? undefined,
+          });
+          added.push({ item_id: line.combo_id, name: 'meal' });
+        } catch (error) {
+          const code =
+            (error as { getResponse?: () => { code?: string } }).getResponse?.()
+              .code ?? 'DRC_ITEM_UNAVAILABLE';
+
+          skipped.push({ item_id: line.combo_id, reason: code });
+        }
+
+        continue;
+      }
+
       const item = menu ? findItem(menu.categories, line.item_id) : null;
 
       if (!item) {
@@ -426,6 +460,7 @@ export class DrcAccountService {
           item_id: line.item_id,
           quantity: Number(line.quantity),
           modifiers: line.modifiers,
+          builder: picksOfSnapshot(line.builder) ?? undefined,
           notes: line.notes ?? undefined,
         });
         added.push({ item_id: item.id, name: item.name });

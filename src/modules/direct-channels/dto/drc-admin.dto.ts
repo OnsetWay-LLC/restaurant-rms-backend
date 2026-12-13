@@ -51,6 +51,9 @@ export class UpdateDrcSettingsDto {
   @IsOptional() @IsUUID() pos_terminal_id?: string | null;
   @IsOptional() @IsUUID() pos_user_id?: string | null;
   @IsOptional() @IsBoolean() auto_send_to_kitchen?: boolean;
+
+  /* D19: the branch address shown to customers */
+  @IsOptional() @IsString() @MaxLength(300) address?: string | null;
 }
 
 export class SeoUpsertDto {
@@ -135,7 +138,30 @@ export class ReservationsQueryDto {
   @Matches(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)
   date?: string;
 
+  /* C17: a range of days (max 62), in the branch time zone */
+  @IsOptional()
+  @Matches(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)
+  from?: string;
+
+  @IsOptional()
+  @Matches(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)
+  to?: string;
+
   @IsOptional()
   @IsIn(['booked', 'cancelled', 'seated', 'no_show', 'completed'])
   status?: string;
+}
+
+/* C18 */
+export class SetReservationStatusDto {
+  @IsIn(['booked', 'seated', 'no_show', 'completed'])
+  status!: 'booked' | 'seated' | 'no_show' | 'completed';
+
+  /* 5-120, or null to clear the "will be late" note */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(5)
+  @Max(120)
+  late_minutes?: number | null;
 }

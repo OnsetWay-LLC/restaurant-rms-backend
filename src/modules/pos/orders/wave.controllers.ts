@@ -20,6 +20,8 @@ import { distinctUntilChanged, from, map, switchMap, timer } from 'rxjs';
 import type { Observable } from 'rxjs';
 
 import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
+import { requireAnyOfScope } from '../../../auth/authorization/any-of-permissions';
+import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 import { CurrentUser } from '../../../auth/decorators/current-user.decorator';
 import { CurrentDataScope } from '../../../auth/decorators/data-scope.decorator';
@@ -43,6 +45,7 @@ import {
   PluListQueryDto,
   PluLookupQueryDto,
   QuickNotesQueryDto,
+  StaffQueryDto,
   SetAckSettingsDto,
   SetPluDto,
   SwapLineDto,
@@ -51,6 +54,7 @@ import {
 } from './dto/wave.dto';
 import { KitchenAckService } from './kitchen-ack.service';
 import { LineOpsService } from './line-ops.service';
+import { PosStaffService } from './pos-staff.service';
 import { WaveCatalogService } from './wave-catalog.service';
 
 /* W2_POS — line operations on an order (modifier edit, swap, duplicate, hold / fire). */
@@ -255,7 +259,29 @@ export class WaveKitchenController {
 @Controller('pos')
 @UseGuards(JwtAuthGuard, PermissionGuard)
 export class WaveCatalogController {
-  constructor(private readonly catalog: WaveCatalogService) {}
+  constructor(
+    private readonly catalog: WaveCatalogService,
+    private readonly staff: PosStaffService,
+  ) {}
+
+  /*
+   * B1: staff list for "transfer order" and the tip owner. Accepts either
+   * permission, so the guard decorator is left off and the check is here.
+   */
+  @Get('staff')
+  listStaff(
+    @Query() query: StaffQueryDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ) {
+    const scope = requireAnyOfScope(user.authorization.assignments, [
+      'pos.order.create',
+      'pos.order.transfer',
+    ]);
+
+    assertBranchInScope(scope, query.branch_id);
+
+    return this.staff.list(query.branch_id);
+  }
 
   @Get('menu/favorites')
   @RequirePermission('pos.order.create', { scope: 'any' })
@@ -327,12 +353,27 @@ export class WaveCatalogController {
     return this.catalog.deletePlu(id, scope);
   }
 
+  /*
+   * B3: the cashier (pos.order.create) and the manager of the notes
+   * (pos.quicknote.manage) can both read. Inactive notes are for the
+   * manager only. No decorator: the check is in the handler.
+   */
   @Get('quick-notes')
-  @RequirePermission('pos.order.create', { scope: 'any' })
   listNotes(
     @Query() query: QuickNotesQueryDto,
-    @CurrentDataScope() scope: DataScope,
+    @CurrentUser() user: AuthenticatedUserContext,
   ) {
+    const scope = requireAnyOfScope(user.authorization.assignments, [
+      'pos.order.create',
+      'pos.quicknote.manage',
+    ]);
+
+    if (query.include_inactive === 'true') {
+      requireAnyOfScope(user.authorization.assignments, [
+        'pos.quicknote.manage',
+      ]);
+    }
+
     return this.catalog.listNotes(query, scope);
   }
 

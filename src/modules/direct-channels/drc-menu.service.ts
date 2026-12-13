@@ -205,7 +205,14 @@ export class DrcMenuService {
      * when the branch takes no online orders, defaults to the qr_order channel and
      * counts the visit by source. Everything else behaves as before.
      */
-    const qrView = query.channel === 'qr_order' || query.src !== undefined;
+    /*
+     * D18: an explicit channel other than qr_order (the online store sends
+     * channel=delivery&src=social) is the ONLINE view: a branch that takes no
+     * online orders answers 404 DRC_ONLINE_DISABLED exactly as without src.
+     */
+    const qrView =
+      query.channel === 'qr_order' ||
+      (query.src !== undefined && query.channel === undefined);
     const { branch, settings } = qrView
       ? await this.branchWithSettings(code)
       : await this.settings.onlineBranchByCode(code);

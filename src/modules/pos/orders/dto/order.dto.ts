@@ -13,9 +13,12 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
+import { BuilderSelectionDto } from '../../../menu/dto/builder.dto';
+import { MealSelectionDto } from '../../../menu/dto/meal.dto';
 import { ORDER_TYPES } from '../orders.types';
 
 export class CreateOrderDto {
@@ -92,8 +95,20 @@ export class SelectedModifierDto {
 }
 
 export class AddLineDto {
+  /* a meal line has combo_id instead of item_id */
+  @ValidateIf((o: AddLineDto) => o.combo_id === undefined)
   @IsUUID()
   item_id!: string;
+
+  /* E8: a meal (combo v2) - quantity is then a whole number of meals */
+  @IsOptional()
+  @IsUUID()
+  combo_id?: string;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => MealSelectionDto)
+  combo?: MealSelectionDto;
 
   @IsNumber({ maxDecimalPlaces: 3 })
   @Min(0.001)
@@ -129,6 +144,12 @@ export class AddLineDto {
   @IsOptional()
   @IsUUID()
   scale_reading_id?: string;
+
+  /* E3: the picks of a build-your-order item (null / missing = a normal line) */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => BuilderSelectionDto)
+  builder?: BuilderSelectionDto | null;
 }
 
 export class UpdateLineDto {

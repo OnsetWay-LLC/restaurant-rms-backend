@@ -7,6 +7,7 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 
 import type { AuthenticatedUserContext } from './authenticated-user.types';
 
@@ -32,6 +33,8 @@ import { EmailVerificationService } from './services/email-verification.service'
 
 import { PasswordResetService } from './services/password-reset.service';
 
+/* 20 requests / minute / IP on every auth route (brute-force protection). */
+@Throttle({ default: { limit: 20, ttl: 60000 } })
 @Controller('auth')
 export class AuthController {
   constructor(

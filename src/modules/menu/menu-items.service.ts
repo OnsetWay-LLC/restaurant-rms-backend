@@ -23,12 +23,22 @@ import { MenuConfigRepository } from './menu-config.repository';
 import { SALES_CHANNELS } from './menu-config.types';
 import { normalizeChannels } from './menu-extras.helpers';
 import { removeMenuImage, saveMenuImage } from './menu-image-storage';
+import {
+  makeVariants,
+  parseEdit,
+  readOriginal,
+  removeOriginal,
+  removeVariants,
+  saveOriginal,
+} from './menu-image-processing';
 import { MenuLocaleService } from './menu-locale.service';
+import { logBasePriceChange } from './menu-price-log';
 import type { MenuSettings } from './menu-locale.service';
 import { MenuModifiersService } from './menu-modifiers.service';
 import { MenuRepository } from './menu.repository';
 import type {
   ItemImage,
+  ItemImageRow,
   MenuItem,
   MenuItemDetail,
   MenuItemView,
@@ -44,6 +54,18 @@ function isUniqueViolation(error: unknown, constraint?: string): boolean {
 }
 
 const MAX_GALLERY_IMAGES = 10;
+
+/* E11: the shown image + the optional original, as multer gives them */
+export interface UploadedImageFiles {
+  file?: UploadedImage[];
+  original?: UploadedImage[];
+}
+
+interface StoredImage {
+  saved: { path: string; mime: string };
+  original: { path: string; mime: string } | null;
+  processed: Awaited<ReturnType<typeof makeVariants>>;
+}
 
 function amount(value: number | string | null | undefined): string | null {
   return value === null || value === undefined
@@ -232,6 +254,7 @@ export class MenuItemsService {
           badge_labels: badges?.map ?? {},
           channels,
           builder: dto.builder ?? null,
+          builder_cover: dto.builder ? (dto.builder_cover ?? 'exploded') : null,
           archived_at: status === 'archived' ? new Date() : null,
           created_by: actorUserId,
         });
@@ -312,6 +335,20 @@ export class MenuItemsService {
     if (dto.channels !== undefined)
       data.channels = normalizeChannels(dto.channels);
     if (dto.builder !== undefined) data.builder = dto.builder;
+    if (dto.builder_cover !== undefined) data.builder_cover = dto.builder_cover;
+
+    /* E5: a builder item without a cover choice gets 'exploded'; a normal item has none */
+    const finalBuilder =
+      dto.builder !== undefined ? dto.builder : (item.builder ?? null);
+
+    if (finalBuilder === null) {
+      data.builder_cover = null;
+    } else if (
+      dto.builder_cover === undefined &&
+      (item.builder_cover ?? null) === null
+    ) {
+      data.builder_cover = 'exploded';
+    }
 
     const categoryId = dto.category_id ?? item.category_id;
     const category = await this.loadCategory(categoryId);
@@ -393,6 +430,20 @@ export class MenuItemsService {
           updated_by: actorUserId,
         });
 
+        if (
+          typeof data.base_price === 'string' &&
+          !new Decimal(data.base_price).equals(item.base_price)
+        ) {
+          await logBasePriceChange(trx, {
+            entityType: 'item',
+            id,
+            oldPrice: item.base_price,
+            newPrice: data.base_price,
+            currency: settings.base_currency,
+            userId: actorUserId,
+          });
+        }
+
         if (dto.currency_prices !== undefined) {
           await this.configRepository.saveCurrencyPrices(
             trx,
@@ -456,33 +507,40 @@ export class MenuItemsService {
       });
     }
 
-    const saved = await saveMenuImage(file);
-    const old = (await this.repository.listImages(id)).find(
+    const stored = await this.storeImage(file, undefined);
+    const old = (await this.repository.listImageRows(id)).find(
       (image) => image.is_primary,
     );
 
     /*
      * Replaces the primary image (2.2: the other gallery images stay).
      */
-    await this.repository.knex.transaction(async (trx) => {
-      if (old) {
-        await this.repository.updateImage(trx, old.id, {
-          image_path: saved.path,
-          image_mime: saved.mime,
-        });
-      } else {
-        await this.repository.insertImage(trx, {
-          item_id: id,
-          image_path: saved.path,
-          image_mime: saved.mime,
-          is_primary: true,
-          created_by: actorUserId,
-        });
-      }
+    try {
+      await this.repository.knex.transaction(async (trx) => {
+        if (old) {
+          await this.repository.updateImage(
+            trx,
+            old.id,
+            this.imageColumns(stored, null),
+          );
+        } else {
+          await this.repository.insertImage(trx, {
+            item_id: id,
+            ...this.imageColumns(stored, null),
+            is_primary: true,
+            created_by: actorUserId,
+          });
+        }
 
-      await this.syncPrimaryImage(trx, id, actorUserId);
-    });
-    await removeMenuImage(old?.image_path ?? item.image_path);
+        await this.syncPrimaryImage(trx, id, actorUserId);
+      });
+    } catch (error) {
+      await this.discardStored(stored);
+      throw error;
+    }
+
+    if (old) await this.discardRow(old);
+    else await removeMenuImage(item.image_path);
 
     return this.detail(id);
   }
@@ -515,10 +573,13 @@ export class MenuItemsService {
 
   async addImage(
     id: string,
-    file: UploadedImage | undefined,
+    files: UploadedImageFiles | undefined,
+    editRaw: unknown,
     actorUserId: string,
   ): Promise<ItemImage[]> {
     await this.loadItem(id);
+
+    const file = files?.file?.[0];
 
     if (!file) {
       throw new UnprocessableEntityException({
@@ -527,6 +588,7 @@ export class MenuItemsService {
       });
     }
 
+    const edit = parseEdit(editRaw);
     const current = await this.repository.listImages(id);
 
     if (current.length >= MAX_GALLERY_IMAGES) {
@@ -537,21 +599,136 @@ export class MenuItemsService {
       });
     }
 
-    const saved = await saveMenuImage(file);
+    const stored = await this.storeImage(file, files?.original?.[0]);
 
-    await this.repository.knex.transaction(async (trx) => {
-      await this.repository.insertImage(trx, {
-        item_id: id,
-        image_path: saved.path,
-        image_mime: saved.mime,
-        sort_order: current.length,
-        is_primary: current.length === 0,
-        created_by: actorUserId,
+    try {
+      await this.repository.knex.transaction(async (trx) => {
+        await this.repository.insertImage(trx, {
+          item_id: id,
+          ...this.imageColumns(stored, edit),
+          sort_order: current.length,
+          is_primary: current.length === 0,
+          created_by: actorUserId,
+        });
+        await this.syncPrimaryImage(trx, id, actorUserId);
       });
-      await this.syncPrimaryImage(trx, id, actorUserId);
-    });
+    } catch (error) {
+      await this.discardStored(stored);
+      throw error;
+    }
 
     return this.repository.listImages(id);
+  }
+
+  /* E11.4: replace an image in its place (same id / sort_order / is_primary) */
+  async replaceImage(
+    id: string,
+    imageId: string,
+    files: UploadedImageFiles | undefined,
+    editRaw: unknown,
+    actorUserId: string,
+  ): Promise<ItemImage[]> {
+    const old = await this.loadImageRow(id, imageId);
+    const file = files?.file?.[0];
+
+    if (!file) {
+      throw new UnprocessableEntityException({
+        code: 'IMAGE_REQUIRED',
+        message: 'Send the image in the "file" field.',
+      });
+    }
+
+    const edit = parseEdit(editRaw);
+    const stored = await this.storeImage(file, files?.original?.[0]);
+
+    try {
+      await this.repository.knex.transaction(async (trx) => {
+        await this.repository.updateImage(
+          trx,
+          imageId,
+          this.imageColumns(stored, edit),
+        );
+        await this.syncPrimaryImage(trx, id, actorUserId);
+      });
+    } catch (error) {
+      await this.discardStored(stored);
+      throw error;
+    }
+
+    await this.discardRow(old);
+
+    return this.repository.listImages(id);
+  }
+
+  /* E11.1: the original, only for whoever has mnu.item.update (the controller checks) */
+  async originalOf(
+    id: string,
+    imageId: string,
+  ): Promise<{ buffer: Buffer; mime: string }> {
+    const row = await this.loadImageRow(id, imageId);
+    const buffer = row.original_path
+      ? await readOriginal(row.original_path)
+      : null;
+
+    if (!buffer) {
+      throw new NotFoundException({
+        code: 'IMAGE_ORIGINAL_NOT_FOUND',
+        message: 'This image has no original.',
+      });
+    }
+
+    return { buffer, mime: row.original_mime ?? 'application/octet-stream' };
+  }
+
+  private async storeImage(
+    file: UploadedImage,
+    originalFile: UploadedImage | undefined,
+  ): Promise<StoredImage> {
+    const saved = await saveMenuImage(file);
+    let original: { path: string; mime: string } | null = null;
+
+    try {
+      original = originalFile ? await saveOriginal(originalFile) : null;
+
+      const processed = await makeVariants(file.buffer);
+
+      return { saved, original, processed };
+    } catch (error) {
+      await removeMenuImage(saved.path);
+      await removeOriginal(original?.path ?? null);
+      throw error;
+    }
+  }
+
+  private imageColumns(
+    stored: StoredImage,
+    edit: Record<string, unknown> | null,
+  ): Record<string, unknown> {
+    return {
+      image_path: stored.saved.path,
+      image_mime: stored.saved.mime,
+      original_path: stored.original?.path ?? null,
+      original_mime: stored.original?.mime ?? null,
+      edit: edit ? JSON.stringify(edit) : null,
+      width: stored.processed.width,
+      height: stored.processed.height,
+      variants: stored.processed.variants
+        ? JSON.stringify(stored.processed.variants)
+        : null,
+    };
+  }
+
+  private async discardStored(stored: StoredImage): Promise<void> {
+    await removeMenuImage(stored.saved.path);
+    await removeOriginal(stored.original?.path ?? null);
+    await removeVariants(stored.processed.variants);
+  }
+
+  /* delete the files of an image row: shown image, variants and original */
+  private async discardRow(row: ItemImageRow): Promise<void> {
+    await removeMenuImage(row.image_path);
+    await removeOriginal(row.original_path);
+    await removeVariants(row.variants_raw);
   }
 
   async updateImage(
@@ -595,7 +772,7 @@ export class MenuItemsService {
     imageId: string,
     actorUserId: string,
   ): Promise<MenuItemDetail> {
-    const image = await this.loadImage(id, imageId);
+    const image = await this.loadImageRow(id, imageId);
 
     await this.repository.knex.transaction(async (trx) => {
       await this.repository.deleteImage(trx, imageId);
@@ -610,9 +787,29 @@ export class MenuItemsService {
 
       await this.syncPrimaryImage(trx, id, actorUserId);
     });
-    await removeMenuImage(image.image_path);
+    await this.discardRow(image);
 
     return this.detail(id);
+  }
+
+  private async loadImageRow(
+    id: string,
+    imageId: string,
+  ): Promise<ItemImageRow> {
+    await this.loadItem(id);
+
+    const row = (await this.repository.listImageRows(id)).find(
+      (r) => r.id === imageId,
+    );
+
+    if (!row) {
+      throw new NotFoundException({
+        code: 'IMAGE_NOT_FOUND',
+        message: 'Image was not found on this item.',
+      });
+    }
+
+    return row;
   }
 
   private async loadImage(id: string, imageId: string): Promise<ItemImage> {
@@ -640,13 +837,16 @@ export class MenuItemsService {
     id: string,
     actorUserId: string,
   ): Promise<void> {
-    const primary = (await this.repository.listImages(id, db)).find(
+    const primary = (await this.repository.listImageRows(id, db)).find(
       (image) => image.is_primary,
     );
 
     await this.repository.updateItem(db, id, {
       image_path: primary?.image_path ?? null,
       image_mime: primary?.image_mime ?? null,
+      image_variants: primary?.variants_raw
+        ? JSON.stringify(primary.variants_raw)
+        : null,
       updated_by: actorUserId,
     });
   }

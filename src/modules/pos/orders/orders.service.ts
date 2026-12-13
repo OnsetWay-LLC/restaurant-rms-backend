@@ -7,6 +7,8 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+
 import Decimal from 'decimal.js';
 import type { Knex } from 'knex';
 
@@ -20,6 +22,8 @@ import { hasPermissionForBranch } from '../../../auth/authorization/permission-c
 import { DatabaseService } from '../../../database/database.service';
 import { allergiesOfCustomers } from '../../crm/preferences/customer-allergies';
 import type { BranchMenuItem } from '../../menu/menu-combos.types';
+import { MenuBuilderService } from '../../menu/menu-builder.service';
+import { MenuMealService } from '../../menu/menu-meal.service';
 import { SclReadingsService } from '../../payments/scales/scl-readings.service';
 import { HoldsService } from '../../quality/holds/holds.service';
 import { ActivationGuardService } from '../../glue/activation-guard.service';
@@ -54,6 +58,7 @@ import type {
 } from './orders.types';
 import { PosMenuService } from './pos-menu.service';
 import { PosPromotionsService } from './pos-promotions.service';
+import { trackerTokenOf } from '../qr/qr-tracker-token';
 import { PosQrNotifyService } from './pos-qr-notify.service';
 
 const APP = 'app';
@@ -70,6 +75,89 @@ function isUnique(error: unknown): boolean {
 
 const round3 = (value: number): number => Math.round(value * 1000) / 1000;
 
+interface MealSnapshot {
+  combo_id: string;
+  name: string;
+  names: unknown;
+  quantity: number;
+  unit_price: string;
+  price: string;
+  slots: unknown;
+}
+
+/* E8: the carrier line (the first of a meal) holds the snapshot */
+function carrierOf(
+  lines: OrderLineRow[],
+  comboLineId: string,
+): OrderLineRow | undefined {
+  return lines.find(
+    (l) => l.combo_line_id === comboLineId && l.combo_snapshot !== null,
+  );
+}
+
+function mealRefOf(line: OrderLineRow, lines: OrderLineRow[]) {
+  if (!line.combo_line_id) return null;
+
+  const snap = carrierOf(lines, line.combo_line_id)?.combo_snapshot as
+    MealSnapshot | undefined;
+
+  if (!snap) return null;
+
+  return {
+    combo_id: snap.combo_id,
+    combo_line_id: line.combo_line_id,
+    name: snap.name,
+    quantity: snap.quantity,
+    unit_price: snap.unit_price,
+    price: snap.price,
+    charged: snap.price,
+    discount: '0.0000',
+    price_gap: null,
+  };
+}
+
+function mealsOf(lines: OrderLineRow[]) {
+  const ids = [
+    ...new Set(
+      lines.filter((l) => l.combo_line_id !== null).map((l) => l.combo_line_id),
+    ),
+  ] as string[];
+
+  return ids.flatMap((comboLineId) => {
+    const snap = carrierOf(lines, comboLineId)?.combo_snapshot as
+      MealSnapshot | undefined;
+
+    if (!snap) return [];
+
+    const mine = lines.filter((l) => l.combo_line_id === comboLineId);
+
+    return [
+      {
+        kind: 'combo',
+        combo_line_id: comboLineId,
+        combo_id: snap.combo_id,
+        name: snap.name,
+        names: snap.names,
+        quantity: snap.quantity,
+        unit_price: snap.unit_price,
+        price: snap.price,
+        status: mine.every((l) => l.status === 'active')
+          ? 'active'
+          : (mine[0]?.status ?? 'active'),
+        slots: snap.slots,
+        components: mine.map((l) => ({
+          id: l.id,
+          item_id: l.item_id,
+          name: l.name,
+          quantity: l.quantity,
+          station_id: l.station_id,
+          kitchen_status: l.kitchen_status,
+        })),
+      },
+    ];
+  });
+}
+
 @Injectable()
 export class OrdersService {
   constructor(
@@ -83,6 +171,8 @@ export class OrdersService {
     private readonly scale: SclReadingsService,
     private readonly activationGuard: ActivationGuardService,
     private readonly posGuards: PosGuardsService,
+    private readonly builders: MenuBuilderService,
+    private readonly meals: MenuMealService,
   ) {}
 
   private db() {
@@ -246,6 +336,29 @@ export class OrdersService {
   }
 
   /* ---------- mutation wrapper ---------- */
+
+  /* E10: the other active lines of the same meal (the meal is voided as a whole) */
+  async mealSiblingIds(orderId: string, lineId: string): Promise<string[]> {
+    const line = await this.db()('pos_order_lines')
+      .withSchema(APP)
+      .where({ id: lineId, order_id: orderId })
+      .first<{ combo_line_id: string | null } | undefined>('combo_line_id');
+
+    if (!line?.combo_line_id) return [];
+
+    const rows = await this.db()('pos_order_lines')
+      .withSchema(APP)
+      .where({
+        order_id: orderId,
+        combo_line_id: line.combo_line_id,
+        status: 'active',
+      })
+      .whereNot({ id: lineId })
+      .orderBy('line_no', 'asc')
+      .select<{ id: string }[]>('id');
+
+    return rows.map((r) => r.id);
+  }
 
   async mutateOrder(
     id: string,
@@ -676,6 +789,12 @@ export class OrdersService {
     scope: DataScope,
   ) {
     return this.mutateOrder(id, user, scope, async (trx, order) => {
+      if (dto.combo_id !== undefined) {
+        await this.addMealLines(trx, order, dto, user);
+
+        return;
+      }
+
       const { item } = await this.posMenu.item(
         order.branch_id,
         order.order_type as 'dine_in',
@@ -742,8 +861,15 @@ export class OrdersService {
       });
 
       const picked = this.validateModifiers(item, dto);
+      /* E3/E4: the build-your-order picks are checked and priced from the published template */
+      const built = await this.builders.resolve(
+        order.branch_id,
+        item,
+        dto.builder,
+      );
       const modifiersTotal = round3(
-        picked.reduce((sum, p) => sum + Number(p.price_delta), 0),
+        picked.reduce((sum, p) => sum + Number(p.price_delta), 0) +
+          Number(built?.extra ?? 0),
       );
 
       const last = await trx('pos_order_lines')
@@ -765,6 +891,8 @@ export class OrdersService {
           quantity: dto.quantity,
           unit_price: unitPrice,
           modifiers_total: modifiersTotal,
+          builder: built ? JSON.stringify(built.snapshot) : null,
+          builder_extra: built?.extra ?? '0.0000',
           price_source: item.price_source,
           tax_group_code: item.tax_group_code,
           course: dto.course ?? 1,
@@ -813,11 +941,136 @@ export class OrdersService {
           unit_price: unitPrice,
           modifiers_total: modifiersTotal,
           modifiers: picked.map((p) => p.option_id),
+          ...(built
+            ? { builder: built.snapshot, builder_extra: built.extra }
+            : {}),
           ...(weighed ? { scale_reading_id: weighed.id } : {}),
         },
         { lineId: line.id },
       );
     });
+  }
+
+  /*
+   * E8: a meal becomes a group of ordinary lines, one per component, tied by
+   * combo_line_id. The FIRST line carries the whole price (and the snapshot);
+   * when its component has more than one unit per meal the rest of those units
+   * go on a second, free line, so the carrier is always exactly "n meals x price".
+   */
+  private async addMealLines(
+    trx: Knex.Transaction,
+    order: OrderRow,
+    dto: AddLineDto,
+    user: AuthenticatedUserContext,
+  ): Promise<void> {
+    const menu = await this.posMenu.menu(
+      order.branch_id,
+      order.order_type as 'dine_in',
+    );
+    const meal = this.meals.resolve(menu, {
+      combo_id: dto.combo_id as string,
+      quantity: dto.quantity,
+      combo: dto.combo,
+    });
+
+    for (const component of meal.components) {
+      await this.assertNotOnHold(component.item.id, order.branch_id);
+    }
+
+    const comboLineId = randomUUID();
+    const last = await trx('pos_order_lines')
+      .withSchema(APP)
+      .where({ order_id: order.id })
+      .max<{ max: number | null }>('line_no as max')
+      .first();
+    let lineNo = last?.max ?? 0;
+    const rows: {
+      component: (typeof meal.components)[number];
+      quantity: number;
+      carrier: boolean;
+    }[] = [];
+
+    meal.components.forEach((component, index) => {
+      if (index === 0) {
+        rows.push({ component, quantity: meal.quantity, carrier: true });
+
+        if (component.quantity > 1) {
+          rows.push({
+            component,
+            quantity: (component.quantity - 1) * meal.quantity,
+            carrier: false,
+          });
+        }
+      } else {
+        rows.push({
+          component,
+          quantity: component.quantity * meal.quantity,
+          carrier: false,
+        });
+      }
+    });
+
+    for (const row of rows) {
+      lineNo += 1;
+
+      const [line] = await trx('pos_order_lines')
+        .withSchema(APP)
+        .insert({
+          order_id: order.id,
+          line_no: lineNo,
+          item_id: row.component.item.id,
+          name: row.component.item.name,
+          names: JSON.stringify(row.component.item.names ?? null),
+          sku: row.component.item.sku,
+          quantity: row.quantity,
+          unit_price: row.carrier ? meal.price.unit_price : '0.0000',
+          modifiers_total: 0,
+          price_source: meal.combo.price_source,
+          tax_group_code: meal.combo.tax_group_code,
+          course: dto.course ?? 1,
+          notes: dto.notes ?? null,
+          combo_id: meal.combo.id,
+          combo_line_id: comboLineId,
+          combo_snapshot: row.carrier ? JSON.stringify(meal.snapshot) : null,
+          created_by: user.claims.sub,
+        })
+        .returning<OrderLineRow[]>('*');
+
+      /* priced inside the meal, so the rows carry the names only */
+      if (row.component.modifiers.length > 0) {
+        await trx('pos_order_line_modifiers')
+          .withSchema(APP)
+          .insert(
+            row.component.modifiers.map((m) => ({
+              line_id: line.id,
+              group_id: m.group_id,
+              option_id: m.option_id,
+              group_name: m.group_name,
+              name: m.name,
+              names: JSON.stringify(m.names ?? null),
+              price_delta: '0.0000',
+            })),
+          );
+      }
+
+      await this.events.append(
+        trx,
+        order.id,
+        'line_added',
+        user.claims.sub,
+        {
+          line_no: lineNo,
+          item_id: row.component.item.id,
+          name: row.component.item.name,
+          quantity: row.quantity,
+          unit_price: row.carrier ? meal.price.unit_price : '0.0000',
+          combo_id: meal.combo.id,
+          combo_line_id: comboLineId,
+          ...(row.carrier ? { meal: meal.snapshot } : {}),
+        },
+        { lineId: line.id },
+      );
+    }
   }
 
   private async loadLine(
@@ -922,16 +1175,22 @@ export class OrdersService {
     return this.mutateOrder(id, user, scope, async (trx, order) => {
       const line = await this.loadLine(trx, order.id, lineId);
 
-      await trx('pos_order_lines')
+      /* E8: removing any line of a meal removes the whole meal */
+      const target = trx('pos_order_lines')
         .withSchema(APP)
-        .where({ id: line.id })
-        .update({
-          status: 'removed',
-          removed_by: user.claims.sub,
-          removed_at: new Date(),
-          remove_reason: dto.reason ?? null,
-          updated_at: new Date(),
-        });
+        .where({ order_id: order.id, status: 'active' });
+
+      if (line.combo_line_id)
+        void target.where({ combo_line_id: line.combo_line_id });
+      else void target.where({ id: line.id });
+
+      await target.update({
+        status: 'removed',
+        removed_by: user.claims.sub,
+        removed_at: new Date(),
+        remove_reason: dto.reason ?? null,
+        updated_at: new Date(),
+      });
       await this.events.append(
         trx,
         order.id,
@@ -1248,6 +1507,16 @@ export class OrdersService {
 
     return {
       ...order,
+      /* C7: the follow-your-order token (null when the order has none yet) */
+      tracker_token: await trackerTokenOf(
+        this.db(),
+        id,
+        /* a takeaway / drive-thru order (no table) that is no longer a draft gets its token by itself */
+        !order.table_id &&
+          !['draft', 'cancelled', 'voided'].includes(order.status)
+          ? { branchId: order.branch_id }
+          : undefined,
+      ),
       allergy_warnings: allergies,
       call_notes: callNotes,
       split_shares: splitShares,
@@ -1261,7 +1530,9 @@ export class OrdersService {
       lines: lines.map((line) => ({
         ...line,
         modifiers: modifiers.filter((m) => m.line_id === line.id),
+        combo_ref: mealRefOf(line, lines),
       })),
+      meals: mealsOf(lines),
       discounts,
       totals,
       totals_error: error,
@@ -1305,7 +1576,18 @@ export class OrdersService {
       if (viewAll.length > 0) void w.orWhereIn('o.branch_id', viewAll);
     });
 
-    const rows = await q.select<OrderRow[]>('o.*');
+    /* C8: source_channel / notes / paid_at come with o.*; kiosk_payment tells card from counter on kiosk orders */
+    const rows = await q.select<
+      (OrderRow & {
+        source_channel: string | null;
+        kiosk_payment: string | null;
+      })[]
+    >(
+      'o.*',
+      this.db().raw(
+        `(SELECT k.payment_method FROM ${APP}.qr_kiosk_orders k WHERE k.pos_order_id = o.id ORDER BY k.created_at DESC LIMIT 1) AS kiosk_payment`,
+      ),
+    );
 
     return { items: rows };
   }

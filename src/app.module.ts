@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { DatabaseModule } from './database/database.module';
@@ -48,6 +50,7 @@ import { EinvoicingModule } from './modules/einvoicing/einvoicing.module';
 import { QrModule } from './modules/pos/qr/qr.module';
 import { SystemToolsModule } from './modules/system-tools/system-tools.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
+import { GuidesModule } from './modules/guides/guides.module';
 import { ReportsRegistryModule } from './modules/reports-registry/reports-registry.module';
 import { BankingModule } from './modules/banking/banking.module';
 import { PaymentsModule } from './modules/payments/payments.module';
@@ -70,6 +73,21 @@ import { DocumentNumberingModule } from './modules/document-numbering/document-n
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+    }),
+    /*
+     * Rate limit per client IP. Default 1200 requests / minute (POS and
+     * KDS screens poll a lot). Login-type routes use a much stricter
+     * @Throttle. Tune with THROTTLE_LIMIT / THROTTLE_TTL_MS in .env.
+     */
+    ThrottlerModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => [
+        {
+          name: 'default',
+          ttl: Number(config.get('THROTTLE_TTL_MS') ?? 60000),
+          limit: Number(config.get('THROTTLE_LIMIT') ?? 1200),
+        },
+      ],
     }),
     DatabaseModule,
     AuthModule,
@@ -119,6 +137,7 @@ import { DocumentNumberingModule } from './modules/document-numbering/document-n
     QrModule,
     SystemToolsModule,
     DashboardModule,
+    GuidesModule,
     ReportsRegistryModule,
     BankingModule,
     QualityModule,
@@ -137,6 +156,6 @@ import { DocumentNumberingModule } from './modules/document-numbering/document-n
     DocumentNumberingModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [AppService, { provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
 export class AppModule {}

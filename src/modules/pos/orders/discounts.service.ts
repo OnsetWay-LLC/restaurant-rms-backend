@@ -1,4 +1,5 @@
 import {
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -17,10 +18,12 @@ import { TerminalsService } from '../terminals/terminals.service';
 import { recalcDiscounts } from './discount-calc';
 import { DiscountPolicyService } from './discount-policy.service';
 import type { ApplyCompDto, ApplyDiscountDto } from './dto/discount.dto';
+import type { ApplyRewardDto } from './dto/reward.dto';
 import { OrderEventsService } from './order-events.service';
 import { assertStillUndoable, eventPayload } from './order-undo';
 import { OrdersService } from './orders.service';
 import { PosPromotionsService } from './pos-promotions.service';
+import { PosRewardsService } from './pos-rewards.service';
 import type { OrderDiscountRow, OrderRow } from './orders.types';
 
 const APP = 'app';
@@ -50,6 +53,7 @@ export class DiscountsService {
     private readonly terminals: TerminalsService,
     private readonly authorization: AuthorizationContextService,
     private readonly promotions: PosPromotionsService,
+    private readonly rewards: PosRewardsService,
   ) {}
 
   private async approver(
@@ -437,6 +441,142 @@ export class DiscountsService {
     });
   }
 
+  /*
+   * B8: a free item paid for with points. The server puts a discount of one
+   * unit's price on the line (source "loyalty_reward"), tied to the redemption.
+   */
+  async applyReward(
+    orderId: string,
+    lineId: string,
+    dto: ApplyRewardDto,
+    user: AuthenticatedUserContext,
+    scope: DataScope,
+  ) {
+    return this.orders.mutateOrder(orderId, user, scope, async (trx, order) => {
+      assertBranchInScope(scope, order.branch_id);
+
+      const line = await trx('pos_order_lines')
+        .withSchema(APP)
+        .where({ id: lineId, order_id: order.id, status: 'active' })
+        .forUpdate()
+        .select<
+          {
+            id: string;
+            item_id: string;
+            unit_price: string;
+            modifiers_total: string;
+          }[]
+        >('id', 'item_id', 'unit_price', 'modifiers_total')
+        .first();
+
+      if (!line) {
+        throw new NotFoundException({
+          code: 'POS_LINE_NOT_FOUND',
+          message: 'The line was not found on this order.',
+        });
+      }
+
+      const redemption = await trx('loy_reward_redemptions as r')
+        .withSchema(APP)
+        .join('loy_rewards as w', 'w.id', 'r.reward_id')
+        .where('r.id', dto.redemption_id)
+        .forUpdate()
+        .select<
+          {
+            id: string;
+            status: string;
+            branch_id: string;
+            order_id: string | null;
+            reward_type: string;
+            menu_item_id: string | null;
+          }[]
+        >(
+          'r.id',
+          'r.status',
+          'r.branch_id',
+          'r.order_id',
+          'w.reward_type',
+          'w.menu_item_id',
+        )
+        .first();
+
+      if (!redemption || redemption.branch_id !== order.branch_id) {
+        throw new NotFoundException({
+          code: 'LOY_REDEMPTION_NOT_FOUND',
+          message: 'Reward redemption was not found for this branch.',
+        });
+      }
+
+      const used = await trx('pos_order_discounts')
+        .withSchema(APP)
+        .where({ reward_redemption_id: redemption.id, status: 'active' })
+        .select<{ id: string }[]>('id')
+        .first();
+
+      if (
+        redemption.status !== 'redeemed' ||
+        used ||
+        (redemption.order_id && redemption.order_id !== order.id)
+      ) {
+        throw new ConflictException({
+          code: 'LOY_REDEMPTION_USED',
+          message: 'This redemption was cancelled or is already used.',
+        });
+      }
+
+      if (
+        redemption.reward_type !== 'menu_item' ||
+        redemption.menu_item_id !== line.item_id
+      ) {
+        throw new UnprocessableEntityException({
+          code: 'LOY_REWARD_ITEM_MISMATCH',
+          message: 'The line is not the item of this reward.',
+        });
+      }
+
+      const unit = round3(
+        Number(line.unit_price) + Number(line.modifiers_total),
+      );
+
+      if (unit <= 0) {
+        throw new UnprocessableEntityException({
+          code: 'POS_LINE_ZERO_PRICE',
+          message: 'The line has no price to give for free.',
+        });
+      }
+
+      const [created] = await trx('pos_order_discounts')
+        .withSchema(APP)
+        .insert({
+          order_id: order.id,
+          line_id: line.id,
+          source: 'loyalty_reward',
+          kind: 'amount',
+          value: unit,
+          reason_code: 'loyalty_reward',
+          reason: 'Free item (loyalty reward)',
+          requested_by: user.claims.sub,
+          approved_by: user.claims.sub,
+          reward_redemption_id: redemption.id,
+        })
+        .returning<OrderDiscountRow[]>('*');
+
+      await trx('loy_reward_redemptions')
+        .withSchema(APP)
+        .where({ id: redemption.id })
+        .update({ order_id: order.id });
+      await recalcDiscounts(trx, order.id, this.promotions);
+      await this.events.append(
+        trx,
+        order.id,
+        'reward_applied',
+        user.claims.sub,
+        { discount_id: created.id, redemption_id: redemption.id },
+        { lineId: line.id },
+      );
+    });
+  }
+
   /* taking a discount off only raises the bill, so no approval is needed */
   async remove(
     orderId: string,
@@ -445,70 +585,87 @@ export class DiscountsService {
     scope: DataScope,
     undoSeq?: number,
   ) {
-    return this.orders.mutateOrder(orderId, user, scope, async (trx, order) => {
-      assertBranchInScope(scope, order.branch_id);
+    let givenBack: string | null = null;
+    const result = await this.orders.mutateOrder(
+      orderId,
+      user,
+      scope,
+      async (trx, order) => {
+        assertBranchInScope(scope, order.branch_id);
 
-      /* B9: an undo is only valid while its event is still the last one */
-      const undone =
-        undoSeq === undefined
-          ? null
-          : await assertStillUndoable(trx, order.id, user.claims.sub, undoSeq);
+        /* B9: an undo is only valid while its event is still the last one */
+        const undone =
+          undoSeq === undefined
+            ? null
+            : await assertStillUndoable(
+                trx,
+                order.id,
+                user.claims.sub,
+                undoSeq,
+              );
 
-      const discount = await trx('pos_order_discounts')
-        .withSchema(APP)
-        .where({ id: discountId, order_id: order.id, status: 'active' })
-        .forUpdate()
-        .select<OrderDiscountRow[]>('*')
-        .first();
+        const discount = await trx('pos_order_discounts')
+          .withSchema(APP)
+          .where({ id: discountId, order_id: order.id, status: 'active' })
+          .forUpdate()
+          .select<OrderDiscountRow[]>('*')
+          .first();
 
-      if (!discount) {
-        throw new NotFoundException({
-          code: 'POS_DISCOUNT_NOT_FOUND',
-          message: 'The discount was not found on this order.',
-        });
-      }
-
-      await trx('pos_order_discounts')
-        .withSchema(APP)
-        .where({ id: discountId })
-        .update({
-          status: 'removed',
-          removed_by: user.claims.sub,
-          removed_at: new Date(),
-        });
-      await this.events.append(
-        trx,
-        order.id,
-        'discount_removed',
-        user.claims.sub,
-        {
-          discount_id: discountId,
-          source: discount.source,
-          amount: discount.amount,
-        },
-        { lineId: discount.line_id },
-      );
-
-      if (undone) {
-        if (eventPayload(undone).discount_id !== discountId) {
-          throw new UnprocessableEntityException({
-            code: 'POS_UNDO_NOT_ALLOWED',
-            message: 'The last operation is not this discount.',
+        if (!discount) {
+          throw new NotFoundException({
+            code: 'POS_DISCOUNT_NOT_FOUND',
+            message: 'The discount was not found on this order.',
           });
         }
 
+        await trx('pos_order_discounts')
+          .withSchema(APP)
+          .where({ id: discountId })
+          .update({
+            status: 'removed',
+            removed_by: user.claims.sub,
+            removed_at: new Date(),
+          });
+        givenBack = discount.reward_redemption_id ?? null;
         await this.events.append(
           trx,
           order.id,
-          'operation_undone',
+          'discount_removed',
           user.claims.sub,
           {
-            undone_seq: undone.seq,
-            undone_type: undone.event_type,
             discount_id: discountId,
+            source: discount.source,
+            amount: discount.amount,
           },
+          { lineId: discount.line_id },
         );
-      }
-    });
+
+        if (undone) {
+          if (eventPayload(undone).discount_id !== discountId) {
+            throw new UnprocessableEntityException({
+              code: 'POS_UNDO_NOT_ALLOWED',
+              message: 'The last operation is not this discount.',
+            });
+          }
+
+          await this.events.append(
+            trx,
+            order.id,
+            'operation_undone',
+            user.claims.sub,
+            {
+              undone_seq: undone.seq,
+              undone_type: undone.event_type,
+              discount_id: discountId,
+            },
+          );
+        }
+      },
+    );
+
+    /* B8: taking a free-item reward off the order gives the points back */
+    if (givenBack) await this.rewards.release(givenBack, user, scope);
+
+    return result;
   }
 }

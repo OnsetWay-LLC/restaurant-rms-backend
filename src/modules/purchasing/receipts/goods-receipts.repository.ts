@@ -270,14 +270,39 @@ export class GoodsReceiptsRepository {
     return Boolean(row);
   }
 
-  listRejectReasons(): Promise<
-    { code: string; name_en: string; name_ar: string }[]
+  async listRejectReasons(): Promise<
+    {
+      code: string;
+      name_en: string;
+      name_ar: string;
+      names: Record<string, string>;
+    }[]
   > {
-    return this.db('pur_reject_reasons')
+    const rows = await this.db('pur_reject_reasons')
       .withSchema(APP)
-      .select('code', 'name_en', 'name_ar')
+      .select<
+        {
+          code: string;
+          name_en: string;
+          name_ar: string;
+          names: Record<string, string> | null;
+        }[]
+      >('code', 'name_en', 'name_ar', 'names')
       .where({ is_active: true })
       .orderBy('name_en', 'asc');
+
+    /* names: the 9 menu languages; missing ones fall back to English */
+    return rows.map((r) => {
+      const extra = r.names ?? {};
+      const names: Record<string, string> = {};
+
+      for (const l of ['ar', 'en', 'de', 'es', 'fr', 'it', 'pt', 'tr', 'zh']) {
+        names[l] =
+          l === 'ar' ? (extra.ar ?? r.name_ar) : (extra[l] ?? r.name_en);
+      }
+
+      return { ...r, names };
+    });
   }
 
   /* ------------------------------ lines ----------------------------- */

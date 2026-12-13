@@ -1,3 +1,5 @@
+import { BuilderSelectionDto } from '../../menu/dto/builder.dto';
+import { MealSelectionDto } from '../../menu/dto/meal.dto';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -16,6 +18,7 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
@@ -159,7 +162,20 @@ export class CartModifierDto {
 }
 
 export class AddCartLineDto {
-  @IsUUID() item_id!: string;
+  /* a meal has combo_id instead of item_id */
+  @ValidateIf((o: AddCartLineDto) => o.combo_id === undefined)
+  @IsUUID()
+  item_id!: string;
+
+  /* E8: a meal (combo v2); quantity is then a whole number of meals */
+  @IsOptional()
+  @IsUUID()
+  combo_id?: string;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => MealSelectionDto)
+  combo?: MealSelectionDto;
 
   @IsNumber({ maxDecimalPlaces: 3 }) @Min(0.001) @Max(999) quantity!: number;
 
@@ -169,6 +185,12 @@ export class AddCartLineDto {
   @ValidateNested({ each: true })
   @Type(() => CartModifierDto)
   modifiers?: CartModifierDto[];
+
+  /* E3: a "build your order" line */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => BuilderSelectionDto)
+  builder?: BuilderSelectionDto;
 
   @IsOptional() @IsString() @MaxLength(300) notes?: string;
 }

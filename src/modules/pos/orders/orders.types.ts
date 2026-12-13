@@ -91,6 +91,13 @@ export interface OrderLineRow {
   quantity: string;
   unit_price: string;
   modifiers_total: string;
+  /* E3: the build-your-order picks (snapshot) and what they add to one unit */
+  builder: unknown;
+  builder_extra: string;
+  /* E8: a meal is a group of lines sharing combo_line_id; the first carries the price and the snapshot */
+  combo_id: string | null;
+  combo_line_id: string | null;
+  combo_snapshot: unknown;
   price_source: string | null;
   tax_group_code: string | null;
   discount_amount: string;
@@ -173,6 +180,7 @@ export interface OrderDiscountRow {
   created_at: Date;
   removed_by: string | null;
   removed_at: Date | null;
+  reward_redemption_id?: string | null;
 }
 
 export interface PaymentSettlement {

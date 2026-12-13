@@ -34,6 +34,8 @@ import {
   ComboSlotItemDto,
   CreateComboDto,
   ListCombosQueryDto,
+  RemoveChoiceQueryDto,
+  UpdateComboChoiceDto,
   UpdateComboDto,
   UpdateComboSlotDto,
 } from './dto/combo.dto';
@@ -43,6 +45,7 @@ import {
   AvailabilityScheduleDto,
   BranchPriceDto,
   CurrencyPriceDto,
+  EffectivePriceQueryDto,
   PriceDto,
   ScheduleQueryDto,
   TaxGroupDto,
@@ -55,9 +58,14 @@ import { MenuChangedInterceptor } from './menu-changed.interceptor';
 import { MenuCombosRepository } from './menu-combos.repository';
 import { MenuCombosService } from './menu-combos.service';
 import type { BranchMenu, ComboDetail } from './menu-combos.types';
-import type { ItemPrices, ItemTaxGroups } from './menu-config.types';
+import type {
+  EffectivePrice,
+  ItemPrices,
+  ItemTaxGroups,
+} from './menu-config.types';
 import { MAX_MENU_IMAGE_SIZE } from './menu-image-storage';
 import { MenuItemsService } from './menu-items.service';
+import { MenuPricingService } from './menu-pricing.service';
 import { MenuScanService } from './menu-scan.service';
 import type { MenuScanInfo } from './menu-scan.service';
 import type { MenuItemDetail, UploadedImage } from './menu.types';
@@ -78,6 +86,7 @@ export class MenuCombosController {
     private readonly itemsService: MenuItemsService,
     private readonly combosRepository: MenuCombosRepository,
     private readonly scanService: MenuScanService,
+    private readonly pricingService: MenuPricingService,
   ) {}
 
   /*
@@ -200,6 +209,49 @@ export class MenuCombosController {
   @RequirePermission('mnu.item.view', { scope: 'any' })
   prices(@Param('id', ParseUUIDPipe) id: string): Promise<ItemPrices> {
     return this.combosService.prices(id);
+  }
+
+  @Get('combos/:id/effective-price')
+  @RequirePermission('mnu.item.view', { scope: 'any' })
+  async effectivePrice(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: EffectivePriceQueryDto,
+  ): Promise<EffectivePrice> {
+    const combo = await this.combosService.get(id);
+
+    return this.pricingService.comboEffectivePrice(
+      combo,
+      query.branch_id,
+      query.channel,
+    );
+  }
+
+  @Get('combos/:id/price-history')
+  @RequirePermission('mnu.item.view', { scope: 'any' })
+  async priceHistory(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('branch_id', new ParseUUIDPipe({ optional: true }))
+    branchId?: string,
+    @Query('channel') channel?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    await this.combosService.get(id);
+
+    return this.pricingService.priceHistory(
+      id,
+      {
+        branch_id: branchId,
+        channel,
+        from,
+        to,
+        page: page ? Number(page) : undefined,
+        limit: limit ? Number(limit) : undefined,
+      },
+      'combo',
+    );
   }
 
   @Put('combos/:id/prices/:channel')
@@ -447,12 +499,33 @@ export class MenuCombosController {
     @Param('id', ParseUUIDPipe) id: string,
     @Param('slotId', ParseUUIDPipe) slotId: string,
     @Param('itemId', ParseUUIDPipe) itemId: string,
+    @Query() query: RemoveChoiceQueryDto,
     @CurrentUser() user: AuthenticatedUserContext,
   ): Promise<ComboDetail> {
     return this.combosService.removeSlotItem(
       id,
       slotId,
       itemId,
+      user.claims.sub,
+      query.choice_id,
+    );
+  }
+
+  /* E6: change a choice (price / extra price / presets / order) without deleting it */
+  @Patch('combos/:id/slots/:slotId/choices/:choiceId')
+  @RequirePermission('mnu.combo.update', { scope: 'tenant' })
+  updateChoice(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('slotId', ParseUUIDPipe) slotId: string,
+    @Param('choiceId') choiceId: string,
+    @Body() dto: UpdateComboChoiceDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<ComboDetail> {
+    return this.combosService.updateChoice(
+      id,
+      slotId,
+      choiceId,
+      dto,
       user.claims.sub,
     );
   }

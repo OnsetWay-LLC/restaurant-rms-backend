@@ -5,19 +5,25 @@ import {
   Headers,
   HttpCode,
   HttpStatus,
+  Get,
   Ip,
   Param,
   ParseUUIDPipe,
   Post,
   Put,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 
 import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
+import type { DataScope } from '../../../auth/authorization/data-scope';
+import { CurrentDataScope } from '../../../auth/decorators/data-scope.decorator';
 import { CurrentUser } from '../../../auth/decorators/current-user.decorator';
 import { RequirePermission } from '../../../auth/decorators/require-permission.decorator';
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
 import { PermissionGuard } from '../../../auth/guards/permission.guard';
+
+import { IsUUID } from 'class-validator';
 
 import {
   ApproveDto,
@@ -91,5 +97,23 @@ export class PosPinManagementController {
     @CurrentUser() user: AuthenticatedUserContext,
   ): Promise<void> {
     await this.posAuth.clearPin(userId, user);
+  }
+}
+
+class PinsQueryDto {
+  @IsUUID()
+  branch_id!: string;
+}
+
+/* C22: the manager sees who can sign in with a PIN and why not */
+@Controller('pos/pins')
+@UseGuards(JwtAuthGuard, PermissionGuard)
+export class PosPinListController {
+  constructor(private readonly posAuth: PosAuthService) {}
+
+  @Get()
+  @RequirePermission('pos.pin.manage', { scope: 'any' })
+  list(@Query() query: PinsQueryDto, @CurrentDataScope() scope: DataScope) {
+    return this.posAuth.listPins(query.branch_id, scope);
   }
 }

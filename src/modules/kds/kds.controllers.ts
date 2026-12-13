@@ -15,7 +15,15 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { MessageEvent } from '@nestjs/common';
-import { distinctUntilChanged, from, map, switchMap, timer } from 'rxjs';
+import {
+  distinctUntilChanged,
+  filter,
+  from,
+  map,
+  merge,
+  switchMap,
+  timer,
+} from 'rxjs';
 import type { Observable } from 'rxjs';
 
 import type { AuthenticatedUserContext } from '../../auth/authenticated-user.types';
@@ -44,7 +52,15 @@ import {
   UpdatePrinterDto,
   UpdateStationSettingsDto,
 } from './dto/kds.dto';
+import {
+  DeviceSettingsQueryDto,
+  PutAssignmentsDto,
+  PutDeviceSettingsDto,
+  PutLayoutDto,
+  TestReceiptDto,
+} from './dto/kds-printer-setup.dto';
 import { KdsPrintService } from './kds-print.service';
+import { KdsRoutingService } from './kds-routing.service';
 import { KdsSettingsService } from './kds-settings.service';
 import { KdsTicketsService } from './kds-tickets.service';
 
@@ -56,6 +72,7 @@ export class KdsTicketsController {
     private readonly tickets: KdsTicketsService,
     private readonly settings: KdsSettingsService,
     private readonly printing: KdsPrintService,
+    private readonly routing: KdsRoutingService,
   ) {}
 
   @Get('tickets')
@@ -74,15 +91,27 @@ export class KdsTicketsController {
     @Query() query: KdsTicketsQueryDto,
     @CurrentDataScope() scope: DataScope,
   ): Observable<MessageEvent> {
-    return timer(0, 2000).pipe(
+    const tickets$ = timer(0, 2000).pipe(
       switchMap(() => from(this.tickets.list(query, scope))),
       map((snapshot) => JSON.stringify(snapshot.items)),
       distinctUntilChanged(),
-      map((data: string) => ({
+      map((data: string): MessageEvent => ({
         type: 'kds',
         data: { items: JSON.parse(data) as object },
       })),
     );
+    /* the print set-up changed (routing, a printer, a station printer): the screen reads it again */
+    const routing$ = timer(0, 3000).pipe(
+      switchMap(() => from(this.routing.stamp(query.branch_id))),
+      distinctUntilChanged(),
+      filter((stamp): stamp is string => stamp !== null),
+      map((stamp): MessageEvent => ({
+        type: 'print_routing',
+        data: { branch_id: query.branch_id, updated_at: stamp },
+      })),
+    );
+
+    return merge(tickets$, routing$);
   }
 
   @Get('tickets/:id')
@@ -347,7 +376,63 @@ export class KdsSettingsController {
 @Controller('kds')
 @UseGuards(JwtAuthGuard, PermissionGuard)
 export class KdsPrintController {
-  constructor(private readonly printing: KdsPrintService) {}
+  constructor(
+    private readonly printing: KdsPrintService,
+    private readonly routing: KdsRoutingService,
+  ) {}
+
+  /* R1: fixed paths stay before /printers/:id */
+  @Get('printers/routing')
+  @RequirePermission('kds.print.view', { scope: 'any' })
+  getRouting(
+    @Query() query: KdsBranchQueryDto,
+    @CurrentDataScope() scope: DataScope,
+  ) {
+    return this.routing.get(query.branch_id, scope);
+  }
+
+  /* R2 (Idempotency-Key is accepted; a repeated PUT gives the same result) */
+  @Put('printers/routing')
+  @RequirePermission('kds.printer.manage', { scope: 'any' })
+  putRouting(
+    @Body() body: Record<string, unknown>,
+    @CurrentUser() user: AuthenticatedUserContext,
+    @CurrentDataScope() scope: DataScope,
+  ) {
+    return this.routing.put(body, scope, user.claims.sub);
+  }
+
+  /* R3 (the spec names kds.print.manage; it is not seeded, so kds.printer.manage is used) */
+  @Post('printers/routing/test-print')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @RequirePermission('kds.printer.manage', { scope: 'any' })
+  testPrintRouting(
+    @Body() body: Record<string, unknown>,
+    @CurrentUser() user: AuthenticatedUserContext,
+    @CurrentDataScope() scope: DataScope,
+  ) {
+    return this.routing.testPrint(body, scope, user.claims.sub);
+  }
+
+  /* D6: a fixed path, it must stay before /printers/:id */
+  @Get('printers/device-settings')
+  @RequirePermission('kds.print.view', { scope: 'any' })
+  deviceSettings(
+    @Query() query: DeviceSettingsQueryDto,
+    @CurrentDataScope() scope: DataScope,
+  ) {
+    return this.printing.getDeviceSettings(query.branch_id, scope);
+  }
+
+  @Put('printers/device-settings')
+  @RequirePermission('kds.printer.manage', { scope: 'any' })
+  putDeviceSettings(
+    @Body() dto: PutDeviceSettingsDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+    @CurrentDataScope() scope: DataScope,
+  ) {
+    return this.printing.putDeviceSettings(dto, scope, user.claims.sub);
+  }
 
   @Get('printers')
   @RequirePermission('kds.print.view', { scope: 'any' })
@@ -377,6 +462,58 @@ export class KdsPrintController {
     return this.printing.updatePrinter(id, dto, scope);
   }
 
+  /* D3 */
+  @Get('printers/:id/layout')
+  @RequirePermission('kds.print.view', { scope: 'any' })
+  getLayout(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentDataScope() scope: DataScope,
+  ) {
+    return this.printing.getLayout(id, scope);
+  }
+
+  @Put('printers/:id/layout')
+  @RequirePermission('kds.printer.manage', { scope: 'any' })
+  putLayout(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: PutLayoutDto,
+    @CurrentDataScope() scope: DataScope,
+  ) {
+    return this.printing.putLayout(id, dto.layout, scope);
+  }
+
+  /* D4 */
+  @Get('printers/:id/assignments')
+  @RequirePermission('kds.print.view', { scope: 'any' })
+  getAssignments(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentDataScope() scope: DataScope,
+  ) {
+    return this.printing.getAssignments(id, scope);
+  }
+
+  @Put('printers/:id/assignments')
+  @RequirePermission('kds.printer.manage', { scope: 'any' })
+  putAssignments(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: PutAssignmentsDto,
+    @CurrentDataScope() scope: DataScope,
+  ) {
+    return this.printing.putAssignments(id, dto, scope);
+  }
+
+  /* D5 */
+  @Post('printers/:id/test-receipt')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('kds.printer.manage', { scope: 'any' })
+  testReceipt(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: TestReceiptDto,
+    @CurrentDataScope() scope: DataScope,
+  ) {
+    return this.printing.testReceipt(id, dto.layout, scope);
+  }
+
   @Post('printers/:id/test')
   @HttpCode(HttpStatus.OK)
   @RequirePermission('kds.printer.manage', { scope: 'any' })
@@ -385,6 +522,16 @@ export class KdsPrintController {
     @CurrentDataScope() scope: DataScope,
   ) {
     return this.printing.testPrinter(id, scope);
+  }
+
+  /* after the fixed /printers/... paths */
+  @Get('printers/:id')
+  @RequirePermission('kds.print.view', { scope: 'any' })
+  getPrinter(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentDataScope() scope: DataScope,
+  ) {
+    return this.printing.getPrinter(id, scope);
   }
 
   @Get('print-jobs')

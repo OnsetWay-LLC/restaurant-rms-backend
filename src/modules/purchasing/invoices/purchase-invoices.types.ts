@@ -154,6 +154,10 @@ export interface InvoicePaymentView {
   voided: boolean;
   voided_at: Date | null;
   created_at: Date;
+  /* D20 */
+  payment_method: string | null;
+  reference: string | null;
+  cash_account: { id: string; code: string; name: unknown } | null;
 }
 
 export interface PurchaseInvoiceDetail extends PurchaseInvoiceView {

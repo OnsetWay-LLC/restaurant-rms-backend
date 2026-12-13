@@ -27,9 +27,22 @@ export interface MatchCandidate {
   };
 }
 
+export const STATEMENT_DIFF_CODES = [
+  'AMOUNT_DIFFERS',
+  'REFERENCE_NOT_FOUND_SAME_AMOUNT',
+  'NO_REFERENCE_SAME_AMOUNT',
+  'AMBIGUOUS_AMOUNT',
+  'NOT_RECORDED',
+  'NOT_ON_STATEMENT',
+] as const;
+
+export type StatementDiffCode = (typeof STATEMENT_DIFF_CODES)[number];
+
 export interface MatchResult {
   match_status: MatchStatus;
   diff_reason: string | null;
+  /* stable machine code next to the English diff_reason */
+  diff_code: StatementDiffCode | null;
   candidate: MatchCandidate | null;
 }
 
@@ -75,11 +88,17 @@ export function matchStatementLine(
       const diff = amount.minus(byRef.amount);
 
       if (diff.abs().lte(EPS)) {
-        return { match_status: 'matched', diff_reason: null, candidate: byRef };
+        return {
+          match_status: 'matched',
+          diff_reason: null,
+          diff_code: null,
+          candidate: byRef,
+        };
       }
 
       return {
         match_status: 'pending_review',
+        diff_code: 'AMOUNT_DIFFERS',
         diff_reason: `Amount differs: statement ${amount.toFixed(4)} vs system ${new Decimal(byRef.amount).toFixed(4)}`,
         candidate: byRef,
       };
@@ -99,6 +118,9 @@ export function matchStatementLine(
   if (byAmount.length === 1) {
     return {
       match_status: 'pending_review',
+      diff_code: ref
+        ? 'REFERENCE_NOT_FOUND_SAME_AMOUNT'
+        : 'NO_REFERENCE_SAME_AMOUNT',
       diff_reason: ref
         ? 'Reference not found; one document has the same amount and date — confirm'
         : 'No reference; one document has the same amount and date — confirm',
@@ -109,6 +131,7 @@ export function matchStatementLine(
   if (byAmount.length > 1) {
     return {
       match_status: 'pending_review',
+      diff_code: 'AMBIGUOUS_AMOUNT',
       diff_reason:
         'Several documents have the same amount and date — choose manually',
       candidate: null,
@@ -117,6 +140,7 @@ export function matchStatementLine(
 
   return {
     match_status: 'pending_review',
+    diff_code: 'NOT_RECORDED',
     diff_reason:
       line.kind === 'payment'
         ? 'Payment on the statement is not recorded in the system'

@@ -199,6 +199,28 @@ export class MenuConfigController {
     );
   }
 
+  @Get('items/:id/price-history')
+  @RequirePermission('mnu.item.view', { scope: 'any' })
+  priceHistory(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('branch_id', new ParseUUIDPipe({ optional: true }))
+    branchId?: string,
+    @Query('channel') channel?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.pricingService.priceHistory(id, {
+      branch_id: branchId,
+      channel,
+      from,
+      to,
+      page: page ? Number(page) : undefined,
+      limit: limit ? Number(limit) : undefined,
+    });
+  }
+
   @Put('items/:id/prices/:channel')
   @RequirePermission('mnu.price.configure', { scope: 'tenant' })
   setChannelPrice(

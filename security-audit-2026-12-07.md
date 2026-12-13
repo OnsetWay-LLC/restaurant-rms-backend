@@ -1,0 +1,216 @@
+# Security route audit (2026-12-07T11:22:02.588Z)
+
+Controllers files: 219 | routes found: 2489
+Guarded by JwtAuthGuard: 2353 | NOT guarded: 136
+  - expected public (/public, /auth, health): 127
+  - SUSPICIOUS (no guard, not obviously public): 9
+
+## SUSPICIOUS - review each one (needs a guard, or a reason to be public: webhook/token/QR/tracking link)
+- POST /security/mfa/verify  (src/auth/mfa.controller.ts)
+- POST /security/mfa/resend  (src/auth/mfa.controller.ts)
+- POST /delivery/webhooks/:providerId  (src/modules/delivery/ops/dlv-settlement.controllers.ts)
+- POST /marketing/webhooks/:channel/:provider  (src/modules/marketing/marketing-public.controllers.ts)
+- POST /devices/scales/:id/readings  (src/modules/payments/scales/scl.controllers.ts)
+- GET /devices/scales/:id/commands  (src/modules/payments/scales/scl.controllers.ts)
+- POST /devices/scales/:id/commands/:commandId/ack  (src/modules/payments/scales/scl.controllers.ts)
+- POST /payments/webhooks/:configId  (src/modules/payments/webhooks/pay-webhook.controller.ts)
+- GET /reports/verify/:code  (src/modules/reports-registry/reports-verify.controller.ts)
+
+## Guarded but no permission decorator nearby (login required, but any logged-in user may pass)
+- POST /auth/logout  (src/auth/auth.controller.ts)
+- POST /auth/logout-all  (src/auth/auth.controller.ts)
+- POST /approvals/documents/:type/:id/reject  (src/modules/approvals/approvals.controller.ts)
+- GET /einvoicing/qr  (src/modules/einvoicing/einvoicing-qr.controller.ts)
+- GET /hr/me/payslips  (src/modules/hr/payroll/payroll.controller.ts)
+- GET /hr/me/performance-reviews  (src/modules/hr/performance/performance.controller.ts)
+- POST /hr/me/performance-reviews/:id/acknowledge  (src/modules/hr/performance/performance.controller.ts)
+- GET /inventory/warehouses/:id/rules  (src/modules/inventory/inventory-wave/inventory-wave.controllers.ts)
+- PATCH /inventory/warehouses/:id/rules  (src/modules/inventory/inventory-wave/inventory-wave.controllers.ts)
+- GET /inventory/warehouses/:id/allowed-items  (src/modules/inventory/inventory-wave/inventory-wave.controllers.ts)
+- PUT /inventory/warehouses/:id/allowed-items  (src/modules/inventory/inventory-wave/inventory-wave.controllers.ts)
+- DELETE /inventory/warehouses/:id/allowed-items/:itemId  (src/modules/inventory/inventory-wave/inventory-wave.controllers.ts)
+- GET /inventory/warehouses/:id/occupancy  (src/modules/inventory/inventory-wave/inventory-wave.controllers.ts)
+- GET /inventory/warehouses/:id/access-grants  (src/modules/inventory/inventory-wave/inventory-wave.controllers.ts)
+- POST /inventory/warehouses/:id/access-grants  (src/modules/inventory/inventory-wave/inventory-wave.controllers.ts)
+- DELETE /inventory/warehouses/:id/access-grants/:grantId  (src/modules/inventory/inventory-wave/inventory-wave.controllers.ts)
+- POST /inventory/stock-counts/:id/actions/approve  (src/modules/inventory/stock-counts/stock-counts.controller.ts)
+- POST /inventory/stock-counts/:id/actions/reject  (src/modules/inventory/stock-counts/stock-counts.controller.ts)
+- POST /inventory/vouchers/:id/actions/approve  (src/modules/inventory/vouchers/vouchers.controller.ts)
+- POST /inventory/vouchers/:id/actions/reject  (src/modules/inventory/vouchers/vouchers.controller.ts)
+- GET /inventory/warehouse-supply-links/  (src/modules/inventory/warehouse-supply-links/warehouse-supply-links.controller.ts)
+- GET /inventory/warehouse-supply-links/:id  (src/modules/inventory/warehouse-supply-links/warehouse-supply-links.controller.ts)
+- PATCH /inventory/warehouse-supply-links/:id  (src/modules/inventory/warehouse-supply-links/warehouse-supply-links.controller.ts)
+- DELETE /inventory/warehouse-supply-links/:id  (src/modules/inventory/warehouse-supply-links/warehouse-supply-links.controller.ts)
+- POST /inventory/warehouses/  (src/modules/inventory/warehouses/warehouses.controller.ts)
+- GET /inventory/warehouses/:id  (src/modules/inventory/warehouses/warehouses.controller.ts)
+- PATCH /inventory/warehouses/:id  (src/modules/inventory/warehouses/warehouses.controller.ts)
+- DELETE /inventory/warehouses/:id  (src/modules/inventory/warehouses/warehouses.controller.ts)
+- POST /inventory/warehouses/:id/restore  (src/modules/inventory/warehouses/warehouses.controller.ts)
+- POST /inventory/warehouses/:id/freeze  (src/modules/inventory/warehouses/warehouses.controller.ts)
+- POST /inventory/warehouses/:id/unfreeze  (src/modules/inventory/warehouses/warehouses.controller.ts)
+- GET /notifications/devices/  (src/modules/notifications/notifications-channels.controller.ts)
+- POST /notifications/devices/  (src/modules/notifications/notifications-channels.controller.ts)
+- DELETE /notifications/devices/:id  (src/modules/notifications/notifications-channels.controller.ts)
+- POST /notifications/stream-ticket  (src/modules/notifications/notifications-stream.controller.ts)
+- GET /notifications/  (src/modules/notifications/notifications.controller.ts)
+- GET /notifications/counts  (src/modules/notifications/notifications.controller.ts)
+- GET /notifications/preferences  (src/modules/notifications/notifications.controller.ts)
+- PUT /notifications/preferences  (src/modules/notifications/notifications.controller.ts)
+- POST /notifications/types/:type/mute  (src/modules/notifications/notifications.controller.ts)
+- DELETE /notifications/types/:type/mute  (src/modules/notifications/notifications.controller.ts)
+- POST /notifications/read-all  (src/modules/notifications/notifications.controller.ts)
+- POST /notifications/archive-all  (src/modules/notifications/notifications.controller.ts)
+- POST /notifications/unarchive-all  (src/modules/notifications/notifications.controller.ts)
+- POST /notifications/:id/read  (src/modules/notifications/notifications.controller.ts)
+- POST /notifications/:id/unread  (src/modules/notifications/notifications.controller.ts)
+- POST /notifications/:id/archive  (src/modules/notifications/notifications.controller.ts)
+- POST /notifications/:id/unarchive  (src/modules/notifications/notifications.controller.ts)
+- PUT /pos/auth/pin  (src/modules/pos/auth/pos-auth.controller.ts)
+- POST /purchasing/invoices/:id/actions/reject  (src/modules/purchasing/invoices/purchase-invoices.controller.ts)
+- POST /security/users/:id/change-password  (src/modules/security-access/security-access.controller.ts)
+- POST /data-io/entities/:key/import/validate  (src/modules/system-tools/data-io/data-io.controller.ts)
+- POST /data-io/entities/:key/import/commit  (src/modules/system-tools/data-io/data-io.controller.ts)
+- GET /data-io/export-jobs  (src/modules/system-tools/data-io/data-io.controller.ts)
+- GET /data-io/export-jobs/:id  (src/modules/system-tools/data-io/data-io.controller.ts)
+- POST /data-io/export-jobs/:id/actions/approve  (src/modules/system-tools/data-io/data-io.controller.ts)
+- POST /data-io/export-jobs/:id/actions/reject  (src/modules/system-tools/data-io/data-io.controller.ts)
+- POST /data-io/export-jobs/:id/actions/cancel  (src/modules/system-tools/data-io/data-io.controller.ts)
+- GET /data-io/export-jobs/:id/download  (src/modules/system-tools/data-io/data-io.controller.ts)
+- GET /exports/  (src/modules/system-tools/export/export.controller.ts)
+- GET /exports/:key  (src/modules/system-tools/export/export.controller.ts)
+- GET /imports/  (src/modules/system-tools/import/import.controller.ts)
+- GET /imports/:key/template  (src/modules/system-tools/import/import.controller.ts)
+- POST /imports/:key/actions/validate  (src/modules/system-tools/import/import.controller.ts)
+- POST /imports/:key/actions/commit  (src/modules/system-tools/import/import.controller.ts)
+- GET /tax/exemption-reasons  (src/modules/tax/tax-exemptions.controller.ts)
+- POST /transfers/requests/:id/actions/approve  (src/modules/transfers/transfers.controller.ts)
+- POST /transfers/requests/:id/actions/reject  (src/modules/transfers/transfers.controller.ts)
+
+## Expected public
+- GET /security-health
+- POST /auth/login
+- POST /auth/refresh
+- POST /auth/forgot-password
+- POST /auth/reset-password/validate
+- POST /auth/reset-password
+- POST /auth/verify-email
+- GET /integrations/security/health
+- POST /public/direct/auth/social
+- POST /public/direct/cart/combos
+- PATCH /public/direct/cart/combos/:comboLineId
+- DELETE /public/direct/cart/combos/:comboLineId
+- PUT /public/direct/me/devices
+- POST /public/direct/me/devices/actions/remove
+- GET /public/direct/me/social
+- POST /public/direct/me/social/link
+- DELETE /public/direct/me/social/:provider
+- POST /public/direct/orders/:id/online-payment
+- GET /public/direct/orders/:id/online-payment
+- GET /public/menu/:branch_code
+- GET /public/direct/branches
+- GET /public/direct/branches/nearest
+- GET /public/direct/coverage
+- GET /public/direct/offers
+- GET /public/direct/orders/track/:token
+- GET /public/direct/reservations/availability
+- POST /public/direct/auth/guest
+- POST /public/direct/auth/otp/request
+- POST /public/direct/auth/otp/verify
+- POST /public/direct/auth/refresh
+- POST /public/direct/auth/logout
+- GET /public/direct/cart
+- PUT /public/direct/cart
+- DELETE /public/direct/cart
+- POST /public/direct/cart/lines
+- PATCH /public/direct/cart/lines/:lineId
+- DELETE /public/direct/cart/lines/:lineId
+- POST /public/direct/cart/quote
+- POST /public/direct/checkout
+- GET /public/direct/orders/:id
+- POST /public/direct/orders/:id/cancel
+- POST /public/direct/reservations
+- POST /public/direct/reservations/:code/cancel
+- GET /public/direct/me
+- PATCH /public/direct/me
+- GET /public/direct/me/addresses
+- POST /public/direct/me/addresses
+- PATCH /public/direct/me/addresses/:id
+- POST /public/direct/me/addresses/:id/default
+- DELETE /public/direct/me/addresses/:id
+- GET /public/direct/me/orders
+- POST /public/direct/me/orders/:id/reorder
+- GET /public/direct/me/favorites
+- PUT /public/direct/me/favorites/:itemId
+- DELETE /public/direct/me/favorites/:itemId
+- GET /public/direct/me/loyalty
+- GET /public/direct/me/reservations
+- GET /public/qr/s/:sessionToken/service-catalog
+- GET /public/qr/s/:sessionToken/service-calls
+- POST /public/qr/s/:sessionToken/service-calls
+- DELETE /public/qr/s/:sessionToken/service-calls/:requestId
+- POST /public/geo/pkws/v1/devices/:deviceId/registrations/:passTypeId/:serial
+- DELETE /public/geo/pkws/v1/devices/:deviceId/registrations/:passTypeId/:serial
+- GET /public/geo/pkws/v1/devices/:deviceId/registrations/:passTypeId
+- GET /public/geo/pkws/v1/passes/:passTypeId/:serial
+- POST /public/geo/pkws/v1/log
+- GET /public/geo/consent-texts
+- GET /public/geo/branches/:code
+- GET /public/geo/branches/:code/contact.vcf
+- POST /public/geo/phone/request
+- POST /public/geo/phone/verify
+- POST /public/geo/subscribe
+- GET /public/geo/me
+- PATCH /public/geo/me/consents
+- DELETE /public/geo/me
+- GET /public/geo/me/wallet-links
+- POST /public/geo/ping
+- GET /public/geo/wallet/apple/:ticket
+- GET /public/geo/wallet/google/:ticket
+- GET /public/geo/optout/:ticket
+- POST /public/geo/optout/:ticket
+- GET /public/qr/s/:sessionToken/geo
+- POST /public/qr/s/:sessionToken/geo/subscribe
+- POST /public/qr/s/:sessionToken/geo/phone/request
+- POST /public/qr/s/:sessionToken/geo/phone/verify
+- GET /public/qr/s/:sessionToken/geo/wallet-links
+- POST /public/geo/webhooks/twilio/:channel/inbound
+- POST /public/geo/webhooks/twilio/:channel/status
+- GET /public/geo/webhooks/meta-whatsapp
+- POST /public/geo/webhooks/meta-whatsapp
+- GET /public/map/track/:token
+- GET /public/unsubscribe/:token
+- POST /public/unsubscribe/:token
+- GET /public/marketing/c/:token
+- POST /pos/auth/pin-login
+- POST /pos/auth/approve
+- GET /public/kiosk/setup
+- POST /public/kiosk/orders
+- GET /public/kiosk/orders/:id
+- POST /public/kiosk/orders/:id/cancel
+- POST /public/kiosk/orders/:id/retry-payment
+- GET /public/qr/t/:tableQrToken/session
+- GET /public/qr/s/:sessionToken
+- GET /public/qr/s/:sessionToken/menu
+- POST /public/qr/s/:sessionToken/requests
+- GET /public/qr/s/:sessionToken/requests
+- DELETE /public/qr/s/:sessionToken/requests/:requestId
+- POST /public/qr/s/:sessionToken/draft/items
+- PATCH /public/qr/s/:sessionToken/draft/items/:itemId
+- DELETE /public/qr/s/:sessionToken/draft/items/:itemId
+- PUT /public/qr/s/:sessionToken/draft/contact
+- POST /public/qr/s/:sessionToken/draft/submit
+- GET /public/qr/o/:trackerToken
+- POST /public/qr/o/:trackerToken/notify
+- POST /public/qr/o/:trackerToken/push
+- GET /public/qr/push/config
+- GET /public/qr/board
+- GET /public/rfq-responses/:token
+- POST /public/rfq-responses/:token
+- POST /public/rfq-responses/:token/attachments
+- DELETE /public/rfq-responses/:token/attachments/:id
+- GET /ratings/public/qr/:session
+- POST /ratings/public/qr/:session
+- GET /ratings/public/direct/orders/:drcOrderId
+- POST /ratings/public/direct/orders/:drcOrderId
+- GET /ratings/public/:token
+- POST /ratings/public/:token

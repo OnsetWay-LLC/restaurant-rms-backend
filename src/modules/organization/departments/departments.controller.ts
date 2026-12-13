@@ -80,6 +80,16 @@ export class DepartmentsController {
     return this.departmentsService.updateDepartment(id, dto);
   }
 
+  @Post(':id/restore')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('org.department.manage', { scope: 'tenant' })
+  restoreDepartment(
+    @Param('id', ParseUUIDPipe)
+    id: string,
+  ) {
+    return this.departmentsService.restoreDepartment(id);
+  }
+
   /*
    * Pending_Changes A — { deleted: true } or { archived: true }.
    */

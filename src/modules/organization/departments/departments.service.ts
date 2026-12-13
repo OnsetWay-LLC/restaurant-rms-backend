@@ -47,6 +47,7 @@ export class DepartmentsService {
       {
         branch_id: query.branch_id,
         search: query.search?.trim() || undefined,
+        status: query.status ?? 'active',
       },
       scope,
     );
@@ -263,6 +264,55 @@ export class DepartmentsService {
 
       return { archived: true as const };
     });
+  }
+
+  /*
+   * POST /org/departments/:id/restore (A11). Archived → active again.
+   */
+  async restoreDepartment(id: string): Promise<OrgDepartmentView> {
+    const department = await this.departmentsRepository.findById(id);
+
+    if (!department) {
+      throw this.departmentNotFound();
+    }
+
+    if (!department.archived_at) {
+      throw new ConflictException({
+        code: 'NOT_ARCHIVED',
+        message: 'This department is not archived.',
+      });
+    }
+
+    if (department.parent_department_id) {
+      const parent = await this.departmentsRepository.findById(
+        department.parent_department_id,
+      );
+
+      if (!parent || parent.archived_at) {
+        throw new ConflictException({
+          code: 'PARENT_ARCHIVED',
+          message: 'The parent department is archived. Restore it first.',
+        });
+      }
+    }
+
+    if (
+      await this.departmentsRepository.nameExists(
+        department.name,
+        department.branch_id,
+        department.parent_department_id,
+        department.id,
+      )
+    ) {
+      throw new ConflictException({
+        code: 'CODE_TAKEN',
+        message: 'An active department with the same name already exists.',
+      });
+    }
+
+    await this.departmentsRepository.restore(id);
+
+    return this.getView(id);
   }
 
   private async getParent(parentId: string): Promise<OrgDepartment> {

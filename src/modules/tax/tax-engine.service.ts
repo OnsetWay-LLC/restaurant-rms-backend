@@ -406,7 +406,6 @@ export class TaxEngineService {
     const tip = new Decimal(dto.tip_amount ?? 0);
     const grandRaw = linesTotal.plus(tip);
     const grand = grandRaw.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-    const taxRaw = scTotal.plus(salesTotal).plus(specialTotal);
     const raw: ComputeTotals = {
       subtotal: s4(subtotal),
       service_charge: s4(scTotal),
@@ -477,8 +476,8 @@ export class TaxEngineService {
       breakdown,
       raw,
       totals,
-      raw_amount: s4(taxRaw),
-      rounded_amount: s2(taxRaw),
+      raw_amount: s4(grandRaw),
+      rounded_amount: grand.toFixed(2),
       rounding_adjustment: s4(grand.minus(grandRaw)),
       exemption: exemption
         ? {
@@ -505,8 +504,8 @@ export class TaxEngineService {
         request_payload: JSON.stringify(dto),
         response_payload: JSON.stringify(result),
         breakdown: JSON.stringify(breakdown),
-        raw_amount: s4(taxRaw),
-        rounded_amount: s2(taxRaw),
+        raw_amount: s4(grandRaw),
+        rounded_amount: grand.toFixed(2),
         rounding_adjustment: result.rounding_adjustment,
         client_occurred_at: dto.transaction_at ? at : null,
         created_by: actor,

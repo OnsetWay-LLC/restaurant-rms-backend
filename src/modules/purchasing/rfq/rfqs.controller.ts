@@ -32,6 +32,7 @@ import {
   AwardRfqDto,
   RecordRfqQuoteDto,
 } from './dto/record-rfq-quote.dto';
+import { SendRfqDto } from './dto/send-rfq.dto';
 import { UpdateRfqDto } from './dto/update-rfq.dto';
 import { RfqAttachmentsService } from './rfq-attachments.service';
 import { RfqInvitationsService } from './rfq-invitations.service';
@@ -130,11 +131,12 @@ export class RfqsController {
   @RequirePermission('pur.rfq.manage', { scope: 'any' })
   async send(
     @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: SendRfqDto,
     @CurrentUser() user: AuthenticatedUserContext,
     @CurrentDataScope() scope: DataScope,
   ): Promise<RfqView> {
     await this.rfqs.send(id, user.claims.sub, scope);
-    await this.invitations.sendAll(id);
+    await this.invitations.sendAll(id, dto?.language);
 
     return this.rfqs.get(id, scope);
   }
@@ -146,9 +148,10 @@ export class RfqsController {
   resend(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('supplierId', ParseUUIDPipe) supplierId: string,
+    @Body() dto: SendRfqDto,
     @CurrentDataScope() scope: DataScope,
   ): Promise<RfqView> {
-    return this.invitations.resend(id, supplierId, scope);
+    return this.invitations.resend(id, supplierId, scope, dto?.language);
   }
 
   /* per-line award: several suppliers, one draft PO each */

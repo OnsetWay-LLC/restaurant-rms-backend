@@ -17,6 +17,11 @@ import {
   DrcServiceCallsController,
 } from './drc-admin.controller';
 import { DrcAuthService } from './drc-auth.service';
+import {
+  DrcBranchHoursController,
+  DrcBranchInfoPublicController,
+} from './drc-branch-info.controller';
+import { DrcBranchInfoService } from './drc-branch-info.service';
 import { DrcCartService } from './drc-cart.service';
 import { DrcCombosService } from './drc-combos.service';
 import { DrcCoverageService } from './drc-coverage.service';
@@ -30,7 +35,12 @@ import {
 import { DrcN8JobsService } from './drc-n8-jobs.service';
 import { DrcOrdersService } from './drc-orders.service';
 import { DrcPaymentPostingService } from './drc-payment-posting.service';
+import { DrcPosAcceptService } from './drc-pos-accept.service';
 import { DrcPosBridgeService } from './drc-pos-bridge.service';
+import {
+  DrcOrderAcceptLinkController,
+  DrcPosOnlineController,
+} from './drc-pos-online.controller';
 import { DrcPublicController } from './drc-public.controller';
 import { DrcPushService } from './drc-push.service';
 import { DrcQrPublicController } from './drc-qr-public.controller';
@@ -48,6 +58,7 @@ import { DrcOnlinePaymentService } from './drc-online-payment.service';
 import { DRC_OTP_PROVIDER, DRC_PAYMENT_GATEWAY } from './drc.constants';
 import { NotificationsCoreModule } from '../notifications/notifications-core.module';
 import { PushDispatcherService } from '../notifications/channels/push-dispatcher.service';
+import { TaxModule } from '../tax/tax.module';
 import {
   DRC_PUSH_PROVIDER,
   DRC_SOCIAL_PROVIDER,
@@ -76,12 +87,17 @@ import { MockOtpProvider } from './providers/drc-providers';
     QrModule,
     PaymentsModule,
     NotificationsCoreModule,
+    TaxModule,
   ],
   controllers: [
     DrcPublicController,
     DrcOnlinePaymentController,
     DrcQrPublicController,
     DrcAdminController,
+    DrcPosOnlineController,
+    DrcBranchInfoPublicController,
+    DrcBranchHoursController,
+    DrcOrderAcceptLinkController,
     DrcGlueController,
     DrcServiceCallsController,
     DrcN8PublicController,
@@ -96,6 +112,8 @@ import { MockOtpProvider } from './providers/drc-providers';
     DrcCoverageService,
     DrcCartService,
     DrcPosBridgeService,
+    DrcPosAcceptService,
+    DrcBranchInfoService,
     DrcOrdersService,
     DrcAccountService,
     DrcReservationsService,

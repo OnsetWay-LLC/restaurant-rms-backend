@@ -262,7 +262,7 @@ export class WaveCatalogService {
     const limit = query.limit ?? DEFAULT_LIMIT;
     const days = query.days ?? DEFAULT_DAYS;
     const channel = query.channel ?? 'dine_in';
-    const { items } = await this.sellable(query.branch_id, channel);
+    const { menu, items } = await this.sellable(query.branch_id, channel);
     const since = new Date(Date.now() - days * 86_400_000);
     const recentSince = new Date(Date.now() - RECENT_DAYS * 86_400_000);
 
@@ -304,6 +304,8 @@ export class WaveCatalogService {
 
     return {
       channel,
+      /* E2: the "build your order" feature is on in this branch */
+      builder_enabled: menu.builder_enabled,
       pinned: this.pickItems(
         pinned.map((p) => p.item_id),
         items,

@@ -3,6 +3,8 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -71,6 +73,16 @@ export class SuppliersController {
       dto,
       currentUser.claims.sub,
     );
+  }
+
+  @Post(':id/restore')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('pur.supplier.update', { scope: 'tenant' })
+  restoreSupplier(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() currentUser: AuthenticatedUserContext,
+  ): Promise<SupplierView> {
+    return this.suppliersService.restoreSupplier(id, currentUser.claims.sub);
   }
 
   /*

@@ -16,6 +16,8 @@ import { EinvoiceAdapterRegistry } from '../adapters/adapter-registry.service';
 import type { AdapterListItem } from '../adapters/adapter-registry.service';
 import { metadataOf } from '../adapters/country-profiles';
 import type { CountryMetadata } from '../adapters/country-profiles';
+import { COUNTRY_TEXTS } from '../adapters/country-texts-i18n';
+import type { CountryTextsI18n } from '../adapters/country-texts-i18n';
 import { PlannedAdapter } from '../adapters/planned-adapter';
 import {
   canEncryptSecrets,
@@ -30,7 +32,13 @@ import type { UpdateCountrySettingsDto } from '../dto/einvoicing.dto';
 import { APP, ERR } from '../einvoicing.constants';
 import type { Environment } from '../einvoicing.constants';
 
-export interface CountryView extends AdapterListItem {
+const EMPTY_TEXTS: CountryTextsI18n = {
+  required_from_restaurant_i18n: {},
+  legal_dates_i18n: {},
+  notes_i18n: {},
+};
+
+export interface CountryView extends AdapterListItem, CountryTextsI18n {
   enabled: boolean;
   environment: Environment | null;
   configured: boolean;
@@ -132,6 +140,8 @@ export class EinSettingsService {
 
         return {
           ...item,
+          /* B43: the free texts in English and Arabic (empty when a country has none) */
+          ...(COUNTRY_TEXTS[item.country_code] ?? EMPTY_TEXTS),
           enabled: row?.enabled ?? false,
           environment: row?.environment ?? null,
           configured: row !== undefined,

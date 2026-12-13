@@ -354,6 +354,7 @@ export class AttendancePunchesService {
       new ForbiddenException({
         code: 'OUTSIDE_BRANCH_NETWORK',
         message: 'Punching is allowed only from the branch network.',
+        client_ip: ip,
       });
     const locationRequired = () =>
       new UnprocessableEntityException({

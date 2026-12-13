@@ -1,4 +1,4 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import { ConflictException, HttpException, Injectable } from '@nestjs/common';
 
 import type { AuthenticatedUserContext } from '../../../../auth/authenticated-user.types';
 import { AuthorizationContextService } from '../../../../auth/authorization/authorization-context.service';
@@ -32,6 +32,25 @@ interface PosOrderState {
 interface TotalsLite {
   grand_total?: string;
   currency_code?: string;
+}
+
+/* E3: tell the kiosk WHICH line of the cart failed to build */
+function withLineIndex(error: unknown, line: number): unknown {
+  if (!(error instanceof HttpException)) return error;
+
+  const body = error.getResponse();
+
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    !['MNU_BUILDER_INVALID', 'MNU_COMBO_INVALID'].includes(
+      String((body as { code?: unknown }).code),
+    )
+  ) {
+    return error;
+  }
+
+  return new HttpException({ ...body, line }, error.getStatus());
 }
 
 interface Acting {
@@ -134,17 +153,24 @@ export class KioskPosService {
     const id = created.id;
 
     try {
-      for (const line of input.lines) {
-        await this.orders.addLine(
-          id,
-          {
-            item_id: line.item_id,
-            quantity: line.quantity,
-            modifiers: line.modifiers,
-          },
-          user,
-          scope,
-        );
+      for (const [index, line] of input.lines.entries()) {
+        try {
+          await this.orders.addLine(
+            id,
+            {
+              item_id: line.item_id,
+              quantity: line.quantity,
+              modifiers: line.modifiers,
+              builder: line.builder,
+              combo_id: line.combo_id,
+              combo: line.combo,
+            },
+            user,
+            scope,
+          );
+        } catch (error) {
+          throw withLineIndex(error, index);
+        }
       }
 
       await this.orders.confirm(id, user, scope);

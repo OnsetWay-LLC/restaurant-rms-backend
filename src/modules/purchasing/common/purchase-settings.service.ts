@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 
 import { DatabaseService } from '../../../database/database.service';
 
@@ -85,6 +85,13 @@ export class PurchaseSettingsService {
     dto: UpdatePurchaseSettingsDto,
     actorUserId: string,
   ): Promise<PurchaseSettings> {
+    if (!dto || typeof dto !== 'object' || Array.isArray(dto)) {
+      throw new BadRequestException({
+        code: 'VALIDATION_FAILED',
+        message: 'Request body must be a JSON object',
+      });
+    }
+
     const data: Record<string, unknown> = {};
 
     for (const key of [

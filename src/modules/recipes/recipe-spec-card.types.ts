@@ -5,6 +5,7 @@ export interface SpecCardRow {
   plating_instructions_ar: string | null;
   plating_instructions_en: string | null;
   plating_instructions: Record<string, string>;
+  preparation_steps: Record<string, string> | null;
   serving_vessel: string | null;
   prep_time_minutes: number | null;
   cook_time_minutes: number | null;
@@ -26,6 +27,8 @@ export interface SpecCard {
   plating_instructions: Record<string, string>;
   plating_instructions_ar: string | null;
   plating_instructions_en: string | null;
+  /* A3: how to prepare, by language (one step per line); always present, null when empty */
+  preparation_steps: Record<string, string> | null;
   serving_vessel: string | null;
   prep_time_minutes: number | null;
   cook_time_minutes: number | null;

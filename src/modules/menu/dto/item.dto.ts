@@ -159,6 +159,12 @@ export class CreateItemDto {
   @ValidateIf((_dto, value) => value !== null)
   @IsIn(ITEM_BUILDERS)
   builder?: string | null;
+
+  /* E5: 'exploded' | 'photo' | null (default 'exploded' for a builder item) */
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsIn(['exploded', 'photo'])
+  builder_cover?: string | null;
 }
 
 export class UpdateItemDto {
@@ -289,6 +295,12 @@ export class UpdateItemDto {
   @ValidateIf((_dto, value) => value !== null)
   @IsIn(ITEM_BUILDERS)
   builder?: string | null;
+
+  /* E5: 'exploded' | 'photo' | null (default 'exploded' for a builder item) */
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsIn(['exploded', 'photo'])
+  builder_cover?: string | null;
 }
 
 export class ListItemsQueryDto {

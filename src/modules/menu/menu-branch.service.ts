@@ -1,9 +1,17 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 
+import { publicUrl } from '../../common/uploads/public-uploads';
 import { assertBranchInScope } from '../../auth/authorization/data-scope';
 import type { DataScope } from '../../auth/authorization/data-scope';
 
 import { MenuAvailabilityService } from './menu-availability.service';
+import { MenuBrandingRepository } from './menu-branding.repository';
+import {
+  builderEnabledAt,
+  builderSetupOf,
+  builderTemplate,
+  isBuilderKind,
+} from './menu-builder';
 import { MenuChangesService } from './menu-changes.service';
 import { MenuCombosRepository } from './menu-combos.repository';
 import type {
@@ -35,6 +43,28 @@ type MenuEntry = BranchMenuItem & { category_id: string };
  * branch, and combos (priced and scheduled like items; their slot
  * items keep their own modifiers — decision 2026-10-20).
  */
+/* E11: stored variant paths -> links */
+function variantLinks(
+  raw: unknown,
+): Record<string, { url: string; width: number; height: number }> | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+
+  const out: Record<string, { url: string; width: number; height: number }> =
+    {};
+
+  for (const [name, v] of Object.entries(
+    raw as Record<string, { path: string; width: number; height: number }>,
+  )) {
+    out[name] = {
+      url: publicUrl(v.path) ?? '',
+      width: v.width,
+      height: v.height,
+    };
+  }
+
+  return out;
+}
+
 @Injectable()
 export class MenuBranchService {
   constructor(
@@ -46,6 +76,7 @@ export class MenuBranchService {
     private readonly modifiersService: MenuModifiersService,
     private readonly locale: MenuLocaleService,
     private readonly changes: MenuChangesService,
+    private readonly branding: MenuBrandingRepository,
   ) {}
 
   async build(
@@ -96,6 +127,13 @@ export class MenuBranchService {
       ...new Set(links.map((link) => link.modifier_group_id)),
     ]);
     const disabled = await this.combosRepository.disabledOptionIds(branchId);
+    const galleries = await this.menuRepository.listImageUrlsForItems(ids);
+
+    /* E2: the feature and the setups come from the PUBLISHED identity only */
+    const published = await this.branding.find('published');
+    const digital = (published?.settings?.digital ?? undefined) as
+      Record<string, unknown> | undefined;
+    const builderOn = builderEnabledAt(digital, branchId);
 
     const menuItems = new Map<string, MenuEntry>();
 
@@ -171,8 +209,14 @@ export class MenuBranchService {
         badge_label: item.badge_label,
         badge_labels: item.badge_labels ?? {},
         builder: item.builder ?? null,
+        builder_template: this.templateOf(item.builder, builderOn, digital),
+        builder_cover: item.builder_cover ?? null,
         has_image: item.has_image,
         image_url: item.image_url,
+        image_variants: variantLinks(
+          (item as { image_variants?: unknown }).image_variants,
+        ),
+        images: galleries.get(item.id) ?? [],
         is_open_price: item.is_open_price,
         price: price?.price ?? null,
         min_amount: price?.min_amount ?? null,
@@ -214,11 +258,25 @@ export class MenuBranchService {
       ).toUpperCase(),
       menu_languages: settings.menu_languages,
       menu_version: version,
+      builder_enabled: builderOn,
       local_time: now.time.slice(0, 5),
       local_day_of_week: now.dow,
       categories,
       combos,
     };
+  }
+
+  /* E2: null when the item has no builder, the feature is off here, or the kind is not offered */
+  private templateOf(
+    kind: string | null | undefined,
+    on: boolean,
+    digital: Record<string, unknown> | undefined,
+  ) {
+    if (!on || !isBuilderKind(kind)) return null;
+
+    const setup = builderSetupOf(digital, kind);
+
+    return setup ? builderTemplate(kind, setup) : null;
   }
 
   private async categories(
@@ -337,6 +395,9 @@ export class MenuBranchService {
           names: slot.names,
           min_select: slot.min_select,
           max_select: slot.max_select,
+          mode: slot.mode ?? null,
+          included: slot.included ?? [],
+          max_extra: slot.max_extra ?? 0,
           items: slotItems
             .filter((row) => row.combo_slot_id === slot.id)
             .map((row) => {
@@ -344,9 +405,12 @@ export class MenuBranchService {
 
               return {
                 item_id: row.item_id,
+                choice_id: row.choice_id,
                 name: row.item_name,
                 names: row.item_names,
                 price_delta: row.price_delta,
+                preset_modifiers: row.preset_modifiers ?? [],
+                extra_price: row.extra_price,
                 /*
                  * A slot item is chosen inside the combo: its own price
                  * does not matter, its availability does.
@@ -370,16 +434,28 @@ export class MenuBranchService {
        * FR-MNU-009: hidden when a required slot has fewer available
        * items than its minimum.
        */
-      if (
-        !reason &&
-        !comboSlots.every(
-          (slot) =>
-            slot.min_select === 0 ||
-            slot.items.filter((item) => item.available).length >=
-              slot.min_select,
-        )
-      ) {
-        reason = 'slot_unavailable';
+      const broken = reason
+        ? undefined
+        : comboSlots.find((slot) => {
+            const live = slot.items.filter((item) => item.available);
+
+            /* E7: v2 - a fixed slot needs every included choice, the others need one choice */
+            if (slot.mode === 'fixed') {
+              return !slot.included.every((entry) =>
+                live.some((item) => item.choice_id === entry.choice_id),
+              );
+            }
+
+            if (slot.mode !== null) return live.length < 1;
+
+            return slot.min_select !== 0 && live.length < slot.min_select;
+          });
+
+      if (broken) {
+        reason =
+          broken.mode === 'fixed'
+            ? 'component_unavailable'
+            : 'slot_unavailable';
       }
 
       return {

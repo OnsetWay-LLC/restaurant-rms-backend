@@ -36,6 +36,8 @@ import type { ComputeResult } from '../../tax/tax-engine.types';
 
 import type { ListInvoicesQueryDto } from './dto/payment.dto';
 import { OrderEventsService } from './order-events.service';
+import { trackerTokenOf } from '../qr/qr-tracker-token';
+
 import { PosPromotionsService } from './pos-promotions.service';
 import type {
   InvoiceRow,
@@ -259,6 +261,12 @@ export class InvoicesService {
       (sum, l) => sum.plus(l.discount_amount),
       new Decimal(0),
     );
+    /* C7: the receipt prints this as the "follow your order" QR */
+    const trackerToken = await trackerTokenOf(
+      trx,
+      order.id,
+      order.table_id ? undefined : { branchId: order.branch_id },
+    );
     const snapshot = {
       order: {
         id: order.id,
@@ -266,6 +274,7 @@ export class InvoicesService {
         order_type: order.order_type,
         table_id: order.table_id,
         customer_id: order.customer_id,
+        tracker_token: trackerToken,
       },
       lines: lines.map((line) => ({
         ...line,
@@ -683,8 +692,41 @@ export class InvoicesService {
    * text PENDING-EINV|...) until the authority accepts it. Never fails the read.
    */
   async withEinvoice(invoice: InvoiceRow) {
+    /* C23: "tax included" flag and the rate lines come from the tax calculation of the invoice */
+    const taxLog = invoice.tax_calculation_log_id
+      ? await this.db()('tax_calculation_log')
+          .withSchema(APP)
+          .where({ id: invoice.tax_calculation_log_id })
+          .select<
+            {
+              breakdown: unknown;
+              price_includes_tax: string | null;
+            }[]
+          >(
+            'breakdown',
+            this.db().raw(
+              "response_payload->>'price_includes_tax' as price_includes_tax",
+            ),
+          )
+          .first()
+      : undefined;
+    const taxBreakdown = Array.isArray(taxLog?.breakdown)
+      ? (taxLog.breakdown as Record<string, unknown>[]).map((b) => ({
+          tax_type: b.tax_type,
+          rate: b.rate,
+          base: b.base,
+          amount: b.amount,
+        }))
+      : [];
+
     return {
       ...invoice,
+      price_includes_tax:
+        taxLog?.price_includes_tax === null ||
+        taxLog?.price_includes_tax === undefined
+          ? null
+          : taxLog.price_includes_tax === 'true',
+      tax_breakdown: taxBreakdown,
       /* O1: the legal entity of the BRANCH that issued the invoice */
       seller: await findBranchLegalIdentity(
         this.db(),
@@ -747,6 +789,25 @@ export class InvoicesService {
     );
 
     return { items: rows };
+  }
+
+  /* B4: current class of the given items (default food) */
+  async revenueClassesOf(
+    itemIds: string[],
+  ): Promise<{ item_id: string; revenue_class: string }[]> {
+    const rows = await this.db()('pos_item_revenue_class')
+      .withSchema(APP)
+      .whereIn('item_id', itemIds)
+      .select<{ item_id: string; revenue_class: string }[]>(
+        'item_id',
+        'revenue_class',
+      );
+    const known = new Map(rows.map((r) => [r.item_id, r.revenue_class]));
+
+    return itemIds.map((id) => ({
+      item_id: id,
+      revenue_class: known.get(id) ?? 'food',
+    }));
   }
 
   /* temporary home of the food / beverage class until the menu has it */

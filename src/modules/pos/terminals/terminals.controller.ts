@@ -2,10 +2,12 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   UseGuards,
@@ -22,6 +24,8 @@ import { PermissionGuard } from '../../../auth/guards/permission.guard';
 import {
   CreateTerminalDto,
   ListTerminalsQueryDto,
+  PairingCodeDto,
+  RenameTerminalDto,
   RevokeTerminalDto,
 } from './dto/terminal.dto';
 import { TerminalsService } from './terminals.service';
@@ -62,6 +66,32 @@ export class TerminalsController {
     @CurrentUser() user: AuthenticatedUserContext,
   ) {
     return this.terminals.create(dto, user);
+  }
+
+  /* C16 */
+  @Patch(':id')
+  @RequirePermission('pos.terminal.manage', { scope: 'any' })
+  rename(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RenameTerminalDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+    @CurrentDataScope() scope: DataScope,
+  ) {
+    return this.terminals.rename(id, dto, user, scope);
+  }
+
+  /* C20: a 6-digit pairing code for a new device (10 minutes, one use) */
+  @Post(':id/pairing-code')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('pos.terminal.manage', { scope: 'any' })
+  pairingCode(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: PairingCodeDto,
+    @Headers('origin') origin: string | undefined,
+    @CurrentUser() user: AuthenticatedUserContext,
+    @CurrentDataScope() scope: DataScope,
+  ) {
+    return this.terminals.createPairingCode(id, dto, user, scope, origin);
   }
 
   @Post(':id/actions/rotate-token')

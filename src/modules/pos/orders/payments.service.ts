@@ -30,6 +30,7 @@ import { CreditService } from './credit.service';
 import { InvoicesService, MATCH_MARGIN } from './invoices.service';
 import { OrderEventsService } from './order-events.service';
 import { OrderKitchenService } from './order-kitchen.service';
+import { PosStaffService } from './pos-staff.service';
 import { OrdersService } from './orders.service';
 import { PAYABLE_STATUSES } from './orders.types';
 import type { OrderRow, PaymentRow, PaymentSettlement } from './orders.types';
@@ -108,6 +109,7 @@ export class PaymentsService {
     private readonly payBridge: PayPosBridgeService,
     private readonly posGuards: PosGuardsService,
     private readonly orderKitchen: OrderKitchenService,
+    private readonly posStaff: PosStaffService,
   ) {}
 
   private db() {
@@ -221,6 +223,21 @@ export class PaymentsService {
           throw new ForbiddenException({
             code: 'PERMISSION_DENIED',
             message: 'You cannot take payments in this branch.',
+          });
+        }
+
+        /* B1: the tip owner must be active staff of this branch */
+        if (
+          (dto.tip_amount ?? 0) > 0 &&
+          dto.tip_user_id &&
+          !(await this.posStaff.isStaffOfBranch(
+            dto.tip_user_id,
+            order.branch_id,
+          ))
+        ) {
+          throw new UnprocessableEntityException({
+            code: 'POS_TIP_USER_INVALID',
+            message: 'The tip owner is not an active employee of this branch.',
           });
         }
 
@@ -361,7 +378,28 @@ export class PaymentsService {
           });
         }
 
-        const customerId = dto.customer_id ?? order.customer_id;
+        let customerId = dto.customer_id ?? order.customer_id;
+
+        /* B25: the till may send the SAL corporate customer; it maps to its linked CRM customer */
+        if (dto.method === 'on_account' && dto.sales_customer_id) {
+          const sal = await trx('sal_customers')
+            .withSchema(APP)
+            .where({ id: dto.sales_customer_id })
+            .select<
+              { linked_crm_customer_id: string | null; status: string }[]
+            >('linked_crm_customer_id', 'status')
+            .first();
+
+          if (!sal || !sal.linked_crm_customer_id) {
+            throw new UnprocessableEntityException({
+              code: 'POS_CUSTOMER_REQUIRED',
+              message:
+                'This corporate customer is not linked to a customer record, so it cannot pay on account from the till.',
+            });
+          }
+
+          customerId = sal.linked_crm_customer_id;
+        }
 
         /*
          * X1_REMAINING: a blacklisted customer cannot use a credit-type
@@ -415,7 +453,7 @@ export class PaymentsService {
 
             if (balance.plus(applied).gt(limit.credit_limit)) {
               if (!dto.approver_pin) {
-                throw new UnprocessableEntityException({
+                throw new ConflictException({
                   code: 'CREDIT_LIMIT_EXCEEDED',
                   message:
                     'The sale is over the credit limit; a manager approval is required.',
@@ -522,7 +560,7 @@ export class PaymentsService {
         } else if (dto.method === 'gift_card') {
           const card = await this.loyalty.redeemGiftCard(trx, {
             cardNumber: dto.gift_card_code ?? '',
-            pin: dto.gift_card_pin ?? null,
+            pin: dto.gift_card_pin ?? dto.pin ?? null,
             amount: applied.toFixed(4),
             branchId: order.branch_id,
             orderId: order.id,
@@ -590,7 +628,7 @@ export class PaymentsService {
             tip_amount: new Decimal(dto.tip_amount ?? 0).toFixed(4),
             tip_user_id: dto.tip_user_id ?? null,
             currency_code: order.currency_code,
-            reference: dto.reference ?? null,
+            reference: dto.reference ?? dto.po_number ?? null,
             customer_id: customerId,
             wallet_funding: walletFunding,
             settlement: settlement ? JSON.stringify(settlement) : null,

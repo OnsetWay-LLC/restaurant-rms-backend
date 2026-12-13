@@ -29,9 +29,12 @@ export interface SupplierView extends Supplier {
   payable_account_name: string | null;
 }
 
+/* A11: 'archived' = archived only, 'all' = archived and not archived. */
+export type SupplierListStatus = SupplierStatus | 'archived' | 'all';
+
 export interface SupplierListFilters {
   search?: string;
-  status?: SupplierStatus;
+  status?: SupplierListStatus;
   limit: number;
   offset: number;
 }

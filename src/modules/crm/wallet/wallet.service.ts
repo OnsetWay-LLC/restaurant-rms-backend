@@ -147,9 +147,32 @@ export class WalletService {
       .offset((page - 1) * limit);
 
     const digits = await this.decimals();
+    const actorIds = [
+      ...new Set(
+        items
+          .map((r) => (r as { created_by?: string | null }).created_by)
+          .filter((v): v is string => !!v),
+      ),
+    ];
+    const names = new Map<string, string>();
+
+    if (actorIds.length > 0) {
+      const users = await this.db()('users')
+        .withSchema(APP)
+        .whereIn('id', actorIds)
+        .select<{ id: string; full_name: string | null }[]>('id', 'full_name');
+
+      for (const u of users) if (u.full_name) names.set(u.id, u.full_name);
+    }
 
     return {
-      items: items.map((row) => this.present(row, digits)),
+      items: items.map((row) => ({
+        ...this.present(row, digits),
+        /* B12 */
+        created_by_name:
+          names.get((row as { created_by?: string | null }).created_by ?? '') ??
+          null,
+      })),
       total: Number(count),
       page,
       limit,

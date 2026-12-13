@@ -46,6 +46,8 @@ export interface BranchCoverage {
   eta_minutes: number | null;
   min_order_amount: string | null;
   zone_name: string | null;
+  /* D19: the branch's minimum preparation time */
+  prep_minutes: number;
 }
 
 /*
@@ -170,6 +172,7 @@ export class DrcCoverageService {
         latitude: branch.latitude,
         longitude: branch.longitude,
         currency_code: branch.currency_code,
+        prep_minutes: s.min_prep_minutes,
         accepts: {
           delivery: s.accept_delivery,
           pickup: s.accept_pickup,
@@ -223,6 +226,7 @@ export class DrcCoverageService {
         eta_minutes: hit?.eta_minutes ?? null,
         min_order_amount: hit?.min_order_amount ?? null,
         zone_name: hit?.zone_name ?? null,
+        prep_minutes: s.min_prep_minutes,
       });
     }
 

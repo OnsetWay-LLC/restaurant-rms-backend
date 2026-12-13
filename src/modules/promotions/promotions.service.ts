@@ -895,6 +895,7 @@ export class PromotionsService {
     const gross = new Decimal(out.result.totals.subtotal_before_discount);
     const rows: DiscountRow[] = [];
     const applicationIds: string[] = [];
+    const appIdByPromotion = new Map<string, string>();
     const couponIds = new Map<string, string>();
 
     for (const code of out.result.applied
@@ -944,6 +945,7 @@ export class PromotionsService {
         .returning<{ id: string }[]>('id');
 
       applicationIds.push(row.id);
+      appIdByPromotion.set(applied.promotion_id, row.id);
 
       if (applied.lines.length > 0) {
         await trx('prm_application_lines')
@@ -1074,6 +1076,21 @@ export class PromotionsService {
     return {
       ...out,
       application_ids: applicationIds,
+      /* B21: the same flat shape as evaluate, with the stored application id */
+      applications: out.result.applied
+        .filter((a) => a.source === 'promotion')
+        .map((a) => ({
+          id: appIdByPromotion.get(a.promotion_id) ?? null,
+          promotion_id: a.promotion_id,
+          promotion_code: a.code,
+          promotion_name: a.name_ar,
+          coupon_code: a.coupon_code,
+          discount_amount: a.total_discount,
+          line_ids: [...new Set(a.lines.map((l) => l.line_key))],
+          status: 'pending',
+        })),
+      total_discount: out.result.totals.total_promo_discount,
+      hints: out.result.hints,
       gift_wants: giftWants,
       discount_rows: rows,
       vip: out.result.vip,
@@ -1479,6 +1496,8 @@ export class PromotionsService {
     return {
       ...check,
       reserved_until: reservedUntil ? reservedUntil.toISOString() : null,
+      /* B21: the discount this coupon adds to the order (null when no order/lines were sent or it is invalid) */
+      discount_preview: preview ? preview.totals.total_promo_discount : null,
       preview,
     };
   }

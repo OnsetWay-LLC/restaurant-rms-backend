@@ -29,8 +29,36 @@ export interface CrmAuditItem {
   created_at: Date;
 }
 
+export interface CrmAuditChange {
+  field: string;
+  from: unknown;
+  to: unknown;
+}
+
+/* B13: the same row plus `action` (= event_type) and a flat `changes` list */
+export interface CrmAuditRow extends CrmAuditItem {
+  action: string;
+  changes: CrmAuditChange[];
+}
+
+function asObject(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function changesOf(before: unknown, after: unknown): CrmAuditChange[] {
+  const from = asObject(before);
+  const to = asObject(after);
+  const fields = [...new Set([...Object.keys(from), ...Object.keys(to)])];
+
+  return fields
+    .filter((f) => JSON.stringify(from[f]) !== JSON.stringify(to[f]))
+    .map((f) => ({ field: f, from: from[f] ?? null, to: to[f] ?? null }));
+}
+
 export interface CrmAuditPage {
-  items: CrmAuditItem[];
+  items: CrmAuditRow[];
   total: number;
   page: number;
   limit: number;
@@ -102,6 +130,15 @@ export class CrmAuditReadService {
       .limit(limit)
       .offset((page - 1) * limit);
 
-    return { items, total: Number(count), page, limit };
+    return {
+      items: items.map((row) => ({
+        ...row,
+        action: row.event_type,
+        changes: changesOf(row.before_value, row.after_value),
+      })),
+      total: Number(count),
+      page,
+      limit,
+    };
   }
 }

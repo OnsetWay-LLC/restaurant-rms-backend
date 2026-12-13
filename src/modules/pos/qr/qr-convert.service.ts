@@ -16,7 +16,8 @@ import {
 import { AuthorizationContextService } from '../../../auth/authorization/authorization-context.service';
 import { hasPermissionForBranch } from '../../../auth/authorization/permission-check';
 import { DatabaseService } from '../../../database/database.service';
-import type { AddLineDto } from '../orders/dto/order.dto';
+import type { AddLineDto, CreateOrderDto } from '../orders/dto/order.dto';
+import { picksOfSnapshot } from '../../menu/menu-builder.service';
 import { OrderKitchenService } from '../orders/order-kitchen.service';
 import { OrdersService } from '../orders/orders.service';
 import { ACTIVE_STATUSES } from '../orders/orders.types';
@@ -41,8 +42,12 @@ const ORDER_LEVEL_CODES = [
 
 export interface ConvertResult {
   draft_id: string;
+  /* C3: the same id under the name the screens read */
+  id: string;
   status: string;
   order_id: string;
+  order_no: string | null;
+  order: { id: string; daily_no: number } | null;
   converted_items: number;
   failed: { item_id: string; name: string; code: string; message: string }[];
   warnings: { code: string; item_id?: string; message: string }[];
@@ -391,6 +396,52 @@ export class QrConvertService {
     }
   }
 
+  /*
+   * C3: open a dine-in order on an empty table for a QR draft. It goes on a
+   * terminal of the branch that has an open work period AND an open cash
+   * session (the converting waiter's own terminal first). The waiter who
+   * confirms becomes the responsible one. client_generated_id makes a retry
+   * of the same draft reuse the order instead of opening a second one.
+   */
+  private async openTableOrder(
+    draft: DraftRow,
+    tableId: string,
+    user: AuthenticatedUserContext,
+    scope: DataScope,
+  ): Promise<{ id: string; customer_id: string | null }> {
+    const row = await this.db()('ses_shifts as s')
+      .withSchema(APP)
+      .join('pos_terminals as t', 't.id', 's.terminal_id')
+      .join('ses_cash_sessions as c', 'c.terminal_id', 's.terminal_id')
+      .where('c.status', 'open')
+      .where({ 's.status': 'open', 't.branch_id': draft.branch_id })
+      .where('t.status', 'active')
+      .orderByRaw('(s.opened_by = ?) DESC', [user.claims.sub])
+      .select<{ terminal_id: string }[]>('s.terminal_id')
+      .first();
+
+    if (!row) {
+      throw new ConflictException({
+        code: 'POS_NO_OPEN_SHIFT',
+        message:
+          'No terminal of this branch has an open work period and cash session.',
+      });
+    }
+
+    const dto: CreateOrderDto = {
+      terminal_id: row.terminal_id,
+      order_type: 'dine_in',
+      table_id: tableId,
+      client_generated_id: `qr-draft-${draft.id}`,
+    };
+    const created = (await this.orders.create(dto, user, scope)) as {
+      id: string;
+      customer_id: string | null;
+    };
+
+    return { id: created.id, customer_id: created.customer_id ?? null };
+  }
+
   private async run(
     draftId: string,
     options: { sendToKitchen: boolean; customerId?: string },
@@ -419,8 +470,11 @@ export class QrConvertService {
 
     const result: ConvertResult = {
       draft_id: draftId,
+      id: draftId,
       status: 'submitted',
       order_id: '',
+      order_no: null,
+      order: null,
       converted_items: 0,
       failed: [],
       warnings: [],
@@ -439,7 +493,7 @@ export class QrConvertService {
           'merged_into',
         )
         .first();
-      const order = table
+      let order = table
         ? await this.db()('pos_orders')
             .withSchema(APP)
             .where({ table_id: table.merged_into ?? table.id })
@@ -450,6 +504,16 @@ export class QrConvertService {
             )
             .first()
         : undefined;
+
+      /* C3: an empty table (the guest ordered with order_start = anytime): open it now */
+      if (!order && table) {
+        order = await this.openTableOrder(
+          claimed,
+          table.merged_into ?? table.id,
+          user,
+          scope,
+        );
+      }
 
       if (!order) {
         throw new ConflictException({
@@ -476,21 +540,37 @@ export class QrConvertService {
             group_id: m.group_id,
             option_id: m.option_id,
           })),
+          builder: picksOfSnapshot(item.builder) ?? undefined,
+          /* E8: a meal goes in as a meal (the POS explodes and prices it) */
+          ...(item.combo_id
+            ? {
+                combo_id: item.combo_id,
+                combo: item.combo_selection as AddLineDto['combo'],
+              }
+            : {}),
           notes: item.notes ?? undefined,
         };
 
         try {
-          await this.orders.addLine(order.id, line, user, scope);
-
-          const created = await this.db()('pos_order_lines')
+          const before = await this.db()('pos_order_lines')
             .withSchema(APP)
             .where({ order_id: order.id })
-            .orderBy('line_no', 'desc')
-            .select<OrderLineRow[]>('*')
+            .max<{ max: number | null }>('line_no as max')
             .first();
 
+          await this.orders.addLine(order.id, line, user, scope);
+
+          /* a meal adds several lines: the first one carries the price */
+          const added = await this.db()('pos_order_lines')
+            .withSchema(APP)
+            .where({ order_id: order.id })
+            .where('line_no', '>', before?.max ?? 0)
+            .orderBy('line_no', 'asc')
+            .select<OrderLineRow[]>('*');
+          const created = added[0];
+
           if (created) {
-            lineIds.push(created.id);
+            for (const l of added) lineIds.push(l.id);
             await this.db()('qr_order_draft_items')
               .withSchema(APP)
               .where({ id: item.id })
@@ -580,6 +660,17 @@ export class QrConvertService {
             : { status: 'submitted', updated_at: new Date() },
         );
       result.status = allDone ? 'converted' : 'submitted';
+
+      const placed = await this.db()('pos_orders')
+        .withSchema(APP)
+        .where({ id: order.id })
+        .select<{ id: string; daily_no: number }[]>('id', 'daily_no')
+        .first();
+
+      if (placed) {
+        result.order = { id: placed.id, daily_no: placed.daily_no };
+        result.order_no = String(placed.daily_no);
+      }
 
       return result;
     } catch (error) {

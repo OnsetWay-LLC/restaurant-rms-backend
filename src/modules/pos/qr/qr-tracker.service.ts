@@ -15,6 +15,8 @@ import { DatabaseService } from '../../../database/database.service';
 import { CustomersService } from '../../crm/customers/customers.service';
 
 import type { TrackerNotifyDto, TrackerPushDto } from './dto/qr-public.dto';
+import { QrBillFiguresService } from './qr-bill-figures.service';
+import { QrIdentityService } from './qr-identity.service';
 import { QrNotifyService } from './qr-notify.service';
 import type { NotificationProvider, WebPushProvider } from './qr-providers';
 import {
@@ -60,9 +62,30 @@ function publicBase(): string {
   return (process.env.QR_PUBLIC_BASE_URL ?? '').replace(/\/+$/, '');
 }
 
+/* C1 / C5: the item status the customer sees, from the KDS item status */
+export type TrackerItemStatus =
+  'waiting' | 'cooking' | 'ready' | 'served' | 'cancelled';
+
+export function trackerItemStatusOf(kdsStatus: string): TrackerItemStatus {
+  switch (kdsStatus) {
+    case 'cooking':
+    case 'void_requested':
+      return 'cooking';
+    case 'ready':
+      return 'ready';
+    case 'bumped':
+      return 'served';
+    case 'voided':
+      return 'cancelled';
+    default:
+      return 'waiting';
+  }
+}
+
 export interface TrackerOrder {
   id: string;
   branch_id: string;
+  created_at: Date;
   daily_no: number;
   status: string;
   order_type: string;
@@ -84,9 +107,11 @@ export class QrTrackerService {
     private readonly databaseService: DatabaseService,
     private readonly customers: CustomersService,
     private readonly notify: QrNotifyService,
+    private readonly identity: QrIdentityService,
     @Inject(QR_WEB_PUSH_PROVIDER) private readonly webPush: WebPushProvider,
     @Inject(QR_NOTIFICATION_PROVIDER)
     private readonly messages: NotificationProvider,
+    private readonly figures: QrBillFiguresService,
   ) {}
 
   private db() {
@@ -100,6 +125,7 @@ export class QrTrackerService {
       .select<TrackerOrder[]>(
         'id',
         'branch_id',
+        'created_at',
         'daily_no',
         'status',
         'order_type',
@@ -197,17 +223,146 @@ export class QrTrackerService {
     return row;
   }
 
+  /*
+   * C5: what is on the order, with the kitchen state of each item. From the
+   * KDS items when the kitchen has them; before that, the order lines as
+   * "waiting" (or the order's own end state). Names only: no ids, no prices.
+   */
+  private async trackerItems(
+    order: TrackerOrder,
+    status: TrackerStatus,
+  ): Promise<{ name: string; quantity: number; status: TrackerItemStatus }[]> {
+    const qty = (value: unknown) => Math.max(1, Math.round(Number(value)) || 1);
+    const kds = await this.db()('kds_ticket_items as i')
+      .withSchema(APP)
+      .join('kds_tickets as t', 't.id', 'i.ticket_id')
+      .where('t.order_id', order.id)
+      .orderBy('i.created_at', 'asc')
+      .select<{ name: string; quantity: string; status: string }[]>(
+        'i.name',
+        'i.quantity',
+        'i.status',
+      );
+
+    if (kds.length > 0) {
+      return kds.map((r) => ({
+        name: r.name,
+        quantity: qty(r.quantity),
+        status: trackerItemStatusOf(r.status),
+      }));
+    }
+
+    const lines = await this.db()('pos_order_lines')
+      .withSchema(APP)
+      .where({ order_id: order.id, status: 'active' })
+      .orderBy('line_no', 'asc')
+      .select<{ name: string; quantity: string }[]>('name', 'quantity');
+    const lineStatus: TrackerItemStatus =
+      status === 'ready'
+        ? 'ready'
+        : status === 'completed'
+          ? 'served'
+          : status === 'cancelled'
+            ? 'cancelled'
+            : 'waiting';
+
+    return lines.map((l) => ({
+      name: l.name,
+      quantity: qty(l.quantity),
+      status: lineStatus,
+    }));
+  }
+
+  /*
+   * C4: the order status can lag behind the kitchen, so for an order that is
+   * not finished the KDS items decide: every item ready / bumped -> ready,
+   * anything still queued or cooking -> in_kitchen. Voided items count for
+   * nothing. completed / cancelled always come from the order itself.
+   */
+  private async kitchenStatus(
+    order: TrackerOrder,
+    base: TrackerStatus,
+  ): Promise<TrackerStatus> {
+    if (base === 'completed' || base === 'cancelled') return base;
+
+    const rows = await this.db()('kds_ticket_items as i')
+      .withSchema(APP)
+      .join('kds_tickets as t', 't.id', 'i.ticket_id')
+      .where('t.order_id', order.id)
+      .whereNot('i.status', 'voided')
+      .select<{ status: string }[]>('i.status');
+
+    if (rows.length === 0) return base;
+
+    return rows.every((r) => r.status === 'ready' || r.status === 'bumped')
+      ? 'ready'
+      : 'in_kitchen';
+  }
+
   async publicStatus(token: string) {
     const tracker = await this.byToken(token);
     const order = await this.order(tracker.order_id);
-    const status = trackerStatusOf(order.status);
+    const status = await this.kitchenStatus(
+      order,
+      trackerStatusOf(order.status),
+    );
+    const final = status === 'completed' || status === 'cancelled';
+    const [items, identity, branch] = await Promise.all([
+      this.trackerItems(order, status),
+      this.identity.get(),
+      this.db()('branches')
+        .withSchema(APP)
+        .where({ id: order.branch_id })
+        .select<{ code: string }[]>('code')
+        .first(),
+    ]);
+    const dineIn = order.order_type === 'dine_in';
+    /* T7: the same figures the guest saw at the kiosk / will see on the bill */
+    const figures = await this.figures.forOrder(order.id).catch(() => null);
+
+    /* C4: vibrate once per "ready"; a recall (not ready any more) re-arms it */
+    let vibrate = false;
+
+    if (status === 'ready') {
+      vibrate =
+        (await this.db()('qr_order_trackers')
+          .withSchema(APP)
+          .where({ id: tracker.id })
+          .whereNull('vibrated_at')
+          .update({ vibrated_at: new Date() })) > 0;
+    } else if (status !== 'completed') {
+      await this.db()('qr_order_trackers')
+        .withSchema(APP)
+        .where({ id: tracker.id })
+        .whereNotNull('vibrated_at')
+        .update({ vibrated_at: null });
+    }
 
     return {
-      order_no: order.daily_no,
+      order_no: String(order.daily_no),
       status,
       ready_at: tracker.ready_at,
-      vibrate: status === 'ready',
-      poll_after_seconds: 5,
+      vibrate,
+      poll_after_seconds: final ? 15 : 4,
+      items,
+      order_type: dineIn ? 'dine_in' : 'takeaway',
+      /* a hall order without a table is carried to the guest; the rest is collected */
+      pickup: dineIn ? 'table' : 'counter',
+      created_at: order.created_at,
+      currency_code: figures?.currency_code ?? null,
+      subtotal: figures?.subtotal ?? null,
+      discount_total: figures?.discount_total ?? null,
+      service_charge: figures?.service_charge ?? null,
+      sales_tax: figures?.sales_tax ?? null,
+      special_tax: figures?.special_tax ?? null,
+      tip_total: figures?.tip_total ?? null,
+      price_includes_tax: figures?.price_includes_tax ?? null,
+      tax_breakdown: figures?.tax_breakdown ?? [],
+      total: figures?.total ?? null,
+      /* C6: the PUBLISHED identity only, never staff names */
+      branding: identity.branding,
+      restaurant_name: identity.restaurant_name,
+      branch_code: branch?.code ?? null,
     };
   }
 
@@ -227,10 +382,12 @@ export class QrTrackerService {
 
     return {
       branch_id: branchId,
-      ready: rows.filter((r) => r.status === 'ready').map((r) => r.daily_no),
+      ready: rows
+        .filter((r) => r.status === 'ready')
+        .map((r) => String(r.daily_no)),
       preparing: rows
         .filter((r) => r.status !== 'ready')
-        .map((r) => r.daily_no),
+        .map((r) => String(r.daily_no)),
       generated_at: new Date().toISOString(),
     };
   }

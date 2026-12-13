@@ -8,11 +8,14 @@ import {
   Post,
   UnauthorizedException,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 
 import { MfaVerifyDto } from './dto/mfa-verify.dto';
 
 import { MfaService } from './services/mfa.service';
 
+/* 10 attempts / minute / IP: a 6-digit code must not be guessable. */
+@Throttle({ default: { limit: 10, ttl: 60000 } })
 @Controller('security/mfa')
 export class MfaController {
   constructor(private readonly mfaService: MfaService) {}

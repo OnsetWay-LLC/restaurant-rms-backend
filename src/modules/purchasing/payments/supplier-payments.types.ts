@@ -27,6 +27,8 @@ export interface SupplierPaymentView {
   bounced_amount: string;
   payment_method: string | null;
   reference: string | null;
+  /* D20 */
+  cash_account: { id: string; code: string; name: unknown } | null;
   status: 'posted' | 'voided';
   allocations: SupplierPaymentAllocationView[];
 }

@@ -229,7 +229,8 @@ export class ConsolidationController {
   @Get('elimination-entries')
   @RequirePermission('org.consolidation.view', { scope: 'tenant' })
   eliminations(
-    @Query('consolidation_run_id', ParseUUIDPipe) runId: string,
+    @Query('consolidation_run_id', new ParseUUIDPipe({ optional: true }))
+    runId?: string,
   ): Promise<EliminationEntry[]> {
     return this.consolidation.eliminations(runId);
   }

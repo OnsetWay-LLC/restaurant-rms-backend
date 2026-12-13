@@ -110,9 +110,12 @@ export interface SecurityUserListItem {
   roles: string[];
 }
 
+/* A11: 'archived' = archived users only, 'all' = archived and not archived. */
+export type SecurityUserListStatus = SecurityUserStatus | 'archived' | 'all';
+
 export interface SecurityUserListFilters {
   search?: string;
-  status?: SecurityUserStatus;
+  status?: SecurityUserListStatus;
   limit: number;
   offset: number;
 }

@@ -1,0 +1,366 @@
+# E2E phase 1 - GET smoke (2026-12-07T09:51:11.677Z)
+
+Base: http://localhost:3000/api/v1
+Routes: 1046 | tested: 785 | skipped (no id/value found): 261
+OK 2xx: 695 | FAIL 5xx/timeout: 2 | 401/403: 28 | 400/404/409/422: 60 | slow (> 3000ms): 0
+
+## FAIL (500 or no answer)
+- 503 /security-health (src/app.controller.ts) :: {"code":"SECURITY_SERVICE_UNAVAILABLE","message":"Security service is unavailable."}
+- 503 /integrations/security/health (src/integrations/security/security-integration.controller.ts) :: {"code":"SECURITY_SERVICE_UNAVAILABLE","message":"Security service is unavailable."}
+
+## 401/403 (permission - check the owner should have it)
+- 403 /attendance/me/today :: {"statusCode":403,"code":"EMPLOYEE_NOT_LINKED","message":"Your user is not linked to an employee file."}
+- 403 /attendance/me/shift-assignments :: {"statusCode":403,"code":"EMPLOYEE_NOT_LINKED","message":"Your user is not linked to an employee file."}
+- 403 /attendance/me/check-ins :: {"statusCode":403,"code":"EMPLOYEE_NOT_LINKED","message":"Your user is not linked to an employee file."}
+- 403 /attendance/me/correction-requests :: {"statusCode":403,"code":"EMPLOYEE_NOT_LINKED","message":"Your user is not linked to an employee file."}
+- 403 /hr/me/disciplinary-actions :: {"statusCode":403,"code":"EMPLOYEE_NOT_LINKED","message":"Your user is not linked to an employee file."}
+- 403 /attendance/me/monthly-sheets :: {"statusCode":403,"code":"EMPLOYEE_NOT_LINKED","message":"Your user is not linked to an employee file."}
+- 403 /attendance/leave-balances :: {"code":"NOT_LINKED_TO_EMPLOYEE","message":"Your user is not linked to an employee file."}
+- 403 /attendance/me/leave-balances :: {"statusCode":403,"code":"EMPLOYEE_NOT_LINKED","message":"Your user is not linked to an employee file."}
+- 403 /attendance/me/leave-ledger :: {"statusCode":403,"code":"EMPLOYEE_NOT_LINKED","message":"Your user is not linked to an employee file."}
+- 403 /attendance/me/leave-requests :: {"statusCode":403,"code":"EMPLOYEE_NOT_LINKED","message":"Your user is not linked to an employee file."}
+- 403 /attendance/me/short-leave-requests :: {"statusCode":403,"code":"EMPLOYEE_NOT_LINKED","message":"Your user is not linked to an employee file."}
+- 401 /public/direct/me/social :: {"code":"DRC_UNAUTHENTICATED","message":"Send the session token as \"Authorization: Bearer drc_...\"."}
+- 401 /public/direct/cart :: {"code":"DRC_UNAUTHENTICATED","message":"Send the session token as \"Authorization: Bearer drc_...\"."}
+- 401 /public/direct/me :: {"code":"DRC_UNAUTHENTICATED","message":"Send the session token as \"Authorization: Bearer drc_...\"."}
+- 401 /public/direct/me/addresses :: {"code":"DRC_UNAUTHENTICATED","message":"Send the session token as \"Authorization: Bearer drc_...\"."}
+- 401 /public/direct/me/orders :: {"code":"DRC_UNAUTHENTICATED","message":"Send the session token as \"Authorization: Bearer drc_...\"."}
+- 401 /public/direct/me/favorites :: {"code":"DRC_UNAUTHENTICATED","message":"Send the session token as \"Authorization: Bearer drc_...\"."}
+- 401 /public/direct/me/loyalty :: {"code":"DRC_UNAUTHENTICATED","message":"Send the session token as \"Authorization: Bearer drc_...\"."}
+- 401 /public/direct/me/reservations :: {"code":"DRC_UNAUTHENTICATED","message":"Send the session token as \"Authorization: Bearer drc_...\"."}
+- 401 /public/geo/me :: {"code":"GEO_TOKEN_INVALID","message":"The device is not subscribed. Subscribe again."}
+- 401 /public/geo/me/wallet-links :: {"code":"GEO_TOKEN_INVALID","message":"The device is not subscribed. Subscribe again."}
+- 403 /public/geo/webhooks/meta-whatsapp :: {"code":"GEO_VERIFY_FAILED","message":"The verify token is wrong."}
+- 403 /employee-advances/me/summary :: {"statusCode":403,"code":"EMPLOYEE_NOT_LINKED","message":"Your user is not linked to an employee file."}
+- 403 /employee-advances/me/requests :: {"statusCode":403,"code":"EMPLOYEE_NOT_LINKED","message":"Your user is not linked to an employee file."}
+- 403 /hr/me/performance-reviews :: {"code":"NOT_LINKED_TO_EMPLOYEE","message":"Your user is not linked to an employee file."}
+- 403 /hr/shift-swap-requests/candidates :: {"statusCode":403,"code":"EMPLOYEE_NOT_LINKED","message":"Your user is not linked to an employee file."}
+- 403 /hr/me/shift-swap-requests :: {"statusCode":403,"code":"EMPLOYEE_NOT_LINKED","message":"Your user is not linked to an employee file."}
+- 401 /public/kiosk/setup :: {"code":"KIOSK_DEVICE_INVALID","message":"This kiosk is not registered or was revoked."}
+
+## 400/404/409/422 (probably needs query params)
+- 400 /accounting/accounts/next-code :: {"code":"VALIDATION_FAILED","message":["parent_account_id must be a UUID"],"errors":[{"field":"parent_account_id","reaso
+- 400 /organization/exchange-rates/resolve :: {"code":"VALIDATION_FAILED","message":["from must match /^[A-Z]{3}$/ regular expression"],"errors":[{"field":"from","rea
+- 422 /accounting/report-hub/year-over-year :: {"code":"PERIOD_REQUIRED","message":"from and to are required for the year over year comparison."}
+- 422 /accounting/report-hub/year-over-year/export :: {"code":"PERIOD_REQUIRED","message":"from and to are required for the year over year comparison."}
+- 422 /accounting/report-hub/tax/sales-tax :: {"code":"PERIOD_REQUIRED","message":"from and to are required."}
+- 422 /accounting/report-hub/tax/sales-tax/export :: {"code":"PERIOD_REQUIRED","message":"from and to are required."}
+- 422 /accounting/report-hub/tax/declaration-summary :: {"code":"PERIOD_REQUIRED","message":"from and to are required."}
+- 422 /accounting/report-hub/tax/declaration-summary/export :: {"code":"PERIOD_REQUIRED","message":"from and to are required."}
+- 400 /accounting/tax-filing/calendar :: {"code":"VALIDATION_FAILED","message":["template_code must match /^[A-Z][A-Z0-9_]{1,39}$/ regular expression","template_
+- 404 /accounting/tax-filing/reconciliation :: {"code":"TEMPLATE_NOT_ACTIVE","message":"No active tax return template has the code JO_SALES_TAX."}
+- 404 /accounting/tax-returns/preview :: {"code":"TEMPLATE_NOT_ACTIVE","message":"No active tax return template has the code JO_SALES_TAX."}
+- 404 /customers/lookup :: {"code":"CRM_CUSTOMER_NOT_FOUND","message":"No customer has this phone number."}
+- 400 /delivery/statement-templates :: {"message":"The value passed as UUID is not a string","error":"Bad Request","statusCode":400}
+- 400 /delivery/platform/menu-sync/preview :: {"code":"VALIDATION_FAILED","message":["provider_id must be a UUID"],"errors":[{"field":"provider_id","reasons":["provid
+- 400 /delivery/platform/menu-sync/state :: {"code":"VALIDATION_FAILED","message":["provider_id must be a UUID"],"errors":[{"field":"provider_id","reasons":["provid
+- 400 /public/direct/reservations/availability :: {"code":"VALIDATION_FAILED","message":["branch_code must be shorter than or equal to 30 characters","branch_code must be
+- 400 /einvoicing/qr :: {"code":"VALIDATION_FAILED","message":["source_id must be a UUID"],"errors":[{"field":"source_id","reasons":["source_id 
+- 404 /hr/me/account-statement :: {"code":"EMPLOYEE_PROFILE_NOT_FOUND","message":"Your user is not linked to an employee."}
+- 404 /hr/me/payslips :: {"code":"EMPLOYEE_PROFILE_NOT_FOUND","message":"Your user is not linked to an employee."}
+- 400 /inventory/report-hub/movement-summary :: {"code":"INVALID_FILTER","filter":"from","message":"from and to are required."}
+- 400 /map/geocode :: {"code":"VALIDATION_FAILED","message":["q must be longer than or equal to 2 characters"],"errors":[{"field":"q","reasons
+- 400 /map/driver-locations/history :: {"code":"VALIDATION_FAILED","message":["driver_id must be a UUID"],"errors":[{"field":"driver_id","reasons":["driver_id 
+- 404 /menu/lookup :: {"code":"BARCODE_NOT_FOUND","message":"No item or combo has this barcode."}
+- 404 /menu/items/lookup :: {"code":"BARCODE_NOT_FOUND","message":"No menu item has this barcode."}
+- 400 /organization/dimension-tags :: {"code":"VALIDATION_FAILED","message":["entity_id must be a UUID"],"errors":[{"field":"entity_id","reasons":["entity_id 
+- 400 /organization/elimination-entries :: {"message":"The value passed as UUID is not a string","error":"Bad Request","statusCode":400}
+- 404 /organization/accounting-periods/tree :: {"code":"PERIOD_NOT_FOUND","message":"Accounting period was not found."}
+- 422 /payments/intents/client-config :: {"code":"PAY_NO_PROVIDER","message":"No enabled payment provider is configured for this branch."}
+- 400 /public/qr/board :: {"code":"VALIDATION_FAILED","message":["branch must be a UUID"],"errors":[{"field":"branch","reasons":["branch must be a
+- 404 /purchasing/lookup :: {"code":"BARCODE_NOT_FOUND","message":"No purchasing item has this barcode.","barcode":"1"}
+- 400 /purchasing/supplier-items/lookup :: {"code":"VALIDATION_FAILED","message":["uom_id must be a UUID"],"errors":[{"field":"uom_id","reasons":["uom_id must be a
+- 400 /quality/recipe-compliance-schedule/due :: {"message":"The value passed as UUID is not a string","error":"Bad Request","statusCode":400}
+- 400 /quality/cost-allocation/compare :: {"code":"VALIDATION_FAILED","message":["branch_ids must match /^[0-9a-fA-F-]{36}(,[0-9a-fA-F-]{36})*$/ regular expressio
+- 400 /recipes/production/preview :: {"code":"VALIDATION_FAILED","message":["planned_qty must not be greater than 100000000","planned_qty must not be less th
+- 400 /sales/price-agreements/resolve :: {"code":"VALIDATION_FAILED","message":["customer_id must be a UUID"],"errors":[{"field":"customer_id","reasons":["custom
+- 422 /transfers/source-stock :: {"code":"SAME_WAREHOUSE","message":"Source and destination must be different warehouses."}
+- 400 /transfers/batch-trace :: {"code":"VALIDATION_FAILED","message":["batch_id must be a UUID"],"errors":[{"field":"batch_id","reasons":["batch_id mus
+- 404 /accounting/report-hub/export/:key :: {"code":"REPORT_NOT_FOUND","message":"There is no hub report 'items'.","keys":["journal","trial_balance","general_ledger
+- 422 /franchise/branches/:branchId/rates :: {"code":"BRANCH_NOT_FRANCHISE","message":"Royalty applies to franchise branches only."}
+- 404 /public/geo/branches/:code :: {"code":"GEO_BRANCH_NOT_FOUND","message":"Offers are not available at this branch."}
+- 404 /public/geo/branches/:code/contact.vcf :: {"code":"GEO_BRANCH_NOT_FOUND","message":"Offers are not available at this branch."}
+- 422 /gift-cards/scan/:code :: {"code":"GIFTCARD_NUMBER_INVALID","message":"The card number is not correct."}
+- 404 /organization/policies/:key/history :: {"code":"POLICY_NOT_FOUND","message":"Policy items is not defined."}
+- 404 /organization/policies/:key/resolve :: {"code":"POLICY_NOT_FOUND","message":"Policy items is not defined."}
+- 422 /organization/branches/:id/tax-identities/active :: {"code":"NO_ACTIVE_TAX_IDENTITY","message":"There is no active tax identity for this branch.","branch_id":"801fb07c-d9c5
+- 400 /pos/orders/:id/split-equal :: {"code":"VALIDATION_FAILED","message":["parts must not be greater than 50","parts must not be less than 2","parts must b
+- 404 /pos/orders/:id/invoice :: {"code":"POS_INVOICE_NOT_FOUND","message":"This order has no invoice yet."}
+- 409 /pos/orders/:id/returnable :: {"code":"POS_INVOICE_NOT_FOUND","message":"The order has no invoice to return."}
+- 404 /pos/menu/plu/:code :: {"code":"POS_PLU_NOT_FOUND","message":"No item has this quick code in this branch."}
+- 404 /purchasing/suppliers/:supplierId/items/:id/barcodes :: {"code":"SUPPLIER_ITEM_NOT_FOUND","message":"Supplier item was not found."}
+- 422 /ratings/orders/:orderId/link :: {"code":"ORDER_NOT_CLOSED","message":"A rating link exists only for a finished (paid or closed) order."}
+- 400 /recipes/:id/versions/compare :: {"code":"VALIDATION_FAILED","message":["from_version_id must be a UUID","to_version_id must be a UUID"],"errors":[{"fiel
+- 400 /reports/output/export/:key :: {"code":"INVALID_FORMAT","message":"format must be one of: pdf, xlsx, docx, csv, html."}
+- 404 /reports/verify/:code :: {"valid":false,"code":"REPORT_NOT_FOUND","message":"No report was issued with this code."}
+- 404 /reports/export-print/:key :: {"code":"EXPORT_NOT_FOUND","message":"There is no export called 'items'."}
+- 422 /system/branch-exports/:id/download :: {"code":"BRANCH_EXPORT_NOT_READY","message":"The export is 'expired'.","error_message":null}
+- 404 /data-io/entities/:key/template :: {"code":"IMPORT_NOT_FOUND","message":"There is no import called 'items'."}
+- 404 /exports/:key :: {"code":"EXPORT_NOT_FOUND","message":"There is no export called 'items'."}
+- 404 /imports/:key/template :: {"code":"IMPORT_NOT_FOUND","message":"There is no import called 'items'."}
+- 404 /units-of-measure/items/:itemId/density :: {"code":"DENSITY_NOT_DEFINED","message":"Density is not defined for this item."}
+
+## Slow
+
+## Skipped (no id/value found - list was empty or no source)
+- /accounting/cost-centers/tags/:entryId
+- /accounting/fiscal-year-closes/:id
+- /accounting/fixed-assets/:id
+- /accounting/fixed-assets/:id/schedule
+- /accounting/income-tax/returns/:id
+- /accounting/parties/:partyType/:partyId/statement
+- /accounting/posting-rules/:id
+- /sales/report-hub/:slug
+- /sales/report-hub/:slug/export
+- /accounting/tax-returns/:id/events
+- /accounting/tax-returns/:id/chain
+- /accounting/tax-returns/:id/diff
+- /accounting/tax-customs/:id
+- /accounting/tax-setup/special-groups/:id
+- /accounting/tax-returns/:id/output
+- /accounting/tax-regimes/:id
+- /accounting/tax-templates/:id
+- /accounting/tax-returns/:id/export
+- /accounting/tax-returns/:id
+- /approvals/policies/:id
+- /approvals/documents/:type/:id/history
+- /attendance/shift-templates/:id
+- /hr/disciplinary-actions/:id
+- /attendance/monthly-sheets/:id
+- /attendance/leave-requests/:id
+- /banking/bank-accounts/:id
+- /banking/bank-accounts/:id/reconciliation-status
+- /banking/cash-deposits/:id
+- /banking/statement-imports/:id
+- /banking/statement-imports/:id/lines
+- /banking/reconciliation-matches/candidates/:statementLineId
+- /banking/unmatched-items/:id
+- /banking/reconciliation-reports/:id
+- /banking/reconciliation-reports/:id/export
+- /cheques/books/:id
+- /cheques/:id
+- /banking/transfers/:id
+- /cheques/:id/chain
+- /customers/:customerId/addresses
+- /customers/:customerId/notes
+- /customers/:customerId/occasions
+- /customers/:customerId/wallet
+- /customers/:customerId/wallet/transactions
+- /crm/segments/:id
+- /crm/segments/:id/members
+- /crm/dsar/:id
+- /customers/:customerId/audit
+- /customers/:id
+- /customers/:customerId/preferences
+- /customers/:customerId/vip-status
+- /customers/:customerId/vip-status/history
+- /customers/:customerId/visits
+- /delivery/providers/:id/commission-rules
+- /delivery/providers/:id/fee-policies
+- /delivery/drivers/:id
+- /delivery/drivers/:id/shifts
+- /delivery/providers/:id/catalog
+- /delivery/providers/:id/menu-mappings/coverage
+- /delivery/providers/:id/menu-mappings
+- /delivery/orders/:id
+- /delivery/dispatch/orders/:id/candidates
+- /delivery/dispatch/trips/:id
+- /delivery/driver-cash/drivers/:driverId/position
+- /delivery/driver-cash/settlements/:id
+- /delivery/providers/:id/tax-roles
+- /delivery/platform-orders/:id
+- /delivery/statements/:id
+- /delivery/statements/:id/lines
+- /delivery/statements/:id/summary
+- /delivery/cycles/:id
+- /delivery/cycles/:id/preview
+- /delivery/cycles/:id/three-way
+- /delivery/cycles/:id/checklist
+- /delivery/platform/adapters/defaults/:adapter
+- /delivery/platform/adapters/:providerId
+- /delivery/platform/queue/:id
+- /delivery/providers/:id/price-lists
+- /delivery/price-lists/:listId
+- /delivery/price-lists/:listId/items
+- /delivery/providers/:id
+- /delivery/providers/:id/accounts
+- /delivery/providers/:id/terms
+- /public/direct/orders/:id/online-payment
+- /public/menu/:branch_code
+- /public/direct/orders/track/:token
+- /public/direct/orders/:id
+- /public/qr/s/:sessionToken/service-catalog
+- /public/qr/s/:sessionToken/service-calls
+- /franchise/runs/:id
+- /marketing/geo/offers/:id
+- /marketing/geo/wallet/preview/:kind
+- /marketing/geo/subscribers/:id
+- /public/geo/pkws/v1/devices/:deviceId/registrations/:passTypeId
+- /public/geo/pkws/v1/passes/:passTypeId/:serial
+- /public/geo/wallet/apple/:ticket
+- /public/geo/wallet/google/:ticket
+- /public/geo/optout/:ticket
+- /public/qr/s/:sessionToken/geo
+- /public/qr/s/:sessionToken/geo/wallet-links
+- /employee-advances/requests/:id/plan-changes
+- /employee-advances/requests/:id
+- /hr/contracts/:id
+- /hr/documents/:id
+- /hr/documents/:id/file
+- /hr/payroll-runs/:id
+- /hr/payroll-runs/:id/lines
+- /hr/payroll-runs/:id/bank-file
+- /hr/payroll-runs/:id/bank-file/summary
+- /hr/performance-reviews/:id
+- /hr/positions/:id
+- /hr/tip-distributions/:id
+- /inventory/batches/:id
+- /kds/tickets/:id
+- /gift-cards/batches/:id/export
+- /gift-cards/:id
+- /gift-cards/:id/transactions
+- /loyalty/rewards/:id
+- /customers/:customerId/loyalty
+- /customers/:customerId/loyalty/progress
+- /customers/:customerId/loyalty/rewards
+- /customers/:customerId/loyalty/transactions
+- /customers/:customerId/loyalty/lots
+- /customers/:customerId/loyalty/statement
+- /customers/:customerId/loyalty/tier-grants
+- /map/routes/:tripId
+- /map/addresses/:id/check
+- /map/delivery-proofs/:deliveryOrderId/file/:proofId
+- /map/delivery-proofs/file/:proofId
+- /map/delivery-proofs/:deliveryOrderId/status
+- /map/delivery-proofs/:deliveryOrderId
+- /public/map/track/:token
+- /map/tracking-links/:deliveryOrderId
+- /public/unsubscribe/:token
+- /public/marketing/c/:token
+- /marketing/templates/:id
+- /marketing/consents/:customerId
+- /marketing/consents/:customerId/history
+- /marketing/campaigns/:id
+- /marketing/campaigns/:id/schedule-preview
+- /marketing/campaigns/:id/messages
+- /marketing/campaigns/:id/performance
+- /marketing/campaigns/:id/attributions
+- /marketing/automations/:id
+- /marketing/automations/:id/enrollments
+- /org/departments/:id
+- /organization/account-requests/:id
+- /organization/intercompany-transactions/:id
+- /organization/intercompany-reconciliations/:id
+- /organization/consolidation-runs/:id
+- /organization/consolidation-runs/:id/statements
+- /organization/consolidation-runs/:id/export
+- /organization/activations/:id
+- /connectors/logs/:logId
+- /connectors/:id
+- /connectors/:id/endpoints
+- /payments/intents/:id
+- /payments/configs/:id
+- /payments/reconciliations/:id
+- /devices/scales/:id
+- /devices/scales/:id/weigh
+- /devices/scales/:id/readings
+- /devices/scales/:id/commands
+- /production-plans/recipe-change-proposals/:id
+- /production-plans/recipe-change-proposals/:id/cost-preview
+- /production-plans/recipe-change-proposals/:id/monitoring
+- /pos/tables/:id/group
+- /pos/cheques/:id
+- /pos/credit-limits/:customerId
+- /pos/refunds/:id
+- /public/kiosk/orders/:id
+- /pos/qr/sections/:sectionId/waiters
+- /public/qr/t/:tableQrToken/session
+- /public/qr/s/:sessionToken
+- /public/qr/s/:sessionToken/menu
+- /public/qr/s/:sessionToken/requests
+- /public/qr/o/:trackerToken
+- /pos/qr/drafts/:id
+- /pos/refunds/:id/effects
+- /work-periods/periods/:id
+- /work-periods/periods/:id/readiness
+- /work-periods/settlements/:id
+- /work-periods/cash-sessions/:sessionId
+- /work-periods/cash-sessions/:sessionId/variance
+- /work-periods/:shiftId
+- /work-periods/:shiftId/reports/x
+- /work-periods/:shiftId/reports/z
+- /work-periods/:shiftId/reports/z/print
+- /promotions/applications/:id
+- /coupons/batches/:batchId/export
+- /coupons/:id
+- /promotions/:id
+- /promotions/:id/definition
+- /promotions/:id/versions
+- /promotions/:id/approvals
+- /promotions/:id/simulations
+- /promotions/:id/simulations/:simulationId
+- /promotions/:id/usage
+- /promotions/:id/performance
+- /promotions/:id/timeseries
+- /promotions/:id/audit
+- /purchasing/landed-costs/:id
+- /purchasing/return-suggestions/:id
+- /public/rfq-responses/:token
+- /purchasing/rfqs/:id/attachments/:attachmentId/download
+- /purchasing/statements/:id
+- /quality/staff-meals/dish/:groupId
+- /quality/waste-logs/:id
+- /quality/haccp/temperature-logs/:id
+- /quality/trace/batches/:id/forward
+- /quality/trace/orders/:id/backward
+- /quality/batch-holds/:id
+- /quality/batch-holds/:id/affected-orders
+- /quality/staff-meals/:id
+- /quality/complaints/:id
+- /quality/complaints/:id/trace
+- /quality/recipe-compliance-checks/:id
+- /ratings/public/qr/:session
+- /ratings/public/direct/orders/:drcOrderId
+- /ratings/public/:token
+- /ratings/:id
+- /receipts/pos/invoices/:id
+- /receipts/pos/refunds/:id
+- /receipts/sales/invoices/:id
+- /receipts/sales/credit-notes/:id
+- /receipts/sales/receipt-vouchers/:id
+- /receipts/purchasing/requests/:id
+- /receipts/purchasing/orders/:id
+- /receipts/purchasing/goods-receipts/:id
+- /receipts/purchasing/invoices/:id
+- /receipts/purchasing/returns/:id
+- /recipes/:id/versions/:versionId
+- /recipes/modifier-options/:optionId/ingredients
+- /recipes/production-reworks/:id
+- /reports/output/run/:id
+- /reports/runs/:id
+- /reports/runs/:id/result
+- /reports/runs/:id/print
+- /reports/issued/:id
+- /sales/contracts/:id
+- /sales/credit-notes/:id
+- /sales/customers/:id
+- /sales/customers/:id/contacts
+- /sales/customers/:id/credit-status
+- /sales/customers/:id/credit-holds
+- /sales/documents/:id
+- /sales/invoices/:id
+- /sales/invoices/:id/collection-activities
+- /sales/customers/:id/price-agreements
+- /sales/customers/:id/statement
+- /sales/customers/:id/statement/export
+- /sales/receipt-vouchers/:id
+- /sales/payment-vouchers/:id
+- /system/restore-requests/:rid
+- /data-io/export-jobs/:id
+- /data-io/export-jobs/:id/download
+- /tax/exemptions/:id
+- /tax/exemptions/:id/attachment
+- /transfers/requests/:id
+- /transfers/requests/:id/reconciliation
+- /transfers/requests/:id/document-chain
+- /units-of-measure/items/:itemId/units/:unitLinkId/history

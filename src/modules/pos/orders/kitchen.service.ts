@@ -66,6 +66,8 @@ interface TicketLine {
   quantity: string;
   course: number;
   notes: string | null;
+  /* E3: the build-your-order picks */
+  builder: unknown;
   kitchen_status: string;
   sent_at: Date | null;
   ready_at: Date | null;
@@ -375,6 +377,7 @@ export class KitchenService {
         'l.quantity',
         'l.course',
         'l.notes',
+        'l.builder',
         'l.kitchen_status',
         'l.sent_at',
         'l.ready_at',

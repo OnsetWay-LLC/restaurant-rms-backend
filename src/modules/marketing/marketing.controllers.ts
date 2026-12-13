@@ -48,6 +48,7 @@ import {
   RecordConsentDto,
   RoiReportQueryDto,
   ScheduleCampaignDto,
+  SendTestDto,
   SpendReportQueryDto,
   TemplatePreviewDto,
   TopupCreditDto,
@@ -387,6 +388,23 @@ export class CampaignsController {
   @RequirePermission('marketing.campaign.create', { scope: 'any' })
   preview(@Param('id', ParseUUIDPipe) id: string) {
     return this.campaigns.preview(id);
+  }
+
+  @Post('campaigns/:id/actions/approve')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('marketing.campaign.approve', { scope: 'any' })
+  approve(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ) {
+    return this.campaigns.approve(id, user.claims.sub);
+  }
+
+  @Post('campaigns/:id/actions/send-test')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('marketing.campaign.create', { scope: 'any' })
+  sendTest(@Param('id', ParseUUIDPipe) id: string, @Body() dto: SendTestDto) {
+    return this.campaigns.sendTest(id, dto.to, dto.locale);
   }
 
   @Post('campaigns/:id/launch')

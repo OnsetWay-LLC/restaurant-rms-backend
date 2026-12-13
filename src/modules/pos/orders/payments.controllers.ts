@@ -37,6 +37,7 @@ import {
   ListInvoicesQueryDto,
   PreviewRedemptionDto,
   SetCreditLimitDto,
+  RevenueClassItemsQueryDto,
   SetRevenueClassDto,
 } from './dto/payment.dto';
 import { CHEQUE_ACTIONS, ChequesService } from './cheques.service';
@@ -148,6 +149,13 @@ export class InvoicesController {
 @UseGuards(JwtAuthGuard, PermissionGuard)
 export class RevenueClassesController {
   constructor(private readonly invoices: InvoicesService) {}
+
+  /* B4: the current class of several items; items never set are 'food' */
+  @Get('items')
+  @RequirePermission('pos.revenue-class.manage', { scope: 'any' })
+  listItems(@Query() query: RevenueClassItemsQueryDto) {
+    return this.invoices.revenueClassesOf(query.ids.split(','));
+  }
 
   @Put('items/:itemId')
   @RequirePermission('pos.revenue-class.manage', { scope: 'any' })

@@ -12,9 +12,12 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
+import { BuilderSelectionDto } from '../../../../menu/dto/builder.dto';
+import { MealSelectionDto } from '../../../../menu/dto/meal.dto';
 import { KIOSK_PAYMENT_METHODS } from '../../qr.constants';
 import { KIOSK_ORDER_TYPES } from '../kiosk.constants';
 
@@ -27,8 +30,20 @@ export class KioskModifierDto {
 }
 
 export class KioskLineDto {
+  /* a meal has combo_id instead of item_id */
+  @ValidateIf((o: KioskLineDto) => o.combo_id === undefined)
   @IsUUID()
   item_id!: string;
+
+  /* E8: a meal (combo v2) */
+  @IsOptional()
+  @IsUUID()
+  combo_id?: string;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => MealSelectionDto)
+  combo?: MealSelectionDto;
 
   @IsNumber({ maxDecimalPlaces: 3 })
   @Min(0.001)
@@ -41,6 +56,12 @@ export class KioskLineDto {
   @ValidateNested({ each: true })
   @Type(() => KioskModifierDto)
   modifiers?: KioskModifierDto[];
+
+  /* E3: a "build your order" line */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => BuilderSelectionDto)
+  builder?: BuilderSelectionDto;
 }
 
 export class CreateKioskOrderDto {
@@ -87,6 +108,15 @@ export class KioskCardResultDto {
   @IsString()
   @MaxLength(30)
   auth_code?: string;
+
+  @IsOptional()
+  @IsIn(['visa', 'mastercard', 'amex', 'mada', 'other'])
+  card_brand?: string;
+
+  /* the last 4 digits ONLY, never the full number */
+  @IsOptional()
+  @Matches(/^\d{4}$/)
+  card_last4?: string;
 
   @IsOptional()
   @IsString()

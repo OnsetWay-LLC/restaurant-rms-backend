@@ -206,7 +206,41 @@ export class OrderKitchenService {
     return { id: approver.id, channel: approver.approval_channel };
   }
 
+  /*
+   * E10: a meal is voided as a whole - every component line gets the same void
+   * (the same reason and approval). A partial quantity on a meal is refused.
+   */
   async voidLine(
+    orderId: string,
+    lineId: string,
+    dto: VoidLineDto,
+    user: AuthenticatedUserContext,
+    scope: DataScope,
+    ip: string | null,
+  ) {
+    const siblings = await this.orders.mealSiblingIds(orderId, lineId);
+
+    if (siblings.length === 0) {
+      return this.voidOne(orderId, lineId, dto, user, scope, ip);
+    }
+
+    if (dto.quantity !== undefined) {
+      throw new UnprocessableEntityException({
+        code: 'POS_MEAL_VOID_PARTIAL',
+        message: 'A meal is voided as a whole; send no quantity.',
+      });
+    }
+
+    const result = await this.voidOne(orderId, lineId, dto, user, scope, ip);
+
+    for (const id of siblings) {
+      await this.voidOne(orderId, id, dto, user, scope, ip);
+    }
+
+    return result;
+  }
+
+  private async voidOne(
     orderId: string,
     lineId: string,
     dto: VoidLineDto,

@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
@@ -22,6 +23,7 @@ import type { Observable } from 'rxjs';
 import type { AuthenticatedUserContext } from '../../auth/authenticated-user.types';
 import type { DataScope } from '../../auth/authorization/data-scope';
 import { assertBranchInScope } from '../../auth/authorization/data-scope';
+import { hasPermissionForBranch } from '../../auth/authorization/permission-check';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { CurrentDataScope } from '../../auth/decorators/data-scope.decorator';
 import { RequirePermission } from '../../auth/decorators/require-permission.decorator';
@@ -40,6 +42,7 @@ import {
   ReservationSettingsDto,
   ReservationsQueryDto,
   SeoUpsertDto,
+  SetReservationStatusDto,
   UpdateDrcSettingsDto,
 } from './dto/drc-admin.dto';
 import {
@@ -198,13 +201,73 @@ export class DrcAdminController {
     );
   }
 
+  /*
+   * These two GET routes have no @RequirePermission (access is the OR check
+   * below), so the guard never builds a data scope. The branch was just
+   * checked for the user, so the scope is exactly that branch.
+   */
+  private branchScope(branchId: string): DataScope {
+    return {
+      all_branches: false,
+      branch_ids: [branchId],
+      excluded_branch_ids: [],
+    };
+  }
+
+  /* C13: read access for drc.reservation.manage OR pos.order.view (the cashier sees the bookings); checked here, no new permission code */
+  private assertCanReadReservations(
+    user: AuthenticatedUserContext,
+    branchId: string,
+  ): void {
+    const ok = ['drc.reservation.manage', 'pos.order.view'].some((code) =>
+      hasPermissionForBranch(user.authorization.assignments, code, branchId),
+    );
+
+    if (!ok) {
+      throw new ForbiddenException({
+        code: 'PERMISSION_DENIED',
+        message: 'You cannot see the reservations of this branch.',
+      });
+    }
+  }
+
   @Get('reservations')
-  @RequirePermission('drc.reservation.manage', { scope: 'any' })
   listReservations(
     @Query() query: ReservationsQueryDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ) {
+    this.assertCanReadReservations(user, query.branch_id);
+
+    return this.reservations.list(query, this.branchScope(query.branch_id));
+  }
+
+  @Get('reservation-message')
+  getReservationMessage(
+    @Query() query: BranchQueryDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ) {
+    this.assertCanReadReservations(user, query.branch_id);
+
+    return this.reservations.getMessage(
+      query.branch_id,
+      this.branchScope(query.branch_id),
+    );
+  }
+
+  @Put('reservation-message')
+  @RequirePermission('drc.settings.manage', { scope: 'any' })
+  putReservationMessage(
+    @Query() query: BranchQueryDto,
+    @Body() body: { template?: unknown; language?: unknown },
+    @CurrentUser() user: AuthenticatedUserContext,
     @CurrentDataScope() scope: DataScope,
   ) {
-    return this.reservations.list(query, scope);
+    return this.reservations.putMessage(
+      query.branch_id,
+      body,
+      scope,
+      user.claims.sub,
+    );
   }
 
   @Post('reservations/:id/cancel')
@@ -216,6 +279,34 @@ export class DrcAdminController {
     @CurrentDataScope() scope: DataScope,
   ) {
     return this.reservations.cancelByStaff(id, scope, dto.reason);
+  }
+
+  /* C18: change the status; drc.reservation.manage or the cashier (pos.order.create), checked here (no new code) */
+  @Post('reservations/:id/status')
+  @HttpCode(HttpStatus.OK)
+  async setReservationStatus(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: SetReservationStatusDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ) {
+    const branchId = await this.reservations.branchOf(id);
+    const ok = ['drc.reservation.manage', 'pos.order.create'].some((code) =>
+      hasPermissionForBranch(user.authorization.assignments, code, branchId),
+    );
+
+    if (!ok) {
+      throw new ForbiddenException({
+        code: 'PERMISSION_DENIED',
+        message: 'You cannot change the reservations of this branch.',
+      });
+    }
+
+    return this.reservations.setStatus(
+      id,
+      dto,
+      this.branchScope(branchId),
+      user.claims.sub,
+    );
   }
 
   /* ---------------- service-call catalog and settings (pos.qr.manage) ---------------- */

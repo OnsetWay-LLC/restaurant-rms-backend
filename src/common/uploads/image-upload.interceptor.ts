@@ -10,7 +10,10 @@ import type {
   NestInterceptor,
   Type,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import {
+  FileFieldsInterceptor,
+  FileInterceptor,
+} from '@nestjs/platform-express';
 import type { Observable } from 'rxjs';
 
 /*
@@ -49,4 +52,44 @@ export function ImageUploadInterceptor(
   }
 
   return mixin(ImageUpload);
+}
+
+/*
+ * E11: the shown image (`file`) and the optional `original` in one multipart
+ * body. Multer refuses bodies above the biggest limit; each field's own limit
+ * is checked by the service.
+ */
+export function ImageWithOriginalInterceptor(
+  maxBytes: number,
+): Type<NestInterceptor> {
+  const Base = FileFieldsInterceptor(
+    [
+      { name: 'file', maxCount: 1 },
+      { name: 'original', maxCount: 1 },
+    ],
+    { limits: { fileSize: maxBytes + 1024, files: 2 } },
+  );
+
+  @Injectable()
+  class ImageWithOriginal extends Base {
+    async intercept(
+      context: ExecutionContext,
+      next: CallHandler,
+    ): Promise<Observable<unknown>> {
+      try {
+        return (await super.intercept(context, next)) as Observable<unknown>;
+      } catch (error) {
+        if (error instanceof PayloadTooLargeException) {
+          throw new UnprocessableEntityException({
+            code: 'IMAGE_TOO_LARGE',
+            message: 'An image is too large; compress it and try again.',
+          });
+        }
+
+        throw error;
+      }
+    }
+  }
+
+  return mixin(ImageWithOriginal);
 }

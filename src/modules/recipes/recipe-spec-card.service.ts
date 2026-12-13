@@ -118,6 +118,23 @@ export class RecipeSpecCardService {
         data.plating_instructions_en = result.en ?? null;
       }
 
+      if (dto.preparation_steps !== undefined) {
+        const card = await this.repository.findCard(trx, version.id);
+        const merged = this.locale.mergeTranslations(
+          await this.locale.settings(trx),
+          card?.preparation_steps ?? {},
+          undefined,
+          dto.preparation_steps,
+          {
+            field: 'preparation_steps',
+            required: false,
+            maxLength: 4000,
+          },
+        );
+
+        data.preparation_steps = merged?.map ?? card?.preparation_steps ?? {};
+      }
+
       await this.repository.upsertCard(trx, version.id, data);
 
       return version.id;
@@ -211,6 +228,11 @@ export class RecipeSpecCardService {
       plating_instructions: card?.plating_instructions ?? {},
       plating_instructions_ar: card?.plating_instructions_ar ?? null,
       plating_instructions_en: card?.plating_instructions_en ?? null,
+      preparation_steps:
+        card?.preparation_steps &&
+        Object.keys(card.preparation_steps).length > 0
+          ? card.preparation_steps
+          : null,
       serving_vessel: card?.serving_vessel ?? null,
       prep_time_minutes: prep,
       cook_time_minutes: cook,

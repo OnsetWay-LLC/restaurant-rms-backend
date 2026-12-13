@@ -77,6 +77,9 @@ type RefreshTransactionResult =
       status: 'session_revoked';
     }
   | {
+      status: 'session_expired';
+    }
+  | {
       status: 'token_reuse_detected';
     };
 
@@ -539,7 +542,7 @@ export class AuthService {
 
         if (session.expires_at.getTime() <= now.getTime()) {
           return {
-            status: 'invalid_refresh_token',
+            status: 'session_expired',
           };
         }
 
@@ -658,6 +661,21 @@ export class AuthService {
         code: 'SEC_SESSION_REVOKED',
 
         message: 'Session has been revoked.',
+      });
+    }
+
+    /*
+     * B2: a session (a 12-hour PIN session, or a normal one) that reached
+     * its end answers with a clear code so the screen asks for a new
+     * sign-in instead of retrying.
+     */
+    if (result.status === 'session_expired') {
+      throw new UnauthorizedException({
+        statusCode: HttpStatus.UNAUTHORIZED,
+
+        code: 'SESSION_EXPIRED',
+
+        message: 'The session has expired. Please sign in again.',
       });
     }
 

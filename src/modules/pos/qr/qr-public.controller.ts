@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Ip,
@@ -39,6 +40,7 @@ import {
   TrackerPushDto,
   UpdateDraftItemDto,
 } from './dto/qr-public.dto';
+import { QrBillFiguresService } from './qr-bill-figures.service';
 import { QrDraftsService } from './qr-drafts.service';
 import { QrIdentityService } from './qr-identity.service';
 import { QrMenuService } from './qr-menu.service';
@@ -47,7 +49,7 @@ import { QrRequestsService } from './qr-requests.service';
 import { QrSessionService } from './qr-session.service';
 import { QrTrackerService } from './qr-tracker.service';
 import { SESSION_EXPIRED } from './qr.constants';
-import type { LooseSessionContext, SessionContext } from './qr.types';
+import type { LooseSessionContext } from './qr.types';
 
 const MINUTE = 60_000;
 const TOKEN_SHAPE = /^[A-Za-z0-9_-]{16,40}$/;
@@ -68,6 +70,7 @@ export class QrPublicController {
     private readonly tracker: QrTrackerService,
     private readonly limiter: QrRateLimiter,
     private readonly identity: QrIdentityService,
+    private readonly billFigures: QrBillFiguresService,
   ) {}
 
   /* ip budget + a per-token budget, then the session itself */
@@ -75,7 +78,7 @@ export class QrPublicController {
     ip: string,
     sessionToken: string,
     write: boolean,
-  ): Promise<SessionContext> {
+  ): Promise<LooseSessionContext> {
     this.limiter.check(`ip:${ip}`, 240, MINUTE);
 
     if (!TOKEN_SHAPE.test(sessionToken)) {
@@ -88,7 +91,7 @@ export class QrPublicController {
       MINUTE,
     );
 
-    return this.sessions.require(sessionToken);
+    return this.sessions.requireForDraft(sessionToken);
   }
 
   /* Q1: same limits, but the table may have no open order (requests, menu, state) */
@@ -138,6 +141,15 @@ export class QrPublicController {
   @Get('s/:sessionToken')
   async state(@Param('sessionToken') token: string, @Ip() ip: string) {
     return this.drafts.state(await this.looseSession(ip, token, false));
+  }
+
+  /* T6: the table bill the guest sees on the phone (never cached) */
+  @Get('s/:sessionToken/bill')
+  @Header('Cache-Control', 'no-store')
+  async bill(@Param('sessionToken') token: string, @Ip() ip: string) {
+    const ctx = await this.looseSession(ip, token, false);
+
+    return this.billFigures.bill(ctx.order?.id ?? null);
   }
 
   @Get('s/:sessionToken/menu')

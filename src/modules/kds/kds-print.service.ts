@@ -19,6 +19,12 @@ import type {
 } from './dto/kds.dto';
 import { PrinterProviderRegistry } from './printer-provider';
 import type { PrintDocument, PrintItemLine } from './printer-provider';
+import { sanitizeLayout } from './print-layout';
+import type {
+  PutAssignmentsDto,
+  PutDeviceSettingsDto,
+} from './dto/kds-printer-setup.dto';
+import { loadRouting } from './kds-routing';
 import { APP, isUnique } from './kds.types';
 import type { StationSettingsRow } from './kds.types';
 
@@ -27,6 +33,7 @@ export const MAX_PRINT_ATTEMPTS = 3;
 const PRINTER_PURPOSES = [
   'kitchen_tickets',
   'customer_receipts',
+  'kiosk_receipts',
   'reports',
   'labels',
 ];
@@ -52,6 +59,17 @@ export interface PrinterRow {
   paper_width: string;
   copies: number;
   is_default_for_purpose: boolean;
+  layout: Record<string, unknown> | null;
+  kiosk_scope: string;
+  kiosk_device_ids: string[];
+  terminal_ids: string[];
+}
+
+/* D1: the row the API returns: no heavy layout, but layout_configured */
+function shapePrinter(row: PrinterRow) {
+  const { layout, ...rest } = row;
+
+  return { ...rest, layout_configured: layout !== null };
 }
 
 export interface PrintJobRow {
@@ -61,9 +79,17 @@ export interface PrintJobRow {
   station_id: string | null;
   printer_id: string | null;
   rerouted_from_printer_id: string | null;
-  kind: 'ticket' | 'reprint';
+  kind: string;
   parent_job_id: string | null;
-  status: 'queued' | 'printed' | 'failed' | 'rerouted';
+  status: 'queued' | 'printed' | 'failed' | 'rerouted' | 'simulated';
+  part_no: number | null;
+  part_count: number | null;
+  source: string | null;
+  service_type: string | null;
+  table_label: string | null;
+  scheduled_for: Date | null;
+  instead_of_printer_id: string | null;
+  is_test: boolean;
   attempts: number;
   next_attempt_at: Date;
   last_error: string | null;
@@ -90,6 +116,20 @@ interface DocItem {
   quantity: string;
   course: number;
   notes: string | null;
+  builder: unknown;
+  /* E10: the meal this line belongs to */
+  meal_name: string | null;
+}
+
+/* E3: the build-your-order picks of a line as "Group: option" text lines (kitchen screen / printer) */
+export function builderLines(builder: unknown): string[] {
+  const picks = (builder as { picks?: unknown } | null)?.picks;
+
+  if (!Array.isArray(picks)) return [];
+
+  return (
+    picks as { group_name?: string | null; option_name?: string | null }[]
+  ).map((p) => `${p.group_name ?? ''}: ${p.option_name ?? ''}`);
 }
 
 @Injectable()
@@ -116,7 +156,7 @@ export class KdsPrintService {
       .orderBy('name')
       .select<PrinterRow[]>('*');
 
-    return { items, providers: this.registry.keys() };
+    return { items: items.map(shapePrinter), providers: this.registry.keys() };
   }
 
   /*
@@ -239,6 +279,11 @@ export class KdsPrintService {
       );
     }
 
+    const deviceId =
+      settings.connection_type === 'network' ? null : (dto.device_id ?? null);
+
+    await this.assertDevice(dto.branch_id, deviceId);
+
     try {
       return await this.db().transaction(async (trx) => {
         if (settings.is_default_for_purpose) {
@@ -255,12 +300,12 @@ export class KdsPrintService {
             name: dto.name.trim(),
             provider_key: provider,
             address: dto.address ?? null,
-            device_id: dto.device_id ?? null,
+            device_id: deviceId,
             ...settings,
           })
           .returning<PrinterRow[]>('*');
 
-        return row;
+        return shapePrinter(row);
       });
     } catch (error) {
       if (isUnique(error)) {
@@ -271,6 +316,28 @@ export class KdsPrintService {
       }
 
       throw error;
+    }
+  }
+
+  /* D2: the device of a USB / Bluetooth printer is a cashier or kiosk terminal of the SAME branch */
+  private async assertDevice(
+    branchId: string,
+    deviceId: string | null,
+  ): Promise<void> {
+    if (!deviceId) return;
+
+    const terminal = await this.db()('pos_terminals')
+      .withSchema(APP)
+      .where({ id: deviceId, branch_id: branchId })
+      .select<{ id: string }[]>('id')
+      .first();
+
+    if (!terminal) {
+      throw new UnprocessableEntityException({
+        code: 'PRINTER_DEVICE_INVALID',
+        message:
+          'device_id must be a cashier or kiosk device of the same branch.',
+      });
     }
   }
 
@@ -338,6 +405,19 @@ export class KdsPrintService {
       );
     }
 
+    const finalConnection = touchesSettings
+      ? settings.connection_type
+      : current.connection_type;
+
+    if (finalConnection === 'network') {
+      patch.device_id = null;
+    } else {
+      const deviceId =
+        dto.device_id !== undefined ? dto.device_id : current.device_id;
+
+      await this.assertDevice(current.branch_id, deviceId ?? null);
+    }
+
     try {
       return await this.db().transaction(async (trx) => {
         if (touchesSettings && settings.is_default_for_purpose) {
@@ -354,7 +434,7 @@ export class KdsPrintService {
           .update(patch)
           .returning<PrinterRow[]>('*');
 
-        return row;
+        return shapePrinter(row);
       });
     } catch (error) {
       if (isUnique(error)) {
@@ -402,7 +482,273 @@ export class KdsPrintService {
 
     await this.recordPrinterResult(printer.id, result.ok, result.error ?? null);
 
+    if (!result.ok) throw this.printerFailure(result.error_code, result.error);
+
     return { printer_id: printer.id, ...result };
+  }
+
+  /* D5: the codes the frontend knows */
+  private failureCode(code: string | undefined): string {
+    const map: Record<string, string> = {
+      PRINTER_OFFLINE: 'PRINTER_UNREACHABLE',
+      PRINTER_OUT_OF_PAPER: 'PRINTER_PAPER_OUT',
+    };
+
+    return map[code ?? ''] ?? code ?? 'PRINTER_UNREACHABLE';
+  }
+
+  private printerFailure(
+    code: string | undefined,
+    message: string | undefined,
+  ): UnprocessableEntityException {
+    return new UnprocessableEntityException({
+      code: this.failureCode(code),
+      message: message ?? 'The printer did not answer.',
+    });
+  }
+
+  /* ---------- D3 layout ---------- */
+
+  async getLayout(id: string, scope: DataScope) {
+    const printer = await this.printer(id, scope);
+
+    return { layout: printer.layout };
+  }
+
+  async putLayout(id: string, layout: unknown, scope: DataScope) {
+    const printer = await this.printer(id, scope);
+
+    if (layout === null || layout === undefined) {
+      await this.db()('kds_printers')
+        .withSchema(APP)
+        .where({ id })
+        .update({ layout: null, updated_at: new Date() });
+
+      return { layout: null };
+    }
+
+    const fixed = sanitizeLayout(
+      layout,
+      printer.purpose,
+      await this.einvoiceOn(printer.branch_id),
+    );
+
+    await this.db()('kds_printers')
+      .withSchema(APP)
+      .where({ id })
+      .update({ layout: JSON.stringify(fixed), updated_at: new Date() });
+
+    return { layout: fixed };
+  }
+
+  /* e-invoicing is on for the country of the branch */
+  private async einvoiceOn(branchId: string): Promise<boolean> {
+    const row = await this.db()('branches as b')
+      .withSchema(APP)
+      .join('ein_country_settings as e', 'e.country_code', 'b.country_code')
+      .where({ 'b.id': branchId, 'e.enabled': true })
+      .select<{ country_code: string }[]>('e.country_code')
+      .first();
+
+    return Boolean(row);
+  }
+
+  /* ---------- D4 assignments ---------- */
+
+  async getAssignments(id: string, scope: DataScope) {
+    const printer = await this.printer(id, scope);
+
+    return this.assignmentsOf(printer);
+  }
+
+  private assignmentsOf(printer: PrinterRow) {
+    return {
+      kiosk_scope: printer.kiosk_scope,
+      kiosk_device_ids:
+        printer.kiosk_scope === 'selected' ? printer.kiosk_device_ids : [],
+      terminal_ids: printer.terminal_ids,
+    };
+  }
+
+  async putAssignments(id: string, dto: PutAssignmentsDto, scope: DataScope) {
+    const printer = await this.printer(id, scope);
+    const bad = (message: string): UnprocessableEntityException =>
+      new UnprocessableEntityException({
+        code: 'PRINTER_ASSIGNMENT_INVALID',
+        message,
+      });
+    const scopeMode = dto.kiosk_scope ?? 'all';
+    const kioskIds =
+      scopeMode === 'selected' ? [...new Set(dto.kiosk_device_ids ?? [])] : [];
+    const terminalIds = [...new Set(dto.terminal_ids ?? [])];
+
+    if (scopeMode === 'selected' && kioskIds.length === 0)
+      throw bad("kiosk_scope 'selected' needs at least one kiosk device.");
+
+    const found = await this.db()('pos_terminals')
+      .withSchema(APP)
+      .where({ branch_id: printer.branch_id })
+      .whereIn('id', [...kioskIds, ...terminalIds])
+      .select<{ id: string; kind: string }[]>('id', 'kind');
+    const kindOf = new Map(found.map((r) => [r.id, r.kind]));
+
+    for (const kioskId of kioskIds) {
+      if (kindOf.get(kioskId) !== 'kiosk')
+        throw bad(`${kioskId} is not a kiosk device of this branch.`);
+    }
+
+    for (const terminalId of terminalIds) {
+      if (kindOf.get(terminalId) !== 'pos')
+        throw bad(`${terminalId} is not a cashier device of this branch.`);
+    }
+
+    const [row] = await this.db()('kds_printers')
+      .withSchema(APP)
+      .where({ id })
+      .update({
+        kiosk_scope: scopeMode,
+        kiosk_device_ids: kioskIds,
+        terminal_ids: terminalIds,
+        updated_at: new Date(),
+      })
+      .returning<PrinterRow[]>('*');
+
+    return this.assignmentsOf(row);
+  }
+
+  /* ---------- D5 test receipt ---------- */
+
+  async testReceipt(id: string, layout: unknown, scope: DataScope) {
+    const printer = await this.printer(id, scope);
+    const provider = this.registry.get(printer.provider_key);
+
+    if (!provider) {
+      this.assertProvider(printer.provider_key);
+
+      return null;
+    }
+
+    const used =
+      layout === null || layout === undefined
+        ? printer.layout
+        : sanitizeLayout(
+            layout,
+            printer.purpose,
+            await this.einvoiceOn(printer.branch_id),
+          );
+    const doc: PrintDocument = {
+      job_id: 'test',
+      ticket_id: 'test',
+      reprint: false,
+      order_no: 0,
+      order_type: 'test',
+      table_code: null,
+      station_name: null,
+      fired_at: null,
+      paper_width: printer.paper_width,
+      copies: printer.copies,
+      items: [
+        {
+          name: 'TEST 1',
+          quantity: '1',
+          course: 1,
+          notes: null,
+          modifiers: [],
+        },
+        {
+          name: 'TEST 2',
+          quantity: '2',
+          course: 1,
+          notes: null,
+          modifiers: [],
+        },
+        {
+          name: 'VISA •••• 4242',
+          quantity: '1',
+          course: 1,
+          notes: null,
+          modifiers: [],
+        },
+      ],
+    };
+    const result = await provider.print(printer, doc);
+
+    await this.recordPrinterResult(printer.id, result.ok, result.error ?? null);
+
+    const [job] = await this.db()('kds_print_jobs')
+      .withSchema(APP)
+      .insert({
+        branch_id: printer.branch_id,
+        printer_id: printer.id,
+        kind: 'test_receipt',
+        document: used ? (used.document as string) : null,
+        status: result.ok
+          ? result.simulated
+            ? 'simulated'
+            : 'printed'
+          : 'failed',
+        attempts: 1,
+        error_code: result.ok ? null : (result.error_code ?? null),
+        last_error: result.ok ? null : (result.error ?? null),
+        printed_at: result.ok ? new Date() : null,
+        payload: JSON.stringify({ ...doc, layout: used }),
+      })
+      .returning<{ id: string }[]>('id');
+
+    return result.ok
+      ? { status: result.simulated ? 'simulated' : 'printed', job_id: job.id }
+      : {
+          status: 'failed',
+          job_id: job.id,
+          code: this.failureCode(result.error_code),
+        };
+  }
+
+  /* ---------- D6 who may add a printer ---------- */
+
+  async getDeviceSettings(branchId: string, scope: DataScope) {
+    assertBranchInScope(scope, branchId);
+
+    const row = await this.db()('kds_device_settings')
+      .withSchema(APP)
+      .where({ branch_id: branchId })
+      .select<{ allow_add_from_kds: boolean; allow_add_from_pos: boolean }[]>(
+        'allow_add_from_kds',
+        'allow_add_from_pos',
+      )
+      .first();
+
+    return {
+      allow_add_from_kds: row?.allow_add_from_kds ?? true,
+      allow_add_from_pos: row?.allow_add_from_pos ?? true,
+    };
+  }
+
+  async putDeviceSettings(
+    dto: PutDeviceSettingsDto,
+    scope: DataScope,
+    userId: string,
+  ) {
+    assertBranchInScope(scope, dto.branch_id);
+
+    const current = await this.getDeviceSettings(dto.branch_id, scope);
+    const next = {
+      allow_add_from_kds: dto.allow_add_from_kds ?? current.allow_add_from_kds,
+      allow_add_from_pos: dto.allow_add_from_pos ?? current.allow_add_from_pos,
+    };
+
+    await this.db()('kds_device_settings')
+      .withSchema(APP)
+      .insert({
+        branch_id: dto.branch_id,
+        ...next,
+        updated_by: userId,
+        updated_at: new Date(),
+      })
+      .onConflict('branch_id')
+      .merge();
+
+    return next;
   }
 
   private async recordPrinterResult(
@@ -445,7 +791,41 @@ export class KdsPrintService {
       .limit(200)
       .select<PrintJobRow[]>('*');
 
-    return { items };
+    return { items: items.map((job) => this.shapeJob(job)) };
+  }
+
+  /*
+   * The job as the frontend reads it: the old kind 'ticket' is an 'order', the
+   * printer error codes use the names of the kitchen screen, and `lines` is a
+   * flat list of what the sheet prints.
+   */
+  private shapeJob(job: PrintJobRow) {
+    const codes: Record<string, string> = {
+      PRINTER_OUT_OF_PAPER: 'PRINTER_PAPER_OUT',
+      PRINTER_OFFLINE: 'PRINTER_UNREACHABLE',
+    };
+    const items = Array.isArray(job.payload?.items) ? job.payload.items : [];
+
+    return {
+      ...job,
+      kind: job.kind === 'ticket' ? 'order' : job.kind,
+      error_code: job.error_code
+        ? (codes[job.error_code] ?? job.error_code)
+        : null,
+      lines: items.map((i) => ({
+        qty: i.quantity,
+        name: i.name,
+        station_id: i.station_id ?? null,
+        highlight: i.highlight ?? false,
+        meal_name: i.meal_name ?? null,
+        meal_seq: i.meal_seq ?? null,
+      })),
+    };
+  }
+
+  /* GET /kds/printers/:id */
+  async getPrinter(id: string, scope: DataScope) {
+    return shapePrinter(await this.printer(id, scope));
   }
 
   /*
@@ -535,6 +915,10 @@ export class KdsPrintService {
         'i.quantity',
         'i.course',
         'l.notes',
+        'l.builder',
+        trx.raw(
+          `(SELECT c.combo_snapshot->>'name' FROM ${APP}.pos_order_lines c WHERE c.combo_line_id = l.combo_line_id AND c.combo_snapshot IS NOT NULL LIMIT 1) AS meal_name`,
+        ),
       );
     const mods = items.length
       ? await trx('pos_order_line_modifiers')
@@ -546,11 +930,14 @@ export class KdsPrintService {
           .select<{ line_id: string; name: string }[]>('line_id', 'name')
       : [];
     const lines: PrintItemLine[] = items.map((i) => ({
-      name: i.name,
+      name: i.meal_name ? `${i.name} - ${i.meal_name}` : i.name,
       quantity: i.quantity,
       course: i.course,
       notes: i.notes,
-      modifiers: mods.filter((m) => m.line_id === i.line_id).map((m) => m.name),
+      modifiers: [
+        ...mods.filter((m) => m.line_id === i.line_id).map((m) => m.name),
+        ...builderLines(i.builder),
+      ],
     }));
     const payload: Omit<PrintDocument, 'job_id'> = {
       ticket_id: ticketId,
@@ -679,7 +1066,7 @@ export class KdsPrintService {
       const r: { rows: PrintJobRow[] } = await trx.raw(
         `SELECT * FROM ${APP}.kds_print_jobs
           WHERE status IN ('queued','rerouted') AND next_attempt_at <= now()
-          ORDER BY next_attempt_at
+          ORDER BY next_attempt_at, created_at
           LIMIT 20
           FOR UPDATE SKIP LOCKED`,
       );
@@ -715,6 +1102,7 @@ export class KdsPrintService {
           .first()
       : undefined;
     let ok = false;
+    let simulated = false;
     let code: string | null = null;
     let error: string | null = null;
 
@@ -729,6 +1117,13 @@ export class KdsPrintService {
         error = `Provider ${printer.provider_key} is not installed.`;
       } else {
         try {
+          /* a test with a fault: the first printer "runs out of paper" so the failover sheet can be seen */
+          if (job.payload.simulate_fault && !job.rerouted_from_printer_id) {
+            throw Object.assign(new Error('Simulated: out of paper.'), {
+              code: 'PRINTER_OUT_OF_PAPER',
+            });
+          }
+
           const result = await provider.print(printer, {
             ...job.payload,
             job_id: job.id,
@@ -737,10 +1132,14 @@ export class KdsPrintService {
           });
 
           ok = result.ok;
+          simulated = result.simulated === true;
           code = result.error_code ?? null;
           error = result.error ?? null;
         } catch (caught) {
-          code = 'PRINTER_ERROR';
+          code =
+            (caught as { code?: string }).code === 'PRINTER_OUT_OF_PAPER'
+              ? 'PRINTER_OUT_OF_PAPER'
+              : 'PRINTER_ERROR';
           error = caught instanceof Error ? caught.message : String(caught);
         }
       }
@@ -753,7 +1152,7 @@ export class KdsPrintService {
         .withSchema(APP)
         .where({ id: job.id })
         .update({
-          status: 'printed',
+          status: simulated ? 'simulated' : 'printed',
           attempts: job.attempts + 1,
           printed_at: new Date(),
           last_error: null,
@@ -793,9 +1192,29 @@ export class KdsPrintService {
           .select<StationSettingsRow[]>('*')
           .first()
       : undefined;
-    const fallbackId = settings?.fallback_printer_id ?? null;
+    const routing = await loadRouting(this.db(), job.branch_id);
+    const defaultPrinter = await this.db()('kds_printers')
+      .withSchema(APP)
+      .where({
+        branch_id: job.branch_id,
+        purpose: 'kitchen_tickets',
+        is_default_for_purpose: true,
+        is_active: true,
+      })
+      .select<{ id: string }[]>('id')
+      .first();
+    /* station fallback, else the branch fallback, else the whole / expo printer, else the default */
+    const fallbackId = routing.fallback_enabled
+      ? (settings?.fallback_printer_id ??
+        routing.fallback_printer_id ??
+        (routing.mode === 'by_station_with_expo'
+          ? (routing.expo_printer_id ?? routing.whole_printer_id)
+          : routing.whole_printer_id) ??
+        defaultPrinter?.id ??
+        null)
+      : null;
 
-    /* BR-KDS-07: 3 failures on the primary printer -> the station's fallback printer */
+    /* BR-KDS-07: 3 failures on the primary printer -> the fallback printer */
     if (
       fallbackId &&
       !job.rerouted_from_printer_id &&
@@ -804,6 +1223,15 @@ export class KdsPrintService {
       this.logger.warn(
         `Print job ${job.id}: printer ${job.printer_id ?? '-'} failed ${attempts} times, rerouting to ${fallbackId}.`,
       );
+
+      const original = job.printer_id
+        ? await this.db()('kds_printers')
+            .withSchema(APP)
+            .where({ id: job.printer_id })
+            .select<{ name: string }[]>('name')
+            .first()
+        : undefined;
+
       await this.db()('kds_print_jobs')
         .withSchema(APP)
         .where({ id: job.id })
@@ -811,6 +1239,11 @@ export class KdsPrintService {
           status: 'rerouted',
           printer_id: fallbackId,
           rerouted_from_printer_id: job.printer_id,
+          instead_of_printer_id: job.printer_id,
+          payload: JSON.stringify({
+            ...job.payload,
+            instead_of_name: original?.name ?? null,
+          }),
           attempts: 0,
           last_error: error?.slice(0, 300) ?? null,
           error_code: code,

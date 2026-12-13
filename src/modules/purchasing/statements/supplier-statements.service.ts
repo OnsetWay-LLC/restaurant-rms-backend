@@ -49,6 +49,7 @@ export interface LineRow {
   matched_return_id: string | null;
   matched_debit_note_id: string | null;
   diff_reason: string | null;
+  diff_code: string | null;
   note: string | null;
   matched_by: string | null;
 }
@@ -537,6 +538,7 @@ export class SupplierStatementsService {
         .update({
           match_status: result.match_status,
           diff_reason: result.diff_reason,
+          diff_code: result.diff_code,
           matched_invoice_id: target.invoice_id ?? null,
           matched_payment_id: target.payment_id ?? null,
           matched_return_id: target.return_id ?? null,
@@ -601,6 +603,7 @@ export class SupplierStatementsService {
         reference: c.refs[0] ?? null,
         amount: c.amount,
         date: c.date,
+        diff_code: 'NOT_ON_STATEMENT' as const,
       }));
   }
 }

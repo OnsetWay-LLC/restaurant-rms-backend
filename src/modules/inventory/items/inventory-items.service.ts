@@ -46,6 +46,26 @@ export class InventoryItemsService {
     private readonly uomUnitsService: UomUnitsService,
   ) {}
 
+  /*
+   * A10: status=all returns active and archived together.
+   */
+  private parseListStatus(
+    raw: string | undefined,
+  ): 'active' | 'archived' | undefined {
+    const value = raw ?? 'active';
+
+    if (value === 'all') return undefined;
+
+    if (value !== 'active' && value !== 'archived') {
+      throw new UnprocessableEntityException({
+        code: 'INVALID_STATUS',
+        message: 'status must be active, archived or all.',
+      });
+    }
+
+    return value;
+  }
+
   async getItems(
     query: ListInventoryItemsQueryDto,
     scope?: DataScope,
@@ -58,7 +78,7 @@ export class InventoryItemsService {
       /*
        * Pending_Changes A2 — archived items are hidden unless asked for.
        */
-      status: query.status ?? 'active',
+      status: this.parseListStatus(query.status),
       branch_id: query.branch_id,
       scope,
       limit,

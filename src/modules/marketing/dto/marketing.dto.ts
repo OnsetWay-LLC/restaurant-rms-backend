@@ -315,6 +315,19 @@ export class ListTemplatesQueryDto extends PageQueryDto {
   is_active?: string;
 }
 
+/* B23: POST /marketing/campaigns/:id/actions/send-test */
+export class SendTestDto {
+  /* e-mail address, or phone in E.164 (+9627...) */
+  @IsString()
+  @MinLength(5)
+  @MaxLength(150)
+  to!: string;
+
+  @IsOptional()
+  @IsIn(LOCALES)
+  locale?: MessageLocale;
+}
+
 export class TemplatePreviewDto {
   @IsOptional()
   @IsIn(LOCALES)

@@ -64,6 +64,16 @@ export class VipController {
     return this.vip.updateTier(tierId, dto, user);
   }
 
+  @Delete('vip-tiers/:tierId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermission('crm.vip.configure', { scope: 'tenant' })
+  deleteTier(
+    @Param('tierId', ParseUUIDPipe) tierId: string,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<void> {
+    return this.vip.deleteTier(tierId, user);
+  }
+
   @Put('vip-tiers/:tierId/discount-policy')
   @RequirePermission('crm.vip.configure', { scope: 'tenant' })
   setPolicy(

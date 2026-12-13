@@ -91,6 +91,8 @@ export interface MenuItem {
    * "Build your plate" dish type (null = a normal item).
    */
   builder: string | null;
+  /* E5: how a builder item is drawn on its card: 'exploded' (default for builder items) | 'photo' | null */
+  builder_cover: string | null;
   image_path: string | null;
   image_mime: string | null;
   archived_at: Date | null;
@@ -122,6 +124,26 @@ export interface ItemImage {
   sort_order: number;
   is_primary: boolean;
   created_at: Date;
+  /* E11: the original (private), the edit steps, the shown size and the WebP variants */
+  has_original?: boolean;
+  original_url?: string | null;
+  edit?: Record<string, unknown> | null;
+  width?: number | null;
+  height?: number | null;
+  variants?: Record<
+    string,
+    { url: string; width: number; height: number }
+  > | null;
+}
+
+/* the stored form of ItemImage (paths, not links) */
+export interface ItemImageRow extends ItemImage {
+  original_path: string | null;
+  original_mime: string | null;
+  variants_raw: Record<
+    string,
+    { path: string; width: number; height: number }
+  > | null;
 }
 
 export interface ItemBarcode {

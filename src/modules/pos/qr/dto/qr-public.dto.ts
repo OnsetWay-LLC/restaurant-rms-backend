@@ -13,9 +13,12 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
+import { BuilderSelectionDto } from '../../../menu/dto/builder.dto';
+import { MealSelectionDto } from '../../../menu/dto/meal.dto';
 import { REQUEST_TYPES, SERVICE_SUBTYPES } from '../qr.constants';
 
 /* the browser makes up a device id once (e.g. a random UUID kept in localStorage) */
@@ -52,8 +55,20 @@ export class AddDraftItemDto {
   @Matches(DEVICE_ID)
   device_id!: string;
 
+  /* a meal has combo_id instead of item_id */
+  @ValidateIf((o: AddDraftItemDto) => o.combo_id === undefined)
   @IsUUID()
   item_id!: string;
+
+  /* E8: a meal (combo v2); quantity is then a whole number of meals */
+  @IsOptional()
+  @IsUUID()
+  combo_id?: string;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => MealSelectionDto)
+  combo?: MealSelectionDto;
 
   @IsNumber({ maxDecimalPlaces: 3 })
   @Min(0.001)
@@ -66,6 +81,12 @@ export class AddDraftItemDto {
   @ValidateNested({ each: true })
   @Type(() => QrModifierDto)
   modifiers?: QrModifierDto[];
+
+  /* E3: a "build your order" item */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => BuilderSelectionDto)
+  builder?: BuilderSelectionDto;
 
   @IsOptional()
   @IsString()

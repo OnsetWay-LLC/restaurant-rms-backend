@@ -10,7 +10,7 @@ import {
   Min,
 } from 'class-validator';
 
-import type { SecurityUserStatus } from '../security-access.types';
+import type { SecurityUserListStatus } from '../security-access.types';
 
 export class ListSecurityUsersQueryDto {
   @IsOptional()
@@ -36,6 +36,6 @@ export class ListSecurityUsersQueryDto {
   search?: string;
 
   @IsOptional()
-  @IsIn(['active', 'suspended', 'terminated'])
-  status?: SecurityUserStatus;
+  @IsIn(['active', 'suspended', 'terminated', 'archived', 'all'])
+  status?: SecurityUserListStatus;
 }

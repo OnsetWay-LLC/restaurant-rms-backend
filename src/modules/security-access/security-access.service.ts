@@ -594,8 +594,8 @@ export class SecurityAccessService {
     };
   }
 
-  async getRoles() {
-    const roles = await this.repository.getRoles();
+  async getRoles(status: 'active' | 'archived' | 'all' = 'active') {
+    const roles = await this.repository.getRoles(status);
 
     return Promise.all(
       roles.map(async (role) => ({
@@ -827,6 +827,47 @@ export class SecurityAccessService {
     return deleted ? { deleted: true } : { archived: true };
   }
 
+  /*
+   * POST /security/roles/:id/restore (A11). Archived → active again.
+   */
+  async restoreRole(roleId: string, actorUserId: string) {
+    const role = await this.getEditableRole(roleId, true);
+
+    if (role.is_active) {
+      throw new ConflictException({
+        code: 'NOT_ARCHIVED',
+        message: 'This role is not archived.',
+      });
+    }
+
+    const clash =
+      (await this.repository.findActiveRoleByName(role.name, role.id)) ??
+      undefined;
+
+    if (clash) {
+      throw new ConflictException({
+        code: 'CODE_TAKEN',
+        message: 'An active role with the same name already exists.',
+      });
+    }
+
+    if (role.parent_role_id) {
+      const parent = await this.repository.findRoleById(role.parent_role_id);
+
+      if (!parent || !parent.is_active) {
+        throw new ConflictException({
+          code: 'PARENT_ROLE_ARCHIVED',
+          message:
+            'The parent role of this role is archived. Restore it first.',
+        });
+      }
+    }
+
+    await this.repository.restoreRole(role.id, actorUserId);
+
+    return this.getRole(role.id);
+  }
+
   private async getEditableRole(roleId: string, allowInactive = false) {
     const role = await this.repository.findRoleById(roleId);
 
@@ -1039,6 +1080,48 @@ export class SecurityAccessService {
 
       return { archived: true as const };
     });
+  }
+
+  /*
+   * POST /security/users/:id/restore (A11). Archived → active again.
+   * The roles that were ended at archive time are NOT given back.
+   */
+  async restoreUser(
+    userId: string,
+    actorUserId: string,
+  ): Promise<SecurityUserProfile> {
+    const user = await this.repository.findUserRestoreInfo(userId);
+
+    if (!user) {
+      throw new NotFoundException({
+        code: 'USER_NOT_FOUND',
+        message: 'User was not found.',
+      });
+    }
+
+    if (!user.archived_at) {
+      throw new ConflictException({
+        code: 'NOT_ARCHIVED',
+        message: 'This user is not archived.',
+      });
+    }
+
+    const clash = await this.repository.findLiveUserByLogin(
+      user.username,
+      user.email,
+      user.id,
+    );
+
+    if (clash) {
+      throw new ConflictException({
+        code: 'CODE_TAKEN',
+        message: 'An active user with the same username or email exists.',
+      });
+    }
+
+    await this.repository.restoreUser(user.id, actorUserId);
+
+    return this.getUserProfile(user.id);
   }
 
   /*

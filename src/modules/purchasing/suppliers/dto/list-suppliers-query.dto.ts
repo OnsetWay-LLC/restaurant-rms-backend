@@ -10,7 +10,7 @@ import {
 } from 'class-validator';
 
 import { SUPPLIER_STATUSES } from '../suppliers.types';
-import type { SupplierStatus } from '../suppliers.types';
+import type { SupplierListStatus } from '../suppliers.types';
 
 export class ListSuppliersQueryDto {
   @IsOptional()
@@ -35,6 +35,6 @@ export class ListSuppliersQueryDto {
   search?: string;
 
   @IsOptional()
-  @IsIn([...SUPPLIER_STATUSES])
-  status?: SupplierStatus;
+  @IsIn([...SUPPLIER_STATUSES, 'archived', 'all'])
+  status?: SupplierListStatus;
 }

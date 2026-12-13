@@ -155,6 +155,12 @@ export class BranchesService {
             message: 'Parent branch does not belong to this restaurant.',
           });
         }
+
+        /* B35: the linking rules also hold for a new child */
+        await this.assertLinkAllowed(
+          parentBranch.contract_type,
+          createBranchDto.contract_type,
+        );
       }
 
       if (
@@ -349,9 +355,30 @@ export class BranchesService {
       }
     }
 
+    const restaurant = await this.restaurantService.getProfile();
     const knex = this.databaseService.getConnection();
 
-    return knex.transaction((trx) => this.branchesRepository.restore(trx, id));
+    return knex.transaction(async (trx) => {
+      const limits =
+        await this.instanceLimitsRepository.findByRestaurantProfileIdForUpdate(
+          restaurant.id,
+          trx,
+        );
+      const current = await this.branchesRepository.countByRestaurant(
+        restaurant.id,
+        trx,
+      );
+
+      if (limits && current >= limits.branches_limit) {
+        throw new UnprocessableEntityException({
+          code: 'ENTITLEMENT_EXCEEDED',
+          message: 'Branch limit has been reached.',
+          limit: limits.branches_limit,
+        });
+      }
+
+      return this.branchesRepository.restore(trx, id);
+    });
   }
 
   /*
@@ -612,6 +639,32 @@ export class BranchesService {
    * under the parent, and every child type must be allowed under the new
    * type. Same default as the restructure service when no rule row exists.
    */
+  private async assertLinkAllowed(
+    parentType: string,
+    childType: string,
+  ): Promise<void> {
+    const rule = await this.branchesRepository.findLinkingRule(
+      parentType,
+      childType,
+    );
+    const ok =
+      rule ??
+      !(childType === 'company_owned' && parentType !== 'company_owned');
+
+    if (!ok) {
+      throw new ConflictException({
+        code: 'CONTRACT_LINKING_RULE_VIOLATED',
+        message: `A ${childType} branch may not sit under a ${parentType} branch.`,
+        parent_contract_type: parentType,
+        child_contract_type: childType,
+        data: {
+          parent_contract_type: parentType,
+          child_contract_type: childType,
+        },
+      });
+    }
+  }
+
   private async assertContractLinking(
     branch: Branch,
     newType: string,

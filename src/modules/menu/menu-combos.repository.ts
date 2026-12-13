@@ -231,6 +231,9 @@ export class MenuCombosRepository {
           'i.status as item_status',
           'si.price_delta',
           'si.sort_order',
+          'si.choice_id',
+          'si.preset_modifiers',
+          'si.extra_price',
         )
         .whereIn('si.combo_slot_id', slotIds)
         .orderBy([{ column: 'si.sort_order' }, { column: 'i.name' }]),
@@ -245,11 +248,73 @@ export class MenuCombosRepository {
       await db('mnu_combo_slot_items').withSchema(S).insert(rows);
   }
 
-  deleteSlotItem(db: Db, slotId: string, itemId: string): Promise<number> {
+  /* choiceId absent = every choice of the item */
+  deleteSlotItem(
+    db: Db,
+    slotId: string,
+    itemId: string,
+    choiceId?: string,
+  ): Promise<number> {
+    const query = db('mnu_combo_slot_items')
+      .withSchema(S)
+      .where({ combo_slot_id: slotId, item_id: itemId });
+
+    if (choiceId) void query.where({ choice_id: choiceId });
+
+    return query.delete();
+  }
+
+  async updateSlotChoice(
+    db: Db,
+    slotId: string,
+    choiceId: string,
+    data: Record<string, unknown>,
+  ): Promise<number> {
     return db('mnu_combo_slot_items')
       .withSchema(S)
-      .where({ combo_slot_id: slotId, item_id: itemId })
-      .delete();
+      .where({ combo_slot_id: slotId, choice_id: choiceId })
+      .update(data);
+  }
+
+  /* E6: the modifier groups linked to these items and their options (for preset checks) */
+  listModifierLinks(
+    db: Db,
+    itemIds: string[],
+  ): Promise<{ item_id: string; modifier_group_id: string }[]> {
+    if (itemIds.length === 0) return Promise.resolve([]);
+
+    return many(
+      db
+        .from(`${S}.mnu_item_modifier_groups`)
+        .select('item_id', 'modifier_group_id')
+        .whereIn('item_id', itemIds),
+    );
+  }
+
+  listGroupsAndOptions(
+    db: Db,
+    groupIds: string[],
+  ): Promise<{
+    groups: { id: string; max_select: number }[];
+    options: { id: string; modifier_group_id: string }[];
+  }> {
+    if (groupIds.length === 0)
+      return Promise.resolve({ groups: [], options: [] });
+
+    return Promise.all([
+      many<{ id: string; max_select: number }>(
+        db
+          .from(`${S}.mnu_modifier_groups`)
+          .select('id', 'max_select')
+          .whereIn('id', groupIds),
+      ),
+      many<{ id: string; modifier_group_id: string }>(
+        db
+          .from(`${S}.mnu_modifier_options`)
+          .select('id', 'modifier_group_id')
+          .whereIn('modifier_group_id', groupIds),
+      ),
+    ]).then(([groups, options]) => ({ groups, options }));
   }
 
   findItems(db: Db, ids: string[]): Promise<MenuItem[]> {

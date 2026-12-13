@@ -41,6 +41,7 @@ import {
   DiscountPolicyQueryDto,
   SetDiscountPolicyDto,
 } from './dto/discount.dto';
+import { ApplyRewardDto } from './dto/reward.dto';
 import {
   AddLineDto,
   CreateOrderDto,
@@ -63,6 +64,7 @@ import { DiscountsService } from './discounts.service';
 import { KitchenService } from './kitchen.service';
 import { OrderKitchenService } from './order-kitchen.service';
 import { OrdersService } from './orders.service';
+import { PosRewardsService } from './pos-rewards.service';
 import { TablesService } from './tables.service';
 
 /* POS-1a — floor plan: sections and tables. */
@@ -138,6 +140,7 @@ export class OrdersController {
     private readonly discounts: DiscountsService,
     private readonly orderKitchen: OrderKitchenService,
     private readonly idempotency: PosIdempotencyService,
+    private readonly rewards: PosRewardsService,
   ) {}
 
   @Post()
@@ -230,14 +233,32 @@ export class OrdersController {
 
   @Delete(':id/lines/:lineId')
   @RequirePermission('pos.order.update', { scope: 'any' })
-  removeLine(
+  async removeLine(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('lineId', ParseUUIDPipe) lineId: string,
     @Body() dto: RemoveLineDto,
     @CurrentUser() user: AuthenticatedUserContext,
     @CurrentDataScope() scope: DataScope,
   ) {
-    return this.orders.removeLine(id, lineId, dto, user, scope);
+    const result = await this.orders.removeLine(id, lineId, dto, user, scope);
+
+    await this.rewards.sweep(id, user, scope);
+
+    return result;
+  }
+
+  /* B8: a free item paid for with points (does not block move-lines / merge) */
+  @Post(':id/lines/:lineId/actions/apply-reward')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('pos.order.create', { scope: 'any' })
+  applyReward(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('lineId', ParseUUIDPipe) lineId: string,
+    @Body() dto: ApplyRewardDto,
+    @CurrentUser() user: AuthenticatedUserContext,
+    @CurrentDataScope() scope: DataScope,
+  ) {
+    return this.discounts.applyReward(id, lineId, dto, user, scope);
   }
 
   @Post(':id/actions/confirm')
@@ -277,13 +298,17 @@ export class OrdersController {
   @Post(':id/actions/cancel')
   @HttpCode(HttpStatus.OK)
   @RequirePermission('pos.order.update', { scope: 'any' })
-  cancel(
+  async cancel(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ParkOrderDto,
     @CurrentUser() user: AuthenticatedUserContext,
     @CurrentDataScope() scope: DataScope,
   ) {
-    return this.orders.cancel(id, dto, user, scope);
+    const result = await this.orders.cancel(id, dto, user, scope);
+
+    await this.rewards.sweep(id, user, scope);
+
+    return result;
   }
 
   @Post(':id/discounts')
@@ -357,7 +382,20 @@ export class OrdersController {
       `pos.order.void:${id}:${lineId}`,
       user.claims.sub,
       dto,
-      () => this.orderKitchen.voidLine(id, lineId, dto, user, scope, ip),
+      async () => {
+        const result = await this.orderKitchen.voidLine(
+          id,
+          lineId,
+          dto,
+          user,
+          scope,
+          ip,
+        );
+
+        await this.rewards.sweep(id, user, scope);
+
+        return result;
+      },
     );
   }
 

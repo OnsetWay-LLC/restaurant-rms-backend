@@ -14,6 +14,8 @@ import { randomUUID } from 'node:crypto';
 
 import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
 import { AuthSessionsRepository } from '../../../auth/auth-sessions.repository';
+import { assertBranchInScope } from '../../../auth/authorization/data-scope';
+import type { DataScope } from '../../../auth/authorization/data-scope';
 import { hasPermissionForBranch } from '../../../auth/authorization/permission-check';
 import { AuthorizationContextService } from '../../../auth/authorization/authorization-context.service';
 import { TokenService } from '../../../auth/services/token.service';
@@ -80,6 +82,61 @@ export class PosAuthService {
 
   private db(): Knex {
     return this.databaseService.getConnection();
+  }
+
+  /*
+   * C22: who of a branch can sign in with a PIN, and if not, why. For the
+   * manager screen only; the device still answers INVALID_PIN to everyone.
+   * An unverified email never blocks a PIN sign-in.
+   */
+  async listPins(branchId: string, scope: DataScope) {
+    assertBranchInScope(scope, branchId);
+
+    const result = await this.db().raw<{
+      rows: {
+        id: string;
+        full_name: string;
+        has_pin: boolean;
+        pin_changed_at: Date | null;
+      }[];
+    }>(
+      `SELECT DISTINCT u.id, u.full_name, (u.pin_hash IS NOT NULL) AS has_pin,
+              u.pin_changed_at
+         FROM app.sec_users u
+         JOIN app.sec_user_scope_assignments a ON a.user_id = u.id
+        WHERE u.status = 'active'
+          AND a.effective_from <= now()
+          AND (a.effective_to IS NULL OR a.effective_to > now())
+          AND (a.scope_type = 'tenant' OR a.branch_id = ?::uuid)
+        ORDER BY u.full_name
+        LIMIT 300`,
+      [branchId],
+    );
+    const items: Record<string, unknown>[] = [];
+
+    for (const row of result.rows) {
+      const context = await this.authorization.getContext(row.id);
+      let blocker: string | null = null;
+
+      if (!row.has_pin) blocker = 'no_pin';
+      else if (context.requires_mfa) blocker = 'mfa_role';
+      else if (
+        !hasPermissionForBranch(context.assignments, 'app.pos.access', branchId)
+      ) {
+        blocker = 'no_pos_access';
+      }
+
+      items.push({
+        user_id: row.id,
+        full_name: row.full_name,
+        has_pin: row.has_pin,
+        pin_changed_at: row.pin_changed_at,
+        pin_login_ready: blocker === null,
+        pin_login_blocker: blocker,
+      });
+    }
+
+    return { branch_id: branchId, items };
   }
 
   /* ------------------------------ sign-in -------------------------- */
@@ -203,6 +260,7 @@ export class PosAuthService {
         terminal_code: terminal.terminal_code,
         name: terminal.name,
         branch_id: terminal.branch_id,
+        branch_name: await this.terminals.branchName(terminal.branch_id),
       },
       user: { id: matched.id, full_name: matched.full_name },
     };

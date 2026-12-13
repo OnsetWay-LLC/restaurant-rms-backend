@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import type { Knex } from 'knex';
 
+import type { AuthenticatedUserContext } from '../../../auth/authenticated-user.types';
+import type { DataScope } from '../../../auth/authorization/data-scope';
 import { DatabaseService } from '../../../database/database.service';
 import { GiftCardsService } from '../gift-cards/gift-cards.service';
 import type {
@@ -94,6 +96,16 @@ export class LoyaltyService {
     return this.databaseService
       .getConnection()
       .transaction((trx) => this.rewards.redeemReward(trx, input));
+  }
+
+  /* a reward that left the order: the points go back (own transaction) */
+  cancelRewardRedemption(
+    redemptionId: string,
+    reason: string,
+    user: AuthenticatedUserContext,
+    scope: DataScope,
+  ) {
+    return this.rewards.cancelRedemption(redemptionId, reason, user, scope);
   }
 
   /* the 'gift_card' payment method */

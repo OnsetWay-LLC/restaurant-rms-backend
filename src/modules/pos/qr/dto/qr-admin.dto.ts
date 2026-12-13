@@ -7,6 +7,7 @@ import {
   IsDateString,
   IsIn,
   IsInt,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -14,10 +15,12 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
 import {
+  KIOSK_CARD_MOCK_MODES,
   KIOSK_CARD_PROVIDERS,
   KIOSK_PAYMENT_METHODS,
   ORDER_MODES,
@@ -33,7 +36,20 @@ export class GenerateAllTokensDto {
   branch_id!: string;
 }
 
+export const QR_TABLE_QR_MODES = ['menu_and_call', 'order'] as const;
+export const QR_ORDER_STARTS = ['after_waiter_opens', 'anytime'] as const;
+
 export class UpdateQrSettingsDto {
+  /* C2: what the table QR allows. */
+  @IsOptional()
+  @IsIn(QR_TABLE_QR_MODES)
+  table_qr_mode?: (typeof QR_TABLE_QR_MODES)[number];
+
+  /* C2: null = leave it as it is (the PUT is sent whole by the screen). */
+  @IsOptional()
+  @IsIn(QR_ORDER_STARTS)
+  order_start?: (typeof QR_ORDER_STARTS)[number] | null;
+
   @IsOptional()
   @IsBoolean()
   qr_enabled?: boolean;
@@ -110,6 +126,23 @@ export class UpdateQrSettingsDto {
   @IsOptional()
   @IsIn(KIOSK_CARD_PROVIDERS)
   kiosk_card_provider?: (typeof KIOSK_CARD_PROVIDERS)[number];
+
+  /* C9: with the mock provider, auto = approves by itself after 2.5 s, manual = stays pending until POST /pos/kiosk/orders/:id/card-result (refused in production) */
+  /* B5: { "<lang>": text (max 80) } | null - the keys must be menu languages (checked by the service) */
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsObject()
+  kiosk_welcome_text?: Record<string, string> | null;
+
+  /* B5: { "<lang>": text (max 30) } | null */
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsObject()
+  kiosk_start_label?: Record<string, string> | null;
+
+  @IsOptional()
+  @IsIn(KIOSK_CARD_MOCK_MODES)
+  kiosk_card_mock_mode?: (typeof KIOSK_CARD_MOCK_MODES)[number];
 
   @IsOptional()
   @Matches(/^[a-z0-9_-]{2,60}$/)

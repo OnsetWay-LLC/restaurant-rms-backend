@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import type { Knex } from 'knex';
 
@@ -102,6 +103,8 @@ export class MenuBrandingService {
     const languages = (await this.locale.settings()).menu_languages;
     const settings = validateBranding(body, languages);
 
+    await this.assertBuilderBranches(settings);
+
     await this.repository.knex.transaction(async (trx) => {
       await this.repository.lock(trx);
 
@@ -125,6 +128,33 @@ export class MenuBrandingService {
     });
 
     return this.get();
+  }
+
+  /* E1: every branch id of digital.builder_branches must exist */
+  private async assertBuilderBranches(
+    settings: Record<string, unknown>,
+  ): Promise<void> {
+    const digital = settings.digital as Record<string, unknown> | undefined;
+    const ids = digital?.builder_branches;
+
+    if (!Array.isArray(ids) || ids.length === 0) return;
+
+    const found = await this.repository
+      .knex('branches')
+      .withSchema('app')
+      .whereIn('id', ids as string[])
+      .select<{ id: string }[]>('id');
+    const known = new Set(found.map((b) => b.id));
+    const missing = (ids as string[]).filter((id) => !known.has(id));
+
+    if (missing.length > 0) {
+      throw new UnprocessableEntityException({
+        statusCode: 422,
+        code: 'BRANCH_NOT_FOUND',
+        message: 'Some branches in digital.builder_branches do not exist.',
+        details: missing.map((id) => ({ branch_id: id })),
+      });
+    }
   }
 
   uploadLogo(

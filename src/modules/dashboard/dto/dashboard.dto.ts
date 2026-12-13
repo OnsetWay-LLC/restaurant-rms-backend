@@ -1,5 +1,5 @@
-import { Type } from 'class-transformer';
-import { IsInt, IsOptional, IsUUID, Matches, Max, Min } from 'class-validator';
+import { Transform } from 'class-transformer';
+import { IsInt, IsOptional, IsUUID, Matches, Min } from 'class-validator';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -26,9 +26,13 @@ export class DashboardQueryDto {
   to?: string;
 
   @IsOptional()
-  @Type(() => Number)
+  @Transform(({ value }: { value: unknown }) => {
+    const n = Number(value);
+
+    /* a too large limit is cut to 50 instead of rejecting the request */
+    return Number.isFinite(n) && n > 50 ? 50 : n;
+  })
   @IsInt()
   @Min(1)
-  @Max(50)
   limit?: number;
 }

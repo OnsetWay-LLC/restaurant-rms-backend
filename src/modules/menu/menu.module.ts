@@ -12,6 +12,8 @@ import { MenuBrandingController } from './menu-branding.controller';
 import { MenuBrandingRepository } from './menu-branding.repository';
 import { MenuBrandingService } from './menu-branding.service';
 import { MenuBranchService } from './menu-branch.service';
+import { MenuBuilderService } from './menu-builder.service';
+import { MenuMealService } from './menu-meal.service';
 import { MenuCategoriesService } from './menu-categories.service';
 import { MenuChangedInterceptor } from './menu-changed.interceptor';
 import { MenuChangesService } from './menu-changes.service';
@@ -23,6 +25,7 @@ import { MenuConfigRepository } from './menu-config.repository';
 import { MenuController } from './menu.controller';
 import { MenuLayerImageController } from './menu-layer-image.controller';
 import { MenuLayerImageService } from './menu-layer-image.service';
+import { MenuExpiryJobsService } from './menu-expiry-jobs.service';
 import { MenuItemsService } from './menu-items.service';
 import { MenuLocaleService } from './menu-locale.service';
 import { MenuModifiersService } from './menu-modifiers.service';
@@ -56,6 +59,8 @@ import { MenuScanService } from './menu-scan.service';
     MenuCombosRepository,
     MenuCombosService,
     MenuBranchService,
+    MenuBuilderService,
+    MenuMealService,
     MenuLocaleService,
     MenuChangesService,
     MenuChangedInterceptor,
@@ -63,12 +68,15 @@ import { MenuScanService } from './menu-scan.service';
     MenuBrandingService,
     MenuLayerImageService,
     MenuScanService,
+    MenuExpiryJobsService,
   ],
   exports: [
     MenuRepository,
     MenuPricingService,
     MenuAvailabilityService,
     MenuBranchService,
+    MenuBuilderService,
+    MenuMealService,
     MenuLocaleService,
     MenuChangesService,
   ],

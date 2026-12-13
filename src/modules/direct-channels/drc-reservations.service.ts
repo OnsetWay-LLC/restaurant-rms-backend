@@ -22,6 +22,7 @@ import type {
 import type {
   ReservationSettingsDto,
   ReservationsQueryDto,
+  SetReservationStatusDto,
 } from './dto/drc-admin.dto';
 import { APP, isUnique } from './drc.constants';
 import type { DrcSessionContext } from './drc.types';
@@ -60,6 +61,8 @@ interface RsvRow {
   status: string;
   notes: string | null;
   created_at: Date;
+  late_minutes: number | null;
+  status_changed_at: Date | null;
 }
 
 const DEFAULTS: Omit<RsvSettings, 'branch_id'> = {
@@ -88,8 +91,18 @@ function view(row: RsvRow) {
     guest_name: row.guest_name,
     notes: row.notes,
     created_at: row.created_at,
+    late_minutes: row.late_minutes ?? null,
+    status_changed_at: row.status_changed_at ?? null,
   };
 }
+
+/* C18: the one step back is allowed (the staff pressed the wrong button) */
+const NEXT: Record<string, string[]> = {
+  booked: ['seated', 'no_show'],
+  seated: ['completed', 'booked'],
+  no_show: ['booked', 'seated'],
+  completed: ['seated'],
+};
 
 /*
  * RSV (first cut, owner will expand the table model later): per-branch
@@ -232,6 +245,10 @@ export class DrcReservationsService {
       party_size: query.party_size,
       duration_minutes: s.duration_minutes,
       capacity_seats: capacity,
+      /* C11: the limits the booking form needs */
+      max_party_size: s.max_party_size,
+      advance_days: s.advance_days,
+      min_notice_minutes: s.min_notice_minutes,
       slots: res.rows.map((r, index) => {
         const left = capacity - r.booked;
         const t = new Date(r.starts_at).getTime();
@@ -551,7 +568,33 @@ export class DrcReservationsService {
       .where({ branch_id: query.branch_id })
       .orderBy('starts_at', 'asc');
 
-    if (query.date) {
+    if (query.from || query.to) {
+      const bad = (message: string) =>
+        new UnprocessableEntityException({
+          code: 'VALIDATION_FAILED',
+          message,
+        });
+
+      if (!query.from || !query.to) {
+        throw bad('from and to must be sent together.');
+      }
+
+      const days =
+        (Date.parse(`${query.to}T00:00:00Z`) -
+          Date.parse(`${query.from}T00:00:00Z`)) /
+        86_400_000;
+
+      if (Number.isNaN(days) || days < 0) {
+        throw bad('to must be on or after from.');
+      }
+
+      if (days > 61) throw bad('The range is at most 62 days.');
+
+      void q.whereRaw(
+        'starts_at >= (?::date)::timestamp AT TIME ZONE ?::text AND starts_at < ((?::date) + 1)::timestamp AT TIME ZONE ?::text',
+        [query.from, branch.timezone_code, query.to, branch.timezone_code],
+      );
+    } else if (query.date) {
       void q.whereRaw(
         'starts_at >= (?::date)::timestamp AT TIME ZONE ?::text AND starts_at < ((?::date) + 1)::timestamp AT TIME ZONE ?::text',
         [query.date, branch.timezone_code, query.date, branch.timezone_code],
@@ -580,11 +623,82 @@ export class DrcReservationsService {
 
     return rows.map((r) => ({
       ...view(r),
+      /* C14: aliases the staff screens use */
+      name: r.guest_name,
+      customer_name: r.guest_name,
+      phone: r.guest_phone,
       guest_phone: r.guest_phone,
       customer_id: r.customer_id,
       table_id: r.table_id,
       table_code: r.table_id ? (tableCodes.get(r.table_id) ?? null) : null,
     }));
+  }
+
+  /* C12: the message template the staff sends to a guest about a booking */
+  async getMessage(branchId: string, scope: DataScope) {
+    assertBranchInScope(scope, branchId);
+    await this.settings.branchById(branchId);
+
+    const row = await this.db()('drc_reservation_message')
+      .withSchema(APP)
+      .where({ branch_id: branchId })
+      .select<
+        {
+          template: string;
+          language: string | null;
+          updated_at: Date;
+        }[]
+      >('template', 'language', 'updated_at')
+      .first();
+
+    return {
+      branch_id: branchId,
+      template: row?.template ?? '',
+      language: row?.language ?? null,
+      updated_at: row?.updated_at ?? null,
+    };
+  }
+
+  async putMessage(
+    branchId: string,
+    body: { template?: unknown; language?: unknown },
+    scope: DataScope,
+    userId: string,
+  ) {
+    assertBranchInScope(scope, branchId);
+    await this.settings.branchById(branchId);
+
+    const template =
+      typeof body.template === 'string' ? body.template.trim() : null;
+    const language =
+      body.language === undefined || body.language === null
+        ? null
+        : typeof body.language === 'string' &&
+            /^[a-z]{2}(-[A-Za-z]{2})?$/.test(body.language)
+          ? body.language
+          : undefined;
+
+    if (template === null || template.length > 1000 || language === undefined) {
+      throw new UnprocessableEntityException({
+        code: 'VALIDATION_FAILED',
+        message:
+          'template must be a text of at most 1000 characters; language (optional) like "ar" or "en".',
+      });
+    }
+
+    await this.db()('drc_reservation_message')
+      .withSchema(APP)
+      .insert({
+        branch_id: branchId,
+        template,
+        language,
+        updated_at: new Date(),
+        updated_by: userId,
+      })
+      .onConflict('branch_id')
+      .merge();
+
+    return this.getMessage(branchId, scope);
   }
 
   async cancelByStaff(
@@ -603,5 +717,102 @@ export class DrcReservationsService {
     assertBranchInScope(scope, row.branch_id);
 
     return this.doCancel(row, reason ?? 'cancelled by staff');
+  }
+
+  async branchOf(id: string): Promise<string> {
+    const row = await this.db()('drc_reservations')
+      .withSchema(APP)
+      .where({ id })
+      .select<{ branch_id: string }[]>('branch_id')
+      .first();
+
+    if (!row) throw this.notFound();
+
+    return row.branch_id;
+  }
+
+  /* C18: arrived / late note / no-show / left, every change logged */
+  async setStatus(
+    id: string,
+    dto: SetReservationStatusDto,
+    scope: DataScope,
+    userId: string,
+  ) {
+    const bad = (message: string) =>
+      new UnprocessableEntityException({ code: 'VALIDATION_FAILED', message });
+
+    return this.db().transaction(async (trx) => {
+      const row = await trx('drc_reservations')
+        .withSchema(APP)
+        .where({ id })
+        .forUpdate()
+        .select<RsvRow[]>('*')
+        .first();
+
+      if (!row) throw this.notFound();
+
+      assertBranchInScope(scope, row.branch_id);
+
+      if (row.status === 'cancelled') {
+        throw new ConflictException({
+          code: 'RESERVATION_CANCELLED',
+          message: 'A cancelled reservation cannot be changed.',
+        });
+      }
+
+      const hasLate = dto.late_minutes !== undefined;
+      let late: number | null = row.late_minutes ?? null;
+
+      if (hasLate) {
+        if (dto.status !== 'booked' || row.status !== 'booked') {
+          throw bad('late_minutes only goes with a booked reservation.');
+        }
+
+        late = dto.late_minutes ?? null;
+      } else if (dto.status !== row.status) {
+        late = null;
+      }
+
+      if (dto.status === row.status) {
+        if (!hasLate) throw bad(`The reservation is already ${row.status}.`);
+      } else {
+        if (!NEXT[row.status]?.includes(dto.status)) {
+          throw bad(`Cannot change from ${row.status} to ${dto.status}.`);
+        }
+
+        if (
+          dto.status === 'no_show' &&
+          new Date(row.starts_at).getTime() > Date.now()
+        ) {
+          throw bad('A reservation is a no-show only after its time.');
+        }
+      }
+
+      const now = new Date();
+      const [updated] = await trx('drc_reservations')
+        .withSchema(APP)
+        .where({ id })
+        .update({
+          status: dto.status,
+          late_minutes: late,
+          status_changed_at: now,
+          status_changed_by: userId,
+        })
+        .returning<RsvRow[]>('*');
+
+      await trx('drc_reservation_status_log')
+        .withSchema(APP)
+        .insert({
+          reservation_id: id,
+          from_status: row.status,
+          to_status: dto.status,
+          from_late_minutes: row.late_minutes ?? null,
+          to_late_minutes: late,
+          changed_by: userId,
+          changed_at: now,
+        });
+
+      return view(updated);
+    });
   }
 }

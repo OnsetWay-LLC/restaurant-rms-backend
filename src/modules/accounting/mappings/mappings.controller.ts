@@ -25,7 +25,8 @@ import type { BookMappingsView } from './mappings.types';
 /*
  * FR-ACC-003 + ACC-ENT — system accounts of a book.
  */
-@Controller('accounting/account-mappings')
+/* D20: the contract calls it /accounting/mappings; both paths work */
+@Controller(['accounting/account-mappings', 'accounting/mappings'])
 @UseGuards(JwtAuthGuard, PermissionGuard)
 export class MappingsController {
   constructor(private readonly mappingsService: MappingsService) {}

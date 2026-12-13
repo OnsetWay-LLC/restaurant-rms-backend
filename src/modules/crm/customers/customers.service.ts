@@ -157,6 +157,15 @@ export class CustomersService {
         .whereNull('merged_into');
 
       if (query.segment) q.where('segment_code', query.segment);
+      if (query.vip_tier_id) {
+        q.whereIn(
+          'id',
+          this.db()('crm_customer_vip_status')
+            .withSchema(APP)
+            .select('customer_id')
+            .where({ tier_id: query.vip_tier_id }),
+        );
+      }
       if (query.blacklisted !== undefined) {
         q.where('is_blacklisted', query.blacklisted);
       }

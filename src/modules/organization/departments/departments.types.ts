@@ -34,6 +34,7 @@ export interface UpdateOrgDepartmentRecord {
 export interface DepartmentListFilters {
   branch_id?: string;
   search?: string;
+  status?: 'active' | 'archived' | 'all';
 }
 
 export interface DepartmentBranchRow {

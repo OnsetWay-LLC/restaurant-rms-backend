@@ -100,7 +100,7 @@ export class MockCardProvider implements KioskCardProvider {
     });
   }
 
-  status(_settings: QrSettingsRow, ref: string): Promise<CardSaleResult> {
+  status(settings: QrSettingsRow, ref: string): Promise<CardSaleResult> {
     const sale = this.sales.get(ref);
 
     if (!sale) {
@@ -117,6 +117,11 @@ export class MockCardProvider implements KioskCardProvider {
 
     if (sale.cancelled) {
       return Promise.resolve({ ...base, state: 'cancelled' });
+    }
+
+    /* C9: manual mode - only the cashier / test tool decides, through card-result */
+    if (settings.kiosk_card_mock_mode === 'manual') {
+      return Promise.resolve({ ...base, state: 'pending' });
     }
 
     if (Date.now() - sale.startedAt < MOCK_APPROVE_AFTER_MS) {

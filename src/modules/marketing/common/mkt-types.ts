@@ -69,6 +69,8 @@ export interface CampaignRow {
   created_at: Date;
   updated_at: Date | null;
   created_by: string | null;
+  approved_by?: string | null;
+  approved_at?: Date | null;
 }
 
 export interface MessageRow {

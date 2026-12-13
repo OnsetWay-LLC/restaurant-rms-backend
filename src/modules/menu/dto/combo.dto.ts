@@ -20,16 +20,59 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+import { SLOT_MODES } from '../menu-combo-meals';
+import type { SlotMode } from '../menu-combo-meals';
 import { SALES_CHANNELS } from '../menu-config.types';
 import type { SalesChannel } from '../menu-config.types';
 import { ALLERGENS, ITEM_STATUSES } from '../menu.types';
 import type { Allergen, ItemStatus } from '../menu.types';
 
+const CHOICE_ID = /^[A-Za-z0-9._-]{1,60}$/;
 const SKU = /^[A-Za-z0-9._\-/]{1,60}$/;
+
+export class PresetModifierDto {
+  @IsUUID()
+  group_id!: string;
+
+  @IsUUID()
+  option_id!: string;
+}
+
+export class IncludedChoiceDto {
+  @IsString()
+  @Matches(CHOICE_ID)
+  choice_id!: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(99)
+  quantity!: number;
+}
 
 export class ComboSlotItemDto {
   @IsUUID()
   item_id!: string;
+
+  /* E6: absent = item_id */
+  @IsOptional()
+  @IsString()
+  @Matches(CHOICE_ID)
+  choice_id?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(30)
+  @ValidateNested({ each: true })
+  @Type(() => PresetModifierDto)
+  preset_modifiers?: PresetModifierDto[];
+
+  /* null = this choice cannot be taken as an extra */
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  @Max(10000000)
+  extra_price?: number | null;
 
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 4 })
@@ -70,6 +113,25 @@ export class ComboSlotDto {
   @IsInt()
   @Min(0)
   sort_order?: number;
+
+  /* E6: meals v2. null / absent = the old min_select / max_select rule */
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsIn(SLOT_MODES)
+  mode?: SlotMode | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => IncludedChoiceDto)
+  included?: IncludedChoiceDto[];
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(20)
+  max_extra?: number;
 
   @IsOptional()
   @IsArray()
@@ -321,6 +383,59 @@ export class UpdateComboSlotDto {
   @IsInt()
   @Min(0)
   sort_order?: number;
+
+  /* E6: meals v2. null / absent = the old min_select / max_select rule */
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsIn(SLOT_MODES)
+  mode?: SlotMode | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => IncludedChoiceDto)
+  included?: IncludedChoiceDto[];
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(20)
+  max_extra?: number;
+}
+
+export class UpdateComboChoiceDto {
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(-10000000)
+  @Max(10000000)
+  price_delta?: number;
+
+  @IsOptional()
+  @ValidateIf((_dto, value) => value !== null)
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  @Max(10000000)
+  extra_price?: number | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(30)
+  @ValidateNested({ each: true })
+  @Type(() => PresetModifierDto)
+  preset_modifiers?: PresetModifierDto[];
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  sort_order?: number;
+}
+
+export class RemoveChoiceQueryDto {
+  @IsOptional()
+  @IsString()
+  @Matches(CHOICE_ID)
+  choice_id?: string;
 }
 
 export class ListCombosQueryDto {

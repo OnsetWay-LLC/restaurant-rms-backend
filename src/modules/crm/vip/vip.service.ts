@@ -284,6 +284,55 @@ export class VipService {
     });
   }
 
+  /*
+   * B14: a tier nobody ever used can be deleted (with its discount policy).
+   * A tier that customers sit on, or that appears in the tier history, is
+   * 409 CRM_VIP_TIER_IN_USE (archive it with is_active=false instead).
+   */
+  async deleteTier(id: string, user: AuthenticatedUserContext) {
+    await this.db().transaction(async (trx) => {
+      const before = await this.requireTier(id, trx);
+      const onTier = await trx('crm_customer_vip_status')
+        .withSchema(APP)
+        .where({ tier_id: id })
+        .count<{ count: string }[]>({ count: '*' })
+        .first();
+      const inHistory = await trx('crm_vip_tier_history')
+        .withSchema(APP)
+        .where((w) => {
+          void w.where({ from_tier_id: id }).orWhere({ to_tier_id: id });
+        })
+        .count<{ count: string }[]>({ count: '*' })
+        .first();
+
+      if (Number(onTier?.count ?? 0) > 0 || Number(inHistory?.count ?? 0) > 0) {
+        throw new ConflictException({
+          code: 'CRM_VIP_TIER_IN_USE',
+          message:
+            'Customers are, or were, on this tier. Archive it with is_active=false instead.',
+        });
+      }
+
+      await trx('crm_vip_discount_policies')
+        .withSchema(APP)
+        .where({ tier_id: id })
+        .delete();
+      await trx('crm_vip_tiers').withSchema(APP).where({ id }).delete();
+
+      await this.audit.record(
+        {
+          customerId: null,
+          entityType: 'crm_vip_tier',
+          entityId: id,
+          eventType: 'vip_tier_deleted',
+          before,
+          actorUserId: user.claims.sub,
+        },
+        trx,
+      );
+    });
+  }
+
   /* ------------------------- discount policy ---------------------- */
 
   async setPolicy(

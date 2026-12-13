@@ -3,7 +3,8 @@ import type { Knex } from 'knex';
 
 import { DatabaseService } from '../../database/database.service';
 
-import { KdsPrintService } from './kds-print.service';
+import { KdsPrintRouterService } from './kds-print-router.service';
+import type { BatchPart } from './kds-print-router.service';
 import { KdsSettingsService } from './kds-settings.service';
 import { APP } from './kds.types';
 import type { CourseRow, KdsSettingsRow, TicketRow } from './kds.types';
@@ -47,7 +48,7 @@ export class KdsSyncService {
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly settings: KdsSettingsService,
-    private readonly printing: KdsPrintService,
+    private readonly router: KdsPrintRouterService,
   ) {}
 
   private db() {
@@ -115,13 +116,43 @@ export class KdsSyncService {
       else groups.set(key, [line]);
     }
 
+    /* the tickets of one (order, send batch), printed together by the routing */
+    const batches = new Map<string, { orderId: string; parts: BatchPart[] }>();
+
     for (const group of groups.values()) {
       try {
-        await this.db().transaction(async (trx) => {
-          await this.createGroup(trx, branchId, branch, group);
-        });
+        const part = await this.db().transaction(async (trx) =>
+          this.createGroup(trx, branchId, branch, group),
+        );
+
+        if (part && part.itemIds.length > 0) {
+          const key = `${group[0].order_id}|${group[0].send_batch ?? ''}`;
+          const batch = batches.get(key) ?? {
+            orderId: group[0].order_id,
+            parts: [],
+          };
+
+          batch.parts.push(part);
+          batches.set(key, batch);
+        }
       } catch (error) {
         this.logger.error(`KDS ticket sync failed: ${String(error)}`);
+      }
+    }
+
+    for (const batch of batches.values()) {
+      try {
+        await this.db().transaction(async (trx) => {
+          await this.router.enqueueBatch(
+            trx,
+            branchId,
+            batch.orderId,
+            batch.parts,
+            null,
+          );
+        });
+      } catch (error) {
+        this.logger.error(`KDS print routing failed: ${String(error)}`);
       }
     }
   }
@@ -131,7 +162,7 @@ export class KdsSyncService {
     branchId: string,
     branch: KdsSettingsRow,
     group: NewLine[],
-  ): Promise<void> {
+  ): Promise<BatchPart | null> {
     const first = group[0];
     const stationSettings = first.station_id
       ? await this.settings.stationSettings(first.station_id, trx)
@@ -227,17 +258,11 @@ export class KdsSyncService {
       payload: { fired: firedIds.length, held: heldIds.length },
     });
 
-    if (firedIds.length > 0) {
-      await this.printing.enqueue(
-        trx,
-        ticket.id,
-        firedIds,
-        'ticket',
-        null,
-        null,
-        null,
-      );
-    }
+    return {
+      ticketId: ticket.id,
+      stationId: first.station_id,
+      itemIds: firedIds,
+    };
   }
 
   private async ensureCourse(
@@ -393,6 +418,11 @@ export class KdsSyncService {
       actor: null,
       payload: { source: 'pos_sync' },
     });
+
+    /* void_ticket: a removed item that was already printed gets a void sheet */
+    if (to === 'voided' || to === 'void_requested') {
+      await this.router.enqueueVoid(trx, row.ticket_id, row.item_id);
+    }
   }
 
   /* ---------- courses + closing ---------- */
@@ -541,6 +571,7 @@ export class KdsSyncService {
     }
 
     const ticketIds = [...new Set(items.map((i) => i.ticket_id))];
+    const fired: BatchPart[] = [];
 
     for (const ticketId of ticketIds) {
       const mine = items.filter((i) => i.ticket_id === ticketId);
@@ -561,14 +592,20 @@ export class KdsSyncService {
         actor: userId,
         payload: { course: course.course, mode, items: mine.length },
       });
-      await this.printing.enqueue(
-        trx,
+      fired.push({
         ticketId,
-        mine.map((i) => i.id),
-        'ticket',
+        stationId: mine[0]?.station_id ?? null,
+        itemIds: mine.map((i) => i.id),
+      });
+    }
+
+    if (fired.length > 0) {
+      await this.router.enqueueBatch(
+        trx,
+        course.branch_id,
+        course.order_id,
+        fired,
         userId,
-        null,
-        null,
       );
     }
 

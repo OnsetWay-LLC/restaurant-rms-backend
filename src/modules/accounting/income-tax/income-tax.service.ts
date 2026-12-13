@@ -64,14 +64,15 @@ function resultOf(row: IncomeTaxReturnRow): IncomeTaxResult {
   };
 }
 
-function previewOf(result: IncomeTaxResult): IncomeTaxView['entry_preview'] {
-  return new Decimal(result.total_tax).gt(0)
-    ? {
-        debit_account_key: 'income_tax_expense',
-        credit_account_key: 'income_tax_payable',
-        amount: result.total_tax,
-      }
-    : null;
+/* D20: the names the frontend reads, next to the original ones (nothing renamed) */
+function withAliases(result: IncomeTaxResult): IncomeTaxView['computed'] {
+  return {
+    ...result,
+    add_backs: result.additions_total,
+    deductions: result.deductions_total,
+    profit_before_losses: result.taxable_before_losses,
+    net_due: result.net_payable,
+  };
 }
 
 /*
@@ -95,6 +96,45 @@ export class IncomeTaxService {
     private readonly mappings: MappingsService,
     private readonly journalEntries: JournalEntriesService,
   ) {}
+
+  /*
+   * What an approval books: debit expense / credit payable, with the real
+   * account codes and names of the book (null accounts when not mapped yet).
+   */
+  private async previewOf(
+    bookId: string,
+    result: IncomeTaxResult,
+    entryDate: string,
+  ): Promise<IncomeTaxView['entry_preview']> {
+    if (!new Decimal(result.total_tax).gt(0)) return null;
+
+    const view = await this.mappings.getMappings(bookId);
+    const of = (key: string) =>
+      view.items.find((item) => item.mapping_key === key)?.account ?? null;
+    const expense = of('income_tax_expense');
+    const payable = of('income_tax_payable');
+
+    return {
+      debit_account_key: 'income_tax_expense',
+      credit_account_key: 'income_tax_payable',
+      amount: result.total_tax,
+      entry_date: entryDate,
+      lines: [
+        {
+          account_code: expense?.account_code ?? null,
+          account_name: expense?.account_name ?? null,
+          debit: result.total_tax,
+          credit: '0.0000',
+        },
+        {
+          account_code: payable?.account_code ?? null,
+          account_name: payable?.account_name ?? null,
+          debit: '0.0000',
+          credit: result.total_tax,
+        },
+      ],
+    };
+  }
 
   /* ------------------------------ settings ------------------------ */
 
@@ -158,9 +198,9 @@ export class IncomeTaxService {
       period_from: dto.from,
       period_to: dto.to,
       return: null,
-      computed,
+      computed: withAliases(computed),
       adjustments,
-      entry_preview: previewOf(computed),
+      entry_preview: await this.previewOf(bookId, computed, dto.to),
     };
   }
 
@@ -259,9 +299,13 @@ export class IncomeTaxService {
       period_from: row.period_from,
       period_to: row.period_to,
       return: row,
-      computed,
+      computed: withAliases(computed),
       adjustments: row.adjustments,
-      entry_preview: previewOf(computed),
+      entry_preview: await this.previewOf(
+        row.book_branch_id,
+        computed,
+        row.period_to,
+      ),
     };
   }
 

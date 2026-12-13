@@ -19,6 +19,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+import { BuilderSelectionDto } from '../../../menu/dto/builder.dto';
 import { ORDER_TYPES } from '../orders.types';
 
 import { SelectedModifierDto } from './order.dto';
@@ -31,6 +32,12 @@ export class EditLineModifiersDto {
   @ValidateNested({ each: true })
   @Type(() => SelectedModifierDto)
   modifiers!: SelectedModifierDto[];
+
+  /* E3: missing = keep the current picks, null = remove them, object = replace them */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => BuilderSelectionDto)
+  builder?: BuilderSelectionDto | null;
 
   /* required once the line was sent to the kitchen */
   @IsOptional()
@@ -67,6 +74,12 @@ export class SwapLineDto {
   @ValidateNested({ each: true })
   @Type(() => SelectedModifierDto)
   modifiers?: SelectedModifierDto[];
+
+  /* E3: the picks of the NEW item (a build-your-order item) */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => BuilderSelectionDto)
+  builder?: BuilderSelectionDto | null;
 
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 3 })
@@ -186,6 +199,12 @@ export class SetAckSettingsDto {
 }
 
 /* FR-POS-044 */
+/* B1: GET /pos/staff */
+export class StaffQueryDto {
+  @IsUUID()
+  branch_id!: string;
+}
+
 export class QuickNotesQueryDto {
   @IsOptional()
   @IsUUID()

@@ -28,6 +28,7 @@ import { ChangePasswordDto } from './dto/change-password.dto';
 import { CloneRoleDto } from './dto/clone-role.dto';
 import { CreateRoleDto } from './dto/create-role.dto';
 import { CreateSecurityUserDto } from './dto/create-security-user.dto';
+import { ListRolesQueryDto } from './dto/list-roles-query.dto';
 import { ListSecurityUsersQueryDto } from './dto/list-security-users-query.dto';
 import { ListUserRolesQueryDto } from './dto/list-user-roles-query.dto';
 import { UpdateRoleDto } from './dto/update-role.dto';
@@ -54,8 +55,8 @@ export class SecurityAccessController {
   @RequirePermission('sec.permission.view', {
     scope: 'tenant',
   })
-  getRoles() {
-    return this.securityAccessService.getRoles();
+  getRoles(@Query() query: ListRolesQueryDto) {
+    return this.securityAccessService.getRoles(query.status ?? 'active');
   }
 
   @Get('roles/:id')
@@ -145,6 +146,21 @@ export class SecurityAccessController {
     currentUser: AuthenticatedUserContext,
   ) {
     return this.securityAccessService.deleteRole(id, currentUser.claims.sub);
+  }
+
+  @Post('roles/:id/restore')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('sec.role.update', {
+    scope: 'tenant',
+  })
+  restoreRole(
+    @Param('id', ParseUUIDPipe)
+    id: string,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+  ) {
+    return this.securityAccessService.restoreRole(id, currentUser.claims.sub);
   }
 
   @Put('roles/:id/permissions')
@@ -264,6 +280,24 @@ export class SecurityAccessController {
     currentUser: AuthenticatedUserContext,
   ) {
     return this.securityAccessService.deleteUser(
+      userId,
+      currentUser.claims.sub,
+    );
+  }
+
+  @Post('users/:id/restore')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('sec.user.update', {
+    scope: 'tenant',
+  })
+  restoreUser(
+    @Param('id', ParseUUIDPipe)
+    userId: string,
+
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+  ) {
+    return this.securityAccessService.restoreUser(
       userId,
       currentUser.claims.sub,
     );

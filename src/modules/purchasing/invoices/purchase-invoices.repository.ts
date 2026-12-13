@@ -458,9 +458,13 @@ export class PurchaseInvoicesRepository {
   async findPayments(invoiceId: string): Promise<InvoicePaymentView[]> {
     const result = await this.db.raw<{ rows: InvoicePaymentView[] }>(
       `SELECT p.id, p.cash_voucher_id, v.voucher_number, v.voucher_date::text AS voucher_date,
-              p.amount::text, (p.voided_at IS NOT NULL) AS voided, p.voided_at, p.created_at
+              p.amount::text, (p.voided_at IS NOT NULL) AS voided, p.voided_at, p.created_at,
+              v.payment_method, v.reference,
+              CASE WHEN a.id IS NULL THEN NULL
+                   ELSE json_build_object('id', a.id, 'code', a.code, 'name', a.name) END AS cash_account
          FROM ${APP}.pur_invoice_payments p
          JOIN ${APP}.acc_cash_vouchers v ON v.id = p.cash_voucher_id
+         LEFT JOIN ${APP}.acc_accounts a ON a.id = v.cash_account_id
         WHERE p.invoice_id = ?
         ORDER BY p.created_at ASC`,
       [invoiceId],

@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
   Param,
@@ -22,6 +23,8 @@ import { SelfService } from '../../../auth/decorators/self-service.decorator';
 
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
 import { PermissionGuard } from '../../../auth/guards/permission.guard';
+
+import { IdempotencyService } from '../../purchasing/common/idempotency.service';
 
 import { AdvanceFollowupService } from './advance-followup.service';
 import type {
@@ -60,6 +63,7 @@ export class AdvanceExtrasController {
     private readonly policyService: AdvancePolicyService,
     private readonly followup: AdvanceFollowupService,
     private readonly advancesService: AdvancesService,
+    private readonly idempotency: IdempotencyService,
   ) {}
 
   /* ------------------------------ policy -------------------------- */
@@ -160,10 +164,20 @@ export class AdvanceExtrasController {
     @Body() dto: RescheduleAdvanceDto,
     @CurrentUser() user: AuthenticatedUserContext,
     @CurrentDataScope() scope: DataScope,
+    @Headers('idempotency-key') key?: string,
   ): Promise<AdvanceDetail> {
-    await this.followup.reschedule(id, dto, user.claims.sub, scope);
+    /* B16: the same key + body answers the first result again */
+    return this.idempotency.run(
+      key,
+      `advance-reschedule:${id}`,
+      user.claims.sub,
+      dto,
+      async () => {
+        await this.followup.reschedule(id, dto, user.claims.sub, scope);
 
-    return this.advancesService.getDetail(id, scope);
+        return this.advancesService.getDetail(id, scope);
+      },
+    );
   }
 
   @Post('requests/:id/lines/:lineId/actions/defer')
@@ -175,9 +189,18 @@ export class AdvanceExtrasController {
     @Body() dto: DeferInstallmentDto,
     @CurrentUser() user: AuthenticatedUserContext,
     @CurrentDataScope() scope: DataScope,
+    @Headers('idempotency-key') key?: string,
   ): Promise<AdvanceDetail> {
-    await this.followup.deferLine(id, lineId, dto, user.claims.sub, scope);
+    return this.idempotency.run(
+      key,
+      `advance-defer:${id}:${lineId}`,
+      user.claims.sub,
+      dto,
+      async () => {
+        await this.followup.deferLine(id, lineId, dto, user.claims.sub, scope);
 
-    return this.advancesService.getDetail(id, scope);
+        return this.advancesService.getDetail(id, scope);
+      },
+    );
   }
 }

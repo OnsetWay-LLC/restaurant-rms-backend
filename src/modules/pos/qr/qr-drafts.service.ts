@@ -8,6 +8,11 @@ import Decimal from 'decimal.js';
 
 import { DatabaseService } from '../../../database/database.service';
 import { CustomersService } from '../../crm/customers/customers.service';
+import {
+  MenuBuilderService,
+  picksOfSnapshot,
+} from '../../menu/menu-builder.service';
+import { MenuMealService } from '../../menu/menu-meal.service';
 
 import type {
   AddDraftItemDto,
@@ -20,14 +25,15 @@ import { QrIdentityService } from './qr-identity.service';
 import { QrMenuService } from './qr-menu.service';
 import { QrNotifyService } from './qr-notify.service';
 import { QrRequestsService } from './qr-requests.service';
-import { QrSettingsService } from './qr-settings.service';
+import { sentDraftsOf } from './qr-sent-drafts';
+import { trackerTokenOf } from './qr-tracker-token';
+import { QrSettingsService, qrGuestRules } from './qr-settings.service';
 import { APP, errorCode, isUnique } from './qr.constants';
 import type {
   AllergyWarning,
   DraftItemRow,
   DraftRow,
   LooseSessionContext,
-  SessionContext,
 } from './qr.types';
 
 const MAX_ITEMS = 60;
@@ -57,6 +63,8 @@ export class QrDraftsService {
     private readonly customers: CustomersService,
     private readonly convert: QrConvertService,
     private readonly identity: QrIdentityService,
+    private readonly builders: MenuBuilderService,
+    private readonly meals: MenuMealService,
   ) {}
 
   private db() {
@@ -71,7 +79,7 @@ export class QrDraftsService {
       .first();
   }
 
-  private async openDraft(ctx: SessionContext): Promise<DraftRow> {
+  private async openDraft(ctx: LooseSessionContext): Promise<DraftRow> {
     const existing = await this.findOpen(ctx.session.id);
 
     if (existing) return existing;
@@ -118,18 +126,7 @@ export class QrDraftsService {
           .orderBy('created_at', 'asc')
           .select<DraftItemRow[]>('*')
       : [];
-    const submitted = await this.db()('qr_order_drafts')
-      .withSchema(APP)
-      .where({ session_id: ctx.session.id })
-      .whereNot({ status: 'open' })
-      .orderBy('created_at', 'desc')
-      .limit(10)
-      .select<
-        Pick<
-          DraftRow,
-          'id' | 'status' | 'mode' | 'submitted_at' | 'reject_reason'
-        >[]
-      >('id', 'status', 'mode', 'submitted_at', 'reject_reason');
+    const submitted = await sentDraftsOf(this.db(), ctx.table.id);
     const total = items.reduce(
       (sum, i) => sum.plus(lineTotal(i)),
       new Decimal(0),
@@ -139,7 +136,7 @@ export class QrDraftsService {
       table: { code: ctx.table.code },
       order_mode: settings.order_mode,
       allow_phone_entry: settings.allow_phone_entry,
-      can_order: ctx.order !== null,
+      ...qrGuestRules(settings, ctx.order !== null),
       restaurant_name: identity.restaurant_name,
       branding: identity.branding,
       draft: draft
@@ -158,6 +155,10 @@ export class QrDraftsService {
               unit_price: i.unit_price,
               modifiers_total: i.modifiers_total,
               modifiers: i.modifiers,
+              builder: i.builder ?? null,
+              builder_extra: i.builder_extra,
+              combo_id: i.combo_id ?? null,
+              meal: i.combo_snapshot ?? null,
               notes: i.notes,
               line_total: lineTotal(i).toFixed(4),
             })),
@@ -170,12 +171,64 @@ export class QrDraftsService {
 
   /* ---------- edit ---------- */
 
-  async addItem(ctx: SessionContext, dto: AddDraftItemDto) {
+  /* E8: a meal is ONE draft item; the waiter's convert re-checks it through the POS */
+  private async addMeal(ctx: LooseSessionContext, dto: AddDraftItemDto) {
+    const menu = await this.menu.menu(ctx.table.branch_id);
+    const meal = this.meals.resolve(menu, {
+      combo_id: dto.combo_id as string,
+      quantity: dto.quantity,
+      combo: dto.combo,
+    });
+    const draft = await this.openDraft(ctx);
+    const count = await this.db()('qr_order_draft_items')
+      .withSchema(APP)
+      .where({ draft_id: draft.id })
+      .count<{ count: string }[]>({ count: '*' })
+      .first();
+
+    if (Number(count?.count ?? 0) >= MAX_ITEMS) {
+      throw new UnprocessableEntityException({
+        code: 'QR_DRAFT_FULL',
+        message: `A draft can hold at most ${MAX_ITEMS} items. Send it to the waiter first.`,
+      });
+    }
+
+    await this.db()('qr_order_draft_items')
+      .withSchema(APP)
+      .insert({
+        draft_id: draft.id,
+        device_id: dto.device_id,
+        item_id: meal.components[0].item.id,
+        name: meal.combo.name,
+        names: JSON.stringify(meal.combo.names ?? null),
+        quantity: dto.quantity,
+        unit_price: meal.price.unit_price,
+        modifiers_total: '0.0000',
+        modifiers: '[]',
+        combo_id: meal.combo.id,
+        combo_selection: JSON.stringify(dto.combo),
+        combo_snapshot: JSON.stringify(meal.snapshot),
+        notes: dto.notes ?? null,
+      });
+    await this.touch(draft.id);
+
+    return this.state(ctx);
+  }
+
+  async addItem(ctx: LooseSessionContext, dto: AddDraftItemDto) {
+    if (dto.combo_id !== undefined) return this.addMeal(ctx, dto);
+
     const item = await this.menu.item(ctx.table.branch_id, dto.item_id);
     const picked = this.menu.validateModifiers(item, dto.modifiers ?? []);
+    const built = await this.builders.resolve(
+      ctx.table.branch_id,
+      item,
+      dto.builder,
+    );
+    /* the builder extra rides inside modifiers_total, like on the POS line */
     const modifiersTotal = picked.reduce(
       (sum, p) => sum.plus(p.price_delta),
-      new Decimal(0),
+      new Decimal(built?.extra ?? 0),
     );
     const draft = await this.openDraft(ctx);
     const count = await this.db()('qr_order_draft_items')
@@ -203,6 +256,8 @@ export class QrDraftsService {
         unit_price: item.price,
         modifiers_total: modifiersTotal.toFixed(4),
         modifiers: JSON.stringify(picked),
+        builder: built ? JSON.stringify(built.snapshot) : null,
+        builder_extra: built?.extra ?? '0.0000',
         notes: dto.notes ?? null,
       });
     await this.touch(draft.id);
@@ -211,7 +266,7 @@ export class QrDraftsService {
   }
 
   private async ownItem(
-    ctx: SessionContext,
+    ctx: LooseSessionContext,
     itemId: string,
     deviceId: string,
   ): Promise<DraftItemRow> {
@@ -244,7 +299,7 @@ export class QrDraftsService {
   }
 
   async updateItem(
-    ctx: SessionContext,
+    ctx: LooseSessionContext,
     itemId: string,
     dto: UpdateDraftItemDto,
   ) {
@@ -265,7 +320,7 @@ export class QrDraftsService {
     return this.state(ctx);
   }
 
-  async removeItem(ctx: SessionContext, itemId: string, deviceId: string) {
+  async removeItem(ctx: LooseSessionContext, itemId: string, deviceId: string) {
     const item = await this.ownItem(ctx, itemId, deviceId);
 
     await this.db()('qr_order_draft_items')
@@ -284,7 +339,7 @@ export class QrDraftsService {
    * warnings for the waiter). It never creates a customer, never records a
    * marketing consent, and the answer does not say whether it was found.
    */
-  async setContact(ctx: SessionContext, dto: DraftContactDto) {
+  async setContact(ctx: LooseSessionContext, dto: DraftContactDto) {
     const settings = await this.settings.get(ctx.table.branch_id);
 
     if (!settings.allow_phone_entry) {
@@ -328,7 +383,7 @@ export class QrDraftsService {
 
   /* ---------- submit ---------- */
 
-  async submit(ctx: SessionContext, dto: SubmitDraftDto) {
+  async submit(ctx: LooseSessionContext, dto: SubmitDraftDto) {
     const draft = await this.findOpen(ctx.session.id);
 
     if (!draft) {
@@ -369,6 +424,15 @@ export class QrDraftsService {
 
     for (const row of items) {
       try {
+        if (row.combo_id) {
+          this.meals.resolve(await this.menu.menu(ctx.table.branch_id), {
+            combo_id: row.combo_id,
+            quantity: Number(row.quantity),
+            combo: row.combo_selection as never,
+          });
+          continue;
+        }
+
         const menuItem = await this.menu.item(ctx.table.branch_id, row.item_id);
 
         this.menu.validateModifiers(
@@ -377,6 +441,11 @@ export class QrDraftsService {
             group_id: m.group_id,
             option_id: m.option_id,
           })),
+        );
+        await this.builders.resolve(
+          ctx.table.branch_id,
+          menuItem,
+          picksOfSnapshot(row.builder),
         );
       } catch (error) {
         invalid.push({
@@ -399,7 +468,7 @@ export class QrDraftsService {
     const settings = await this.settings.get(ctx.table.branch_id);
     const assigned = await this.notify.assignWaiter(
       ctx.table.section_id,
-      ctx.order.responsible_user_id,
+      ctx.order?.responsible_user_id ?? null,
     );
     const [updated] = await this.db()('qr_order_drafts')
       .withSchema(APP)
@@ -441,11 +510,41 @@ export class QrDraftsService {
       status = await this.convert.autoConvert(updated.id);
     }
 
+    /* C10: when the draft became an order on the spot, hand back its number and tracker */
+    let orderNo: string | null = null;
+    let trackerToken: string | null = null;
+
+    if (status === 'converted') {
+      try {
+        const done = await this.db()('qr_order_drafts as d')
+          .withSchema(APP)
+          .join('pos_orders as o', 'o.id', 'd.converted_order_id')
+          .where('d.id', updated.id)
+          .select<{ order_id: string; branch_id: string; daily_no: number }[]>(
+            'o.id as order_id',
+            'o.branch_id',
+            'o.daily_no',
+          )
+          .first();
+
+        if (done) {
+          orderNo = String(done.daily_no);
+          trackerToken = await trackerTokenOf(this.db(), done.order_id, {
+            branchId: done.branch_id,
+          });
+        }
+      } catch {
+        /* the order exists either way; the guest just gets no number now */
+      }
+    }
+
     return {
       draft_id: updated.id,
       status,
       mode: settings.order_mode,
       items: items.length,
+      order_no: orderNo,
+      tracker_token: trackerToken,
     };
   }
 }

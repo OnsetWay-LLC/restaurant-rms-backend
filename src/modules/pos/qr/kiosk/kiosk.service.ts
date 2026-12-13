@@ -18,6 +18,8 @@ import {
 import { hasPermissionForBranch } from '../../../../auth/authorization/permission-check';
 import { DatabaseService } from '../../../../database/database.service';
 import type { TerminalRow } from '../../terminals/terminals.service';
+import { EinvoiceService } from '../../../einvoicing/einvoice.service';
+import { QrBillFiguresService } from '../qr-bill-figures.service';
 import { QrIdentityService } from '../qr-identity.service';
 import { QrMenuService } from '../qr-menu.service';
 import { QrSettingsService } from '../qr-settings.service';
@@ -33,6 +35,12 @@ import type {
   UpdateKioskDeviceDto,
 } from './dto/kiosk.dto';
 import { KioskCardService } from './kiosk-card.service';
+import {
+  enqueueKioskPrint,
+  receiptPrintOf,
+  receiptSetup,
+} from './kiosk-receipt';
+import { trackerTokenOf } from '../qr-tracker-token';
 import { KioskRefundService } from './kiosk-refund.service';
 import { CardProviderUnavailableError } from './kiosk-card.types';
 import type { CardSaleResult } from './kiosk-card.types';
@@ -99,6 +107,8 @@ export class KioskService {
     private readonly card: KioskCardService,
     private readonly pos: KioskPosService,
     private readonly refunds: KioskRefundService,
+    private readonly einvoice: EinvoiceService,
+    private readonly figures: QrBillFiguresService,
   ) {}
 
   private db() {
@@ -123,21 +133,81 @@ export class KioskService {
         row.status === 'payment_declined' &&
         row.payment_method === 'card' &&
         row.card_attempts < MAX_CARD_ATTEMPTS,
+      card_brand: row.card_brand ?? null,
+      card_last4: row.card_last4 ?? null,
       created_at: row.created_at,
     };
   }
 
   /* the view plus the public status-page token of the POS order (for the receipt QR) */
   private async present(row: KioskOrderRow) {
-    const tracker = row.pos_order_id
-      ? await this.db()('qr_order_trackers')
-          .withSchema(APP)
-          .where({ order_id: row.pos_order_id })
-          .select<{ token: string }[]>('token')
-          .first()
-      : undefined;
+    /* C8: the token is made on first sight so the very first reply already carries it */
+    const trackerToken = row.pos_order_id
+      ? await trackerTokenOf(this.db(), row.pos_order_id, {
+          branchId: row.branch_id,
+        })
+      : null;
 
-    return { ...this.view(row), tracker_token: tracker?.token ?? null };
+    return {
+      ...this.view(row),
+      ...(await this.figuresOf(row)),
+      tracker_token: trackerToken,
+      receipt_print: await receiptPrintOf(
+        this.db(),
+        row.id,
+        row.status,
+        row.payment_method,
+      ),
+      ...(row.status === 'confirmed'
+        ? { einvoice: await this.einvoiceOf(row) }
+        : {}),
+    };
+  }
+
+  /* T1: subtotal / service / tax / total; before payment from the order, after payment from the invoice */
+  private async figuresOf(row: KioskOrderRow) {
+    const f = row.pos_order_id
+      ? await this.figures.forOrder(row.pos_order_id).catch(() => null)
+      : null;
+
+    return {
+      subtotal: f?.subtotal ?? null,
+      discount_total: f?.discount_total ?? null,
+      service_charge: f?.service_charge ?? null,
+      sales_tax: f?.sales_tax ?? null,
+      special_tax: f?.special_tax ?? null,
+      tip_total: f?.tip_total ?? null,
+      price_includes_tax: f?.price_includes_tax ?? null,
+      tax_breakdown: f?.tax_breakdown ?? [],
+    };
+  }
+
+  /* D10: the e-invoice QR of a paid kiosk sale (the POS invoice of its order); never an invented QR */
+  private async einvoiceOf(row: KioskOrderRow) {
+    try {
+      const order = row.pos_order_id
+        ? await this.db()('pos_orders')
+            .withSchema(APP)
+            .where({ id: row.pos_order_id })
+            .select<{ invoice_id: string | null }[]>('invoice_id')
+            .first()
+        : undefined;
+
+      if (!order?.invoice_id) return { enabled: false };
+
+      const view = await this.einvoice.viewFor('pos_invoice', order.invoice_id);
+
+      return view.enabled
+        ? {
+            enabled: true,
+            qr_payload: view.qr_payload,
+            is_placeholder: view.is_placeholder,
+            status: view.status,
+          }
+        : { enabled: false };
+    } catch {
+      return { enabled: false };
+    }
   }
 
   private async reload(id: string): Promise<KioskOrderRow> {
@@ -214,6 +284,9 @@ export class KioskService {
       payments: settings.kiosk_payments,
       card_available: cardAvailable,
       idle_seconds: settings.kiosk_idle_seconds,
+      kiosk_welcome_text: settings.kiosk_welcome_text ?? null,
+      kiosk_start_label: settings.kiosk_start_label ?? null,
+      receipt: await receiptSetup(this.db(), terminal.branch_id, terminal.id),
       menu,
     };
   }
@@ -329,6 +402,10 @@ export class KioskService {
       }
     }
 
+    if (dto.payment === 'counter') {
+      await enqueueKioskPrint(this.db(), row, 'ticket');
+    }
+
     return this.present(row);
   }
 
@@ -382,6 +459,7 @@ export class KioskService {
     id: string,
     txnRef: string | null,
     authCode: string | null,
+    card?: { brand?: string; last4?: string },
   ): Promise<void> {
     const now = new Date();
     const patch: Record<string, unknown> = {
@@ -393,6 +471,8 @@ export class KioskService {
 
     if (txnRef) patch.card_txn_ref = txnRef;
     if (authCode) patch.card_auth_code = authCode;
+    if (card?.brand) patch.card_brand = card.brand;
+    if (card?.last4) patch.card_last4 = card.last4;
 
     const claimed = await this.db()('qr_kiosk_orders')
       .withSchema(APP)
@@ -412,7 +492,10 @@ export class KioskService {
       return;
     }
 
-    await this.finishPos(await this.reload(id));
+    const confirmed = await this.reload(id);
+
+    await this.finishPos(confirmed);
+    await enqueueKioskPrint(this.db(), confirmed, 'receipt');
   }
 
   private async decline(id: string, reason: string): Promise<void> {
@@ -694,7 +777,7 @@ export class KioskService {
   async cancel(terminal: TerminalRow, id: string) {
     let row = await this.load(terminal.id, id);
 
-    if (row.status === 'cancelled') return this.view(row);
+    if (row.status === 'cancelled') return this.present(row);
 
     if (!['awaiting_payment', 'payment_declined'].includes(row.status)) {
       throw notCancellable(row.status);
@@ -730,7 +813,7 @@ export class KioskService {
           updated_at: new Date(),
         });
 
-      return this.view(await this.reload(row.id));
+      return this.present(await this.reload(row.id));
     }
 
     const claimed = await this.cancelRow(row, 'cancelled_by_customer');
@@ -740,7 +823,7 @@ export class KioskService {
       throw notCancellable(after.status);
     }
 
-    return this.view(after);
+    return this.present(after);
   }
 
   async retryPayment(
@@ -778,7 +861,11 @@ export class KioskService {
           updated_at: new Date(),
         });
 
-      return this.view(await this.reload(row.id));
+      const asCounter = await this.reload(row.id);
+
+      await enqueueKioskPrint(this.db(), asCounter, 'ticket');
+
+      return this.present(asCounter);
     }
 
     if (row.card_attempts >= MAX_CARD_ATTEMPTS) {
@@ -835,7 +922,7 @@ export class KioskService {
       throw error;
     }
 
-    return this.view(fresh);
+    return this.present(fresh);
   }
 
   /* ---------- staff ---------- */
@@ -888,23 +975,26 @@ export class KioskService {
         't.terminal_code as terminal_code',
       );
 
-    return rows.map((row) => ({
-      ...this.view(row),
-      terminal_id: row.terminal_id,
-      terminal_code: row.terminal_code,
-      pos_order_id: row.pos_order_id,
-      card_txn_ref: row.card_txn_ref,
-      card_auth_code: row.card_auth_code,
-      paid_at: row.paid_at,
-      kitchen_sent_at: row.kitchen_sent_at,
-      payment_recorded_at: row.payment_recorded_at,
-      cancel_reason: row.cancel_reason,
-      pos_error: row.pos_error,
-      refund_status: row.refund_status,
-      refund_note: row.refund_note,
-      refund_attempts: row.refund_attempts,
-      late_approval_at: row.late_approval_at,
-    }));
+    return Promise.all(
+      rows.map(async (row) => ({
+        ...this.view(row),
+        ...(await this.figuresOf(row)),
+        terminal_id: row.terminal_id,
+        terminal_code: row.terminal_code,
+        pos_order_id: row.pos_order_id,
+        card_txn_ref: row.card_txn_ref,
+        card_auth_code: row.card_auth_code,
+        paid_at: row.paid_at,
+        kitchen_sent_at: row.kitchen_sent_at,
+        payment_recorded_at: row.payment_recorded_at,
+        cancel_reason: row.cancel_reason,
+        pos_error: row.pos_error,
+        refund_status: row.refund_status,
+        refund_note: row.refund_note,
+        refund_attempts: row.refund_attempts,
+        late_approval_at: row.late_approval_at,
+      })),
+    );
   }
 
   /* X1_REMAINING: retry the automatic refund of a late card approval now */
@@ -1028,7 +1118,10 @@ export class KioskService {
     }
 
     if (dto.result === 'approved') {
-      await this.approve(row.id, dto.txn_ref ?? null, dto.auth_code ?? null);
+      await this.approve(row.id, dto.txn_ref ?? null, dto.auth_code ?? null, {
+        brand: dto.card_brand,
+        last4: dto.card_last4,
+      });
     } else {
       await this.decline(row.id, dto.reason ?? 'declined');
     }

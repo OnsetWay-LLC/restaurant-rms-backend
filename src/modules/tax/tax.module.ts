@@ -39,6 +39,11 @@ import { TaxRepository } from './tax.repository';
     TaxExemptionsRepository,
     TaxExemptionsService,
   ],
-  exports: [TaxRepository, TaxGroupLookupService, TaxEngineService],
+  exports: [
+    TaxRepository,
+    TaxConfigService,
+    TaxGroupLookupService,
+    TaxEngineService,
+  ],
 })
 export class TaxModule {}

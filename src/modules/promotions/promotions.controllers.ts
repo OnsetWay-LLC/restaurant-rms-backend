@@ -110,13 +110,26 @@ function toInput(dto: EvaluateDto): EvaluateInput {
   };
 }
 
-function shaped(
-  out: EvaluateOutput,
-  withTrace: boolean | undefined,
-): EvaluateOutput {
-  return withTrace
+/* B21: flat, additive fields next to the existing `result` (nothing removed) */
+function shaped(out: EvaluateOutput, withTrace: boolean | undefined) {
+  const base: EvaluateOutput = withTrace
     ? out
     : { ...out, result: { ...out.result, decision_trace: [] } };
+
+  return {
+    ...base,
+    applications: out.result.applied.map((a) => ({
+      promotion_id: a.promotion_id,
+      promotion_code: a.code,
+      promotion_name: a.name_ar,
+      coupon_code: a.coupon_code,
+      discount_amount: a.total_discount,
+      line_ids: [...new Set(a.lines.map((l) => l.line_key))],
+      status: 'pending',
+    })),
+    total_discount: out.result.totals.total_promo_discount,
+    hints: out.result.hints,
+  };
 }
 
 /* ------------------------------------------------------------------ */

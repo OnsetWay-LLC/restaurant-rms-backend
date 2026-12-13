@@ -12,6 +12,8 @@ export const DEFAULT_SETTINGS = {
   qr_enabled: true,
   hall_screen_only: false,
   order_mode: 'assisted',
+  table_qr_mode: 'order',
+  order_start: 'after_waiter_opens',
   escalation_minutes: 3,
   allow_phone_entry: true,
   direct_user_id: null,
@@ -27,9 +29,42 @@ export const DEFAULT_SETTINGS = {
   kiosk_user_id: null,
   kiosk_card_provider: 'disabled',
   kiosk_card_connector_code: null,
+  kiosk_card_mock_mode: 'auto',
+  kiosk_welcome_text: null,
+  kiosk_start_label: null,
   updated_at: null,
   updated_by: null,
 };
+
+/*
+ * C2: what the guest phone may do on a table.
+ *   menu_and_call            -> never orders (order_start shown as null)
+ *   order + anytime          -> orders on an empty or an open table
+ *   order + after_waiter_opens -> orders only once the waiter opened the table
+ */
+export function qrGuestRules(
+  settings: { table_qr_mode?: string | null; order_start?: string | null },
+  hasOrder: boolean,
+): {
+  table_qr_mode: 'menu_and_call' | 'order';
+  order_start: 'after_waiter_opens' | 'anytime' | null;
+  can_order: boolean;
+} {
+  const mode =
+    settings.table_qr_mode === 'menu_and_call' ? 'menu_and_call' : 'order';
+  const start =
+    mode === 'menu_and_call'
+      ? null
+      : settings.order_start === 'anytime'
+        ? 'anytime'
+        : 'after_waiter_opens';
+
+  return {
+    table_qr_mode: mode,
+    order_start: start,
+    can_order: mode === 'order' && (hasOrder || start === 'anytime'),
+  };
+}
 
 /* F3 / F8 / F16 / F11 - per-branch QR settings; a branch with no row uses the defaults. */
 @Injectable()
@@ -49,6 +84,50 @@ export class QrSettingsService {
       .first();
 
     return row ?? { branch_id: branchId, ...DEFAULT_SETTINGS };
+  }
+
+  /* B5: keys must be menu languages; each text within its limit (422 QR_KIOSK_TEXT_*) */
+  private async checkedTexts(
+    field: string,
+    value: Record<string, unknown>,
+    max: number,
+  ): Promise<Record<string, string>> {
+    const profile = await this.db()('restaurant_profile')
+      .withSchema(APP)
+      .select<{ menu_languages: string[] | null }[]>('menu_languages')
+      .first();
+    const languages =
+      profile?.menu_languages && profile.menu_languages.length > 0
+        ? profile.menu_languages
+        : ['ar'];
+    const result: Record<string, string> = {};
+
+    for (const [lang, text] of Object.entries(value)) {
+      if (!languages.includes(lang) || typeof text !== 'string') {
+        throw new UnprocessableEntityException({
+          code: 'QR_KIOSK_TEXT_LANG_INVALID',
+          message: `${field}: "${lang}" is not a menu language.`,
+          field,
+          lang,
+        });
+      }
+
+      const trimmed = text.trim();
+
+      if (trimmed.length > max) {
+        throw new UnprocessableEntityException({
+          code: 'QR_KIOSK_TEXT_TOO_LONG',
+          message: `${field} (${lang}) is longer than ${max} characters.`,
+          field,
+          lang,
+          max,
+        });
+      }
+
+      if (trimmed.length > 0) result[lang] = trimmed;
+    }
+
+    return result;
   }
 
   async getForStaff(branchId: string, scope: DataScope) {
@@ -73,6 +152,13 @@ export class QrSettingsService {
       patch.hall_screen_only = dto.hall_screen_only;
     }
     if (dto.order_mode !== undefined) patch.order_mode = dto.order_mode;
+    if (dto.table_qr_mode !== undefined) {
+      patch.table_qr_mode = dto.table_qr_mode;
+    }
+    /* null = leave it as it is, so a branch on menu_and_call keeps its last choice */
+    if (dto.order_start !== undefined && dto.order_start !== null) {
+      patch.order_start = dto.order_start;
+    }
     if (dto.escalation_minutes !== undefined) {
       patch.escalation_minutes = dto.escalation_minutes;
     }
@@ -123,6 +209,31 @@ export class QrSettingsService {
     }
     if (dto.kiosk_card_provider !== undefined) {
       patch.kiosk_card_provider = dto.kiosk_card_provider;
+    }
+    for (const [field, max] of [
+      ['kiosk_welcome_text', 80],
+      ['kiosk_start_label', 30],
+    ] as const) {
+      const value = dto[field];
+
+      if (value === undefined) continue;
+
+      patch[field] =
+        value === null
+          ? null
+          : JSON.stringify(await this.checkedTexts(field, value, max));
+    }
+    if (dto.kiosk_card_mock_mode !== undefined) {
+      if (
+        dto.kiosk_card_mock_mode === 'manual' &&
+        process.env.NODE_ENV === 'production'
+      ) {
+        throw new UnprocessableEntityException({
+          code: 'VALIDATION_FAILED',
+          message: 'kiosk_card_mock_mode=manual is not allowed in production.',
+        });
+      }
+      patch.kiosk_card_mock_mode = dto.kiosk_card_mock_mode;
     }
     if (dto.kiosk_card_connector_code !== undefined) {
       patch.kiosk_card_connector_code = dto.kiosk_card_connector_code;

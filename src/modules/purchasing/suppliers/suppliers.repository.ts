@@ -114,6 +114,35 @@ export class SuppliersRepository {
     return Number(rows[0]?.count ?? 0);
   }
 
+  /* A11: another live supplier with the same tax number or name. */
+  async findLiveClash(
+    supplier: Supplier,
+  ): Promise<{ id: string; by: 'tax' | 'name' } | undefined> {
+    const knex = this.databaseService.getConnection();
+
+    if (supplier.tax_registration_no) {
+      const byTax = await knex<{ id: string }>(TABLE_NAME)
+        .withSchema(APP_SCHEMA)
+        .select('id')
+        .whereNull('archived_at')
+        .whereNot('id', supplier.id)
+        .where('tax_registration_no', supplier.tax_registration_no)
+        .first();
+
+      if (byTax) return { id: byTax.id, by: 'tax' };
+    }
+
+    const byName = await knex<{ id: string }>(TABLE_NAME)
+      .withSchema(APP_SCHEMA)
+      .select('id')
+      .whereNull('archived_at')
+      .whereNot('id', supplier.id)
+      .whereRaw('lower(name) = lower(?)', [supplier.name])
+      .first();
+
+    return byName ? { id: byName.id, by: 'name' } : undefined;
+  }
+
   private viewQuery(): Knex.QueryBuilder {
     return this.databaseService
       .getConnection()(`${APP_SCHEMA}.${TABLE_NAME} as s`)
@@ -133,10 +162,16 @@ export class SuppliersRepository {
     query: Knex.QueryBuilder,
     filters: SupplierListFilters,
   ): void {
-    query.whereNull('s.archived_at');
+    if (filters.status === 'archived') {
+      query.whereNotNull('s.archived_at');
+    } else if (filters.status === 'all') {
+      /* no archived filter, no status filter */
+    } else {
+      query.whereNull('s.archived_at');
 
-    if (filters.status) {
-      query.where('s.status', filters.status);
+      if (filters.status) {
+        query.where('s.status', filters.status);
+      }
     }
 
     if (filters.search) {

@@ -193,7 +193,7 @@ export class ClarityService {
             AND (c.shift_template_id IS NOT DISTINCT FROM s.shift_template_id OR c.shift_template_id IS NULL)
           WHERE p.branch_id = ? AND s.plan_date = ?::date AND (?::uuid IS NULL OR s.station_id = ?::uuid)
           GROUP BY s.station_id, s.shift_template_id, c.capacity_minutes
-         HAVING sum(s.minutes) >= c.capacity_minutes * ? / 100) x`,
+         HAVING sum(s.minutes) >= c.capacity_minutes * ?::numeric / 100) x`,
       [
         query.branch_id,
         date,

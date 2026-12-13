@@ -12,6 +12,7 @@ import { OrgAuditService } from './common/org-audit.service';
 import { OrgNotifyService } from './common/org-notify.service';
 import { ConsolidationService } from './consolidation/consolidation.service';
 import { CostCentersService } from './cost-centers/cost-centers.service';
+import { DimensionReportService } from './dimensions/dimension-report.service';
 import { DimensionsService } from './dimensions/dimensions.service';
 import { IntercompanyService } from './intercompany/intercompany.service';
 import {
@@ -91,6 +92,7 @@ import { TaxIdentitiesService } from './tax-identities/tax-identities.service';
     PoliciesService,
     CostCentersService,
     DimensionsService,
+    DimensionReportService,
     IntercompanyService,
     HierarchyService,
     ConsolidationService,

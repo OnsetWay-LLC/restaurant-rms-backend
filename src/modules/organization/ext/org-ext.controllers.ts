@@ -37,6 +37,9 @@ import type {
   CostCenter,
   CostCenterNode,
 } from './cost-centers/cost-centers.service';
+import { DimensionReportService } from './dimensions/dimension-report.service';
+import type { DimensionReport } from './dimensions/dimension-report.service';
+import { DimensionReportQueryDto } from './dimensions/dimension-report.service';
 import { DimensionsService } from './dimensions/dimensions.service';
 import type {
   Dimension,
@@ -405,7 +408,83 @@ export class CostCentersController {
 @Controller('organization/dimensions')
 @UseGuards(JwtAuthGuard, PermissionGuard)
 export class DimensionsController {
-  constructor(private readonly dimensions: DimensionsService) {}
+  constructor(
+    private readonly dimensions: DimensionsService,
+    private readonly dimensionReport: DimensionReportService,
+  ) {}
+
+  /* B39: registered before ':id' so 'report' is not read as an id */
+  @Get('report')
+  @RequirePermission('org.segment.manage', { scope: 'tenant' })
+  report(@Query() query: DimensionReportQueryDto): Promise<DimensionReport> {
+    return this.dimensionReport.report(query);
+  }
+
+  @Get('report/export')
+  @RequirePermission('org.segment.manage', { scope: 'tenant' })
+  async exportReport(
+    @Query() query: DimensionReportQueryDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<StreamableFile> {
+    const data = await this.dimensionReport.report(query);
+    const rows: (string | number | null)[][] = data.values.map((v) => [
+      v.code,
+      v.name_ar,
+      v.parent_value_id,
+      v.direct_revenue,
+      v.direct_expense,
+      v.direct_net,
+      v.total_revenue,
+      v.total_expense,
+      v.total_net,
+    ]);
+
+    rows.push([
+      'UNTAGGED',
+      '',
+      null,
+      data.untagged.revenue,
+      data.untagged.expense,
+      data.untagged.net,
+      null,
+      null,
+      null,
+    ]);
+    rows.push([
+      'TOTAL',
+      '',
+      null,
+      data.totals.revenue,
+      data.totals.expense,
+      data.totals.net,
+      null,
+      null,
+      null,
+    ]);
+
+    const content = buildCsv(
+      [
+        'code',
+        'name',
+        'parent_value_id',
+        'direct_revenue',
+        'direct_expense',
+        'direct_net',
+        'total_revenue',
+        'total_expense',
+        'total_net',
+      ],
+      rows,
+    );
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="dimension-report_${data.from}_${data.to}.csv"`,
+    );
+
+    return new StreamableFile(content);
+  }
 
   @Get()
   @RequirePermission('org.segment.view', { scope: 'any' })

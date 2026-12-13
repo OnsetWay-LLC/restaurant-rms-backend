@@ -3,6 +3,9 @@ export interface QrSettingsRow {
   qr_enabled: boolean;
   hall_screen_only: boolean;
   order_mode: string;
+  /* C2 */
+  table_qr_mode: string;
+  order_start: string;
   escalation_minutes: number;
   allow_phone_entry: boolean;
   direct_user_id: string | null;
@@ -19,6 +22,9 @@ export interface QrSettingsRow {
   kiosk_user_id: string | null;
   kiosk_card_provider: string;
   kiosk_card_connector_code: string | null;
+  kiosk_card_mock_mode: string;
+  kiosk_welcome_text: Record<string, string> | null;
+  kiosk_start_label: Record<string, string> | null;
   updated_at: Date | null;
   updated_by: string | null;
 }
@@ -117,6 +123,12 @@ export interface DraftItemRow {
   unit_price: string;
   modifiers_total: string;
   modifiers: DraftModifier[];
+  builder: unknown;
+  builder_extra: string;
+  /* E8: a meal row (item_id = its first component) */
+  combo_id: string | null;
+  combo_selection: unknown;
+  combo_snapshot: unknown;
   notes: string | null;
   order_line_id: string | null;
   converted_at: Date | null;

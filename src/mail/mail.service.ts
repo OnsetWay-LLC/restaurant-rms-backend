@@ -26,6 +26,114 @@ export interface MailAttachment {
 
 const LOGO_PATH = join(process.cwd(), 'assets', 'email', 'onset-way-logo.png');
 
+interface RfqMailText {
+  subject: (n: string) => string;
+  dear: (name: string) => string;
+  invited: (n: string) => string;
+  intro: string;
+  deadline: (d: string) => string;
+  open: (link: string, until: string) => string;
+  button: string;
+  note: (until: string) => string;
+}
+
+/* B28: the RFQ invitation in the nine menu languages */
+const RFQ_MAIL_TEXTS: Record<string, RfqMailText> = {
+  en: {
+    subject: (n) => `Request for quotation ${n}`,
+    dear: (name) => `Dear ${name},`,
+    invited: (n) => `you are invited to quote on ${n}.`,
+    intro: 'we invite you to submit your prices.',
+    deadline: (d) => `Please answer by ${d}.`,
+    open: (l, u) => `Open ${l} (valid until ${u}).`,
+    button: 'View and answer',
+    note: (u) => `This personal link is valid until ${u}. Do not forward it.`,
+  },
+  ar: {
+    subject: (n) => `طلب عرض سعر ${n}`,
+    dear: (name) => `السيد/ة ${name}،`,
+    invited: (n) => `ندعوكم لتقديم عرض سعر على الطلب ${n}.`,
+    intro: 'ندعوكم لتقديم أسعاركم.',
+    deadline: (d) => `يرجى الرد قبل ${d}.`,
+    open: (l, u) => `افتحوا ${l} (صالح حتى ${u}).`,
+    button: 'عرض الطلب والرد',
+    note: (u) => `هذا الرابط شخصي وصالح حتى ${u}. لا تقم بمشاركته.`,
+  },
+  de: {
+    subject: (n) => `Angebotsanfrage ${n}`,
+    dear: (name) => `Sehr geehrte/r ${name},`,
+    invited: (n) => `wir laden Sie ein, ein Angebot zu ${n} abzugeben.`,
+    intro: 'wir laden Sie ein, Ihre Preise abzugeben.',
+    deadline: (d) => `Bitte antworten Sie bis ${d}.`,
+    open: (l, u) => `Öffnen Sie ${l} (gültig bis ${u}).`,
+    button: 'Ansehen und antworten',
+    note: (u) =>
+      `Dieser persönliche Link ist bis ${u} gültig. Bitte nicht weiterleiten.`,
+  },
+  es: {
+    subject: (n) => `Solicitud de cotización ${n}`,
+    dear: (name) => `Estimado/a ${name}:`,
+    invited: (n) => `le invitamos a cotizar la solicitud ${n}.`,
+    intro: 'le invitamos a enviar sus precios.',
+    deadline: (d) => `Responda antes del ${d}.`,
+    open: (l, u) => `Abra ${l} (válido hasta ${u}).`,
+    button: 'Ver y responder',
+    note: (u) => `Este enlace personal es válido hasta ${u}. No lo reenvíe.`,
+  },
+  fr: {
+    subject: (n) => `Demande de devis ${n}`,
+    dear: (name) => `Madame, Monsieur ${name},`,
+    invited: (n) => `nous vous invitons à chiffrer la demande ${n}.`,
+    intro: 'nous vous invitons à envoyer vos prix.',
+    deadline: (d) => `Merci de répondre avant le ${d}.`,
+    open: (l, u) => `Ouvrez ${l} (valable jusqu'au ${u}).`,
+    button: 'Voir et répondre',
+    note: (u) =>
+      `Ce lien personnel est valable jusqu'au ${u}. Ne le transférez pas.`,
+  },
+  it: {
+    subject: (n) => `Richiesta di offerta ${n}`,
+    dear: (name) => `Gentile ${name},`,
+    invited: (n) => `la invitiamo a quotare la richiesta ${n}.`,
+    intro: 'la invitiamo a inviare i suoi prezzi.',
+    deadline: (d) => `Risponda entro il ${d}.`,
+    open: (l, u) => `Apra ${l} (valido fino al ${u}).`,
+    button: 'Visualizza e rispondi',
+    note: (u) => `Questo link personale è valido fino al ${u}. Non inoltrarlo.`,
+  },
+  pt: {
+    subject: (n) => `Pedido de cotação ${n}`,
+    dear: (name) => `Prezado(a) ${name},`,
+    invited: (n) => `convidamos você a cotar o pedido ${n}.`,
+    intro: 'convidamos você a enviar seus preços.',
+    deadline: (d) => `Responda até ${d}.`,
+    open: (l, u) => `Abra ${l} (válido até ${u}).`,
+    button: 'Ver e responder',
+    note: (u) => `Este link pessoal é válido até ${u}. Não o encaminhe.`,
+  },
+  tr: {
+    subject: (n) => `Teklif talebi ${n}`,
+    dear: (name) => `Sayın ${name},`,
+    invited: (n) => `sizi ${n} için teklif vermeye davet ediyoruz.`,
+    intro: 'sizi fiyatlarınızı göndermeye davet ediyoruz.',
+    deadline: (d) => `Lütfen ${d} tarihine kadar yanıtlayın.`,
+    open: (l, u) => `${l} adresini açın (${u} tarihine kadar geçerli).`,
+    button: 'Görüntüle ve yanıtla',
+    note: (u) =>
+      `Bu kişisel bağlantı ${u} tarihine kadar geçerlidir. Paylaşmayın.`,
+  },
+  zh: {
+    subject: (n) => `询价单 ${n}`,
+    dear: (name) => `${name} 您好，`,
+    invited: (n) => `诚邀您对询价单 ${n} 报价。`,
+    intro: '诚邀您提交报价。',
+    deadline: (d) => `请于 ${d} 前回复。`,
+    open: (l, u) => `请打开 ${l}（有效期至 ${u}）。`,
+    button: '查看并回复',
+    note: (u) => `此专属链接有效期至 ${u}，请勿转发。`,
+  },
+};
+
 @Injectable()
 export class MailService {
   private readonly logger = new Logger(MailService.name);
@@ -248,25 +356,23 @@ export class MailService {
       link: string;
       deadline: string | null;
       expiresOn: string;
+      language?: string;
     },
   ): Promise<void> {
-    const deadline = input.deadline
-      ? ` Please answer by ${input.deadline}.`
-      : '';
+    const t = RFQ_MAIL_TEXTS[input.language ?? 'en'] ?? RFQ_MAIL_TEXTS.en;
+    const deadline = input.deadline ? ` ${t.deadline(input.deadline)}` : '';
 
     try {
       await this.send(
         email,
-        `Request for quotation ${input.rfqNumber}`,
-        `Dear ${input.supplierName}, you are invited to quote on ${input.rfqNumber}.` +
-          `${deadline} Open ${input.link} (valid until ${input.expiresOn}).`,
+        t.subject(input.rfqNumber),
+        `${t.dear(input.supplierName)} ${t.invited(input.rfqNumber)}` +
+          `${deadline} ${t.open(input.link, input.expiresOn)}`,
         {
-          title: `Request for quotation ${input.rfqNumber}`,
-          intro:
-            `Dear ${input.supplierName}, we invite you to submit your prices.` +
-            deadline,
-          button: { label: 'View and answer', url: input.link },
-          note: `This personal link is valid until ${input.expiresOn}. Do not forward it.`,
+          title: t.subject(input.rfqNumber),
+          intro: `${t.dear(input.supplierName)} ${t.intro}` + deadline,
+          button: { label: t.button, url: input.link },
+          note: t.note(input.expiresOn),
         },
       );
     } catch (error) {

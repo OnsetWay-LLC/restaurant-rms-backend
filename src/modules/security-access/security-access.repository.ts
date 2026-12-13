@@ -98,10 +98,12 @@ export class SecurityAccessRepository {
       .orderBy('code');
   }
 
-  getRoles(): Promise<SecurityRoleRecord[]> {
+  getRoles(
+    status: 'active' | 'archived' | 'all' = 'active',
+  ): Promise<SecurityRoleRecord[]> {
     const knex = this.databaseService.getConnection();
 
-    return knex<SecurityRoleRecord>('sec_roles')
+    const query = knex<SecurityRoleRecord>('sec_roles')
       .withSchema(APP_SCHEMA)
       .select(
         'id',
@@ -113,11 +115,109 @@ export class SecurityAccessRepository {
         'requires_mfa',
         'parent_role_id',
       )
-      .where({
-        is_active: true,
-      })
       .orderBy('is_system_role', 'desc')
       .orderBy('code');
+
+    if (status === 'active') query.where({ is_active: true });
+    if (status === 'archived') query.where({ is_active: false });
+
+    return query;
+  }
+
+  /* A11: an active role that already uses this name (other than excludeId). */
+  async findActiveRoleByName(
+    name: string,
+    excludeId: string,
+  ): Promise<{ id: string } | undefined> {
+    const row: unknown = await this.databaseService
+      .getConnection()('sec_roles')
+      .withSchema(APP_SCHEMA)
+      .select('id')
+      .where({ is_active: true })
+      .whereRaw('lower(name) = lower(?)', [name])
+      .whereNot('id', excludeId)
+      .first();
+
+    return row as { id: string } | undefined;
+  }
+
+  async restoreRole(roleId: string, actorUserId: string): Promise<void> {
+    await this.databaseService
+      .getConnection()('sec_roles')
+      .withSchema(APP_SCHEMA)
+      .where({ id: roleId })
+      .update({
+        is_active: true,
+        archived_at: null,
+        updated_by: actorUserId,
+        updated_at: new Date(),
+      });
+  }
+
+  async findUserRestoreInfo(userId: string): Promise<
+    | {
+        id: string;
+        username: string;
+        email: string | null;
+        archived_at: Date | null;
+      }
+    | undefined
+  > {
+    const row: unknown = await this.databaseService
+      .getConnection()('sec_users')
+      .withSchema(APP_SCHEMA)
+      .select('id', 'username', 'email', 'archived_at')
+      .where({ id: userId })
+      .first();
+
+    return row as
+      | {
+          id: string;
+          username: string;
+          email: string | null;
+          archived_at: Date | null;
+        }
+      | undefined;
+  }
+
+  /* A11: another user who is NOT archived and has this username or email. */
+  async findLiveUserByLogin(
+    username: string,
+    email: string | null,
+    excludeId: string,
+  ): Promise<{ id: string } | undefined> {
+    const row: unknown = await this.databaseService
+      .getConnection()('sec_users')
+      .withSchema(APP_SCHEMA)
+      .select('id')
+      .whereNull('archived_at')
+      .whereNot('id', excludeId)
+      .where((b) => {
+        b.whereRaw('lower(username) = lower(?)', [username]);
+        if (email) b.orWhereRaw('lower(email) = lower(?)', [email]);
+      })
+      .first();
+
+    return row as { id: string } | undefined;
+  }
+
+  /*
+   * A11: bring an archived user back as ACTIVE. Role assignments that were
+   * ended at archive time stay ended: an admin gives roles again on purpose.
+   */
+  async restoreUser(userId: string, actorUserId: string): Promise<void> {
+    await this.databaseService
+      .getConnection()('sec_users')
+      .withSchema(APP_SCHEMA)
+      .where({ id: userId })
+      .update({
+        status: 'active',
+        deactivated_at: null,
+        deactivated_reason: null,
+        archived_at: null,
+        updated_by: actorUserId,
+        updated_at: new Date(),
+      });
   }
 
   findRoleById(roleId: string): Promise<SecurityRoleRecord | undefined> {
@@ -731,10 +831,18 @@ export class SecurityAccessRepository {
     query: Knex.QueryBuilder,
     filters: Pick<SecurityUserListFilters, 'search' | 'status'>,
   ): void {
-    query.whereNull('archived_at');
+    const status = filters.status;
 
-    if (filters.status !== undefined) {
-      query.where('status', filters.status);
+    if (status === 'archived') {
+      query.whereNotNull('archived_at');
+    } else if (status === 'all') {
+      /* no archived filter, no status filter */
+    } else {
+      query.whereNull('archived_at');
+
+      if (status !== undefined) {
+        query.where('status', status);
+      }
     }
 
     if (filters.search !== undefined && filters.search.trim().length > 0) {

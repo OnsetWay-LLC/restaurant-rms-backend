@@ -19,6 +19,7 @@ import { QrCoreModule } from './qr/qr-core.module';
 
 import {
   PosAuthController,
+  PosPinListController,
   PosPinManagementController,
 } from './auth/pos-auth.controller';
 import { PosAuthService } from './auth/pos-auth.service';
@@ -89,8 +90,10 @@ import { InvoicesService } from './orders/invoices.service';
 import { PaymentsService } from './orders/payments.service';
 import { OrdersService } from './orders/orders.service';
 import { PosMenuService } from './orders/pos-menu.service';
+import { PosStaffService } from './orders/pos-staff.service';
 import { PosGiftsService } from './orders/pos-gifts.service';
 import { PosPromotionsService } from './orders/pos-promotions.service';
+import { PosRewardsService } from './orders/pos-rewards.service';
 import { PosQrNotifyService } from './orders/pos-qr-notify.service';
 import { TablesService } from './orders/tables.service';
 import { KitchenAckService } from './orders/kitchen-ack.service';
@@ -126,6 +129,10 @@ import { SesHandoverService } from './sessions/ses-handover.service';
 import { SesCashService } from './sessions/ses-cash.service';
 import { SesPolicyService } from './sessions/ses-policy.service';
 import { SesShiftsService } from './sessions/ses-shifts.service';
+import {
+  TerminalPairingController,
+  KioskLinkController,
+} from './terminals/terminal-pairing.controller';
 import { TerminalsController } from './terminals/terminals.controller';
 import { TerminalsService } from './terminals/terminals.service';
 
@@ -150,8 +157,11 @@ import { TerminalsService } from './terminals/terminals.service';
     PaymentsModule,
   ],
   controllers: [
+    TerminalPairingController,
+    KioskLinkController,
     TerminalsController,
     PosAuthController,
+    PosPinListController,
     PosPinManagementController,
     /* ShiftsController last: its ":shiftId" routes must not shadow the others */
     SesPolicyController,
@@ -209,6 +219,7 @@ import { TerminalsService } from './terminals/terminals.service';
     SesSettlementsService,
     OrderEventsService,
     PosMenuService,
+    PosStaffService,
     OrdersService,
     TablesService,
     DiscountPolicyService,
@@ -233,6 +244,7 @@ import { TerminalsService } from './terminals/terminals.service';
     RiskService,
     PosJobsService,
     PosPromotionsService,
+    PosRewardsService,
     PosGiftsService,
     PosQrNotifyService,
     PostSendHooksService,

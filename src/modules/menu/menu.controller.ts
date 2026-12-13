@@ -9,12 +9,18 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
+  StreamableFile,
   UploadedFile,
+  UploadedFiles,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { ImageUploadInterceptor } from '../../common/uploads/image-upload.interceptor';
+import {
+  ImageUploadInterceptor,
+  ImageWithOriginalInterceptor,
+} from '../../common/uploads/image-upload.interceptor';
 import { IsInt, Min } from 'class-validator';
 
 import type { AuthenticatedUserContext } from '../../auth/authenticated-user.types';
@@ -53,9 +59,11 @@ import {
 } from './dto/modifier.dto';
 
 import { MAX_MENU_IMAGE_SIZE } from './menu-image-storage';
+import { MAX_ORIGINAL_SIZE } from './menu-image-processing';
 import { MenuCategoriesService } from './menu-categories.service';
 import { MenuChangedInterceptor } from './menu-changed.interceptor';
 import { MenuItemsService } from './menu-items.service';
+import type { UploadedImageFiles } from './menu-items.service';
 import { MenuModifiersService } from './menu-modifiers.service';
 import type {
   ItemImage,
@@ -78,6 +86,8 @@ class DisplayOrderDto {
  * checks type + size.
  */
 const IMAGE_UPLOAD = ImageUploadInterceptor(MAX_MENU_IMAGE_SIZE);
+/* E11: `file` (shown, <= 5 MB) + `original` (<= 15 MB) + `edit` (JSON text) */
+const IMAGE_WITH_ORIGINAL = ImageWithOriginalInterceptor(MAX_ORIGINAL_SIZE);
 
 /*
  * MNU part A-1 — categories, items, barcodes, modifiers.
@@ -254,13 +264,49 @@ export class MenuController {
 
   @Post('items/:id/images')
   @RequirePermission('mnu.item.update', { scope: 'tenant' })
-  @UseInterceptors(IMAGE_UPLOAD)
+  @UseInterceptors(IMAGE_WITH_ORIGINAL)
   addImage(
     @Param('id', ParseUUIDPipe) id: string,
-    @UploadedFile() file: UploadedImage | undefined,
+    @UploadedFiles() files: UploadedImageFiles | undefined,
+    @Body() body: { edit?: unknown } | undefined,
     @CurrentUser() user: AuthenticatedUserContext,
   ): Promise<ItemImage[]> {
-    return this.itemsService.addImage(id, file, user.claims.sub);
+    return this.itemsService.addImage(id, files, body?.edit, user.claims.sub);
+  }
+
+  /* E11.4: replace an image in its place */
+  @Put('items/:id/images/:imageId')
+  @RequirePermission('mnu.item.update', { scope: 'tenant' })
+  @UseInterceptors(IMAGE_WITH_ORIGINAL)
+  replaceImage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('imageId', ParseUUIDPipe) imageId: string,
+    @UploadedFiles() files: UploadedImageFiles | undefined,
+    @Body() body: { edit?: unknown } | undefined,
+    @CurrentUser() user: AuthenticatedUserContext,
+  ): Promise<ItemImage[]> {
+    return this.itemsService.replaceImage(
+      id,
+      imageId,
+      files,
+      body?.edit,
+      user.claims.sub,
+    );
+  }
+
+  /* E11.1: the original (private); mnu.item.update only */
+  @Get('items/:id/images/:imageId/original')
+  @RequirePermission('mnu.item.update', { scope: 'tenant' })
+  async originalImage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('imageId', ParseUUIDPipe) imageId: string,
+  ): Promise<StreamableFile> {
+    const original = await this.itemsService.originalOf(id, imageId);
+
+    return new StreamableFile(original.buffer, {
+      type: original.mime,
+      disposition: 'inline',
+    });
   }
 
   @Patch('items/:id/images/:imageId')

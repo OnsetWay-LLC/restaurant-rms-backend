@@ -39,6 +39,11 @@ export class UpdateSpecCardDto {
   @MaxLength(4000)
   plating_instructions_en?: string | null;
 
+  /* A3: { "ar": "...", "en": null } - only the languages that changed; null or "" clears one */
+  @IsOptional()
+  @IsObject()
+  preparation_steps?: Record<string, string | null>;
+
   @IsOptional()
   @IsString()
   @MaxLength(150)

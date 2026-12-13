@@ -16,6 +16,11 @@ import { assertBranchInScope } from '../../../auth/authorization/data-scope';
 import type { DataScope } from '../../../auth/authorization/data-scope';
 import { hasPermissionForBranch } from '../../../auth/authorization/permission-check';
 import { DatabaseService } from '../../../database/database.service';
+import {
+  picksOfSnapshot,
+  MenuBuilderService,
+} from '../../menu/menu-builder.service';
+import type { ResolvedBuilder } from '../../menu/menu-builder.service';
 import type { BranchMenuItem } from '../../menu/menu-combos.types';
 import type { SalesChannel } from '../../menu/menu-config.types';
 import { PosAuthService } from '../auth/pos-auth.service';
@@ -131,6 +136,7 @@ export class LineOpsService {
     private readonly posAuth: PosAuthService,
     private readonly terminals: TerminalsService,
     private readonly authorization: AuthorizationContextService,
+    private readonly builders: MenuBuilderService,
   ) {}
 
   private db() {
@@ -337,10 +343,13 @@ export class LineOpsService {
       picked: PickedModifier[];
       course: number;
       notes: string | null;
+      /* E3: the build-your-order picks (already checked) */
+      built?: ResolvedBuilder | null;
     },
   ): Promise<OrderLineRow> {
     const modifiersTotal = round3(
-      spec.picked.reduce((sum, p) => sum + Number(p.price_delta), 0),
+      spec.picked.reduce((sum, p) => sum + Number(p.price_delta), 0) +
+        Number(spec.built?.extra ?? 0),
     );
     const last = await trx('pos_order_lines')
       .withSchema(APP)
@@ -359,6 +368,8 @@ export class LineOpsService {
         quantity: spec.quantity,
         unit_price: spec.unitPrice,
         modifiers_total: modifiersTotal,
+        builder: spec.built ? JSON.stringify(spec.built.snapshot) : null,
+        builder_extra: spec.built?.extra ?? '0.0000',
         price_source: spec.item.price_source,
         tax_group_code: spec.item.tax_group_code,
         course: spec.course,
@@ -477,14 +488,32 @@ export class LineOpsService {
 
         if (picked.length > 0) await this.insertModifiers(trx, line.id, picked);
 
+        /* E3: builder missing = keep the picks (and their price), null = remove, object = replace */
+        const built =
+          dto.builder === undefined
+            ? undefined
+            : await this.builders.resolve(order.branch_id, item, dto.builder);
+        const extra =
+          built === undefined
+            ? Number(line.builder_extra ?? 0)
+            : Number(built?.extra ?? 0);
         const modifiersTotal = round3(
-          picked.reduce((sum, p) => sum + Number(p.price_delta), 0),
+          picked.reduce((sum, p) => sum + Number(p.price_delta), 0) + extra,
         );
 
         await trx('pos_order_lines')
           .withSchema(APP)
           .where({ id: line.id })
-          .update({ modifiers_total: modifiersTotal, updated_at: new Date() });
+          .update({
+            modifiers_total: modifiersTotal,
+            ...(built === undefined
+              ? {}
+              : {
+                  builder: built ? JSON.stringify(built.snapshot) : null,
+                  builder_extra: built?.extra ?? '0.0000',
+                }),
+            updated_at: new Date(),
+          });
 
         info.sent_line = sent;
         info.approved_by = approval?.approvedBy ?? null;
@@ -578,6 +607,11 @@ export class LineOpsService {
 
         const item = await this.resolveItem(order, dto.item_id, true);
         const picked = this.pick(item, dto.modifiers ?? []);
+        const built = await this.builders.resolve(
+          order.branch_id,
+          item,
+          dto.builder,
+        );
         const unitPrice = this.unitPrice(item, dto.open_price);
         const sent = line.kitchen_status !== 'pending';
         const now = new Date();
@@ -653,6 +687,7 @@ export class LineOpsService {
           picked,
           course: line.course,
           notes: line.notes,
+          built,
         });
 
         info.new_line_id = created.id;
@@ -715,6 +750,13 @@ export class LineOpsService {
       item.is_open_price ? Number(source.unit_price) : undefined,
     );
 
+    /* E3: the picks are copied and checked again against the template of today */
+    const built = await this.builders.resolve(
+      order.branch_id,
+      item,
+      picksOfSnapshot(source.builder),
+    );
+
     return this.insertLine(trx, order, userId, {
       item,
       quantity,
@@ -722,6 +764,7 @@ export class LineOpsService {
       picked,
       course: source.course,
       notes,
+      built,
     });
   }
 

@@ -20,6 +20,8 @@ export const ORDER_MODES = ['assisted', 'direct'] as const;
 
 /* Q1 kiosk */
 export const KIOSK_PAYMENT_METHODS = ['card', 'counter'] as const;
+export const KIOSK_CARD_MOCK_MODES = ['auto', 'manual'] as const;
+
 export const KIOSK_CARD_PROVIDERS = ['disabled', 'mock', 'connector'] as const;
 
 /* the menu channel the guest phone sees */

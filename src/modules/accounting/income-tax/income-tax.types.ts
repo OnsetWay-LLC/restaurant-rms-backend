@@ -36,6 +36,8 @@ export interface IncomeTaxReturnRow {
   advance_payments: string;
   net_payable: string;
   notes: string | null;
+  /* D20: same as net_payable, the name the frontend reads */
+  net_due: string;
   journal_entry_id: string | null;
   reversal_entry_id: string | null;
   created_by: string | null;
@@ -54,12 +56,24 @@ export interface IncomeTaxView {
   period_to: string;
   /* null: only calculated, not saved */
   return: IncomeTaxReturnRow | null;
-  computed: IncomeTaxResult;
+  computed: IncomeTaxResult & {
+    add_backs: string;
+    deductions: string;
+    profit_before_losses: string;
+    net_due: string;
+  };
   adjustments: IncomeTaxAdjustment[];
   /* what the journal entry of an approval books */
   entry_preview: {
     debit_account_key: 'income_tax_expense';
     credit_account_key: 'income_tax_payable';
     amount: string;
+    entry_date: string;
+    lines: {
+      account_code: string | null;
+      account_name: string | null;
+      debit: string;
+      credit: string;
+    }[];
   } | null;
 }

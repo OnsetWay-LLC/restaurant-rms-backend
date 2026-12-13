@@ -70,7 +70,7 @@ export class LoyaltyConfigService {
     const current = await this.settings.current();
     const upcoming = await this.settings.upcoming();
 
-    return { current, upcoming };
+    return { current, upcoming, locked: Boolean(current.locked_at) };
   }
 
   async update(dto: UpdateLoyaltySettingsDto, user: AuthenticatedUserContext) {

@@ -18,19 +18,19 @@ sale committed ---> enqueueForSource()  (never throws)  ---> ein_documents(statu
                                           adapter.submit()  -> accepted | rejected | pending | transient_error
 ```
 
-* The country is the **country of the branch** (`branches.country_code`). Per-country settings live in
+- The country is the **country of the branch** (`branches.country_code`). Per-country settings live in
   `ein_country_settings` and are edited through the API (never from code).
-* **Fail-open**: issuing a sale never waits for, or fails because of, e-invoicing. POS hooks run after commit
+- **Fail-open**: issuing a sale never waits for, or fails because of, e-invoicing. POS hooks run after commit
   inside `enqueueForSource` (catches everything). The SAL hook runs inside the posting transaction but only
   inserts a row in a **savepoint** (no network). If a hook is lost (crash), the 10-minute **sweep** queues every
   sale of an enabled country made after `enabled_at` and older than 3 minutes that has no document.
-* **Documents are never edited once accepted** (DB trigger). Correct an accepted invoice with a credit note.
-* uuid / local number / ICV are fixed at the first build: every resend is the same document for the authority.
+- **Documents are never edited once accepted** (DB trigger). Correct an accepted invoice with a credit note.
+- uuid / local number / ICV are fixed at the first build: every resend is the same document for the authority.
   `resubmit` rebuilds the payload from the sale but keeps uuid + ICV.
-* Offline: network/5xx/429/401/403 are *transient* - the document stays `pending` with exponential backoff
+- Offline: network/5xx/429/401/403 are _transient_ - the document stays `pending` with exponential backoff
   (60 s, 120 s ... max 6 h) until `config.max_attempts` (default 8), then `failed` (manual retry resets the budget).
   Authority refusals (4xx with errors) -> `rejected` (no automatic retry).
-* A credit note waits (`pending`, `last_error_code = EIN_ORIGINAL_NOT_ACCEPTED`, no attempt used) until the
+- A credit note waits (`pending`, `last_error_code = EIN_ORIGINAL_NOT_ACCEPTED`, no attempt used) until the
   original invoice document is `accepted`; if the original never existed -> `failed EIN_ORIGINAL_NOT_FOUND`.
 
 ## Files
@@ -75,25 +75,25 @@ Tables: `ein_country_settings`, `ein_documents`, `ein_attempts`, `ein_sequences`
 
 ## Endpoints (prefix `/api/v1/einvoicing`, all `scope: 'any'`, documents are filtered by branch scope)
 
-| # | Method | Path | Permission | Body / query |
-|---|--------|------|------------|--------------|
-| 1 | GET | `/countries` | ein.settings.view | - registry: `implemented`, `status` (`implemented` / `interface_ready`), `integration_model`, `required_from_restaurant`, `legal_dates`, `docs_urls`, `notes`, enabled, field specs |
-| 2 | GET | `/settings/:country_code` | ein.settings.view | credentials returned masked (`set`, `masked`) |
-| 3 | PUT | `/settings/:country_code` | ein.settings.configure | `enabled?`, `environment?` (sandbox/production), `credentials?` {key: value, "" removes}, `config?` (merge, null removes) |
-| 4 | POST | `/settings/:country_code/actions/test-connection` | ein.settings.configure | - |
-| 5 | GET | `/documents` | ein.document.view | `status, country_code, branch_id, source_type, source_id, document_kind, local_number, from, to, limit<=200, offset` |
-| 6 | GET | `/documents/:id` | ein.document.view | detail incl. `request_payload`, `response_payload`, `attempts` |
-| 7 | GET | `/documents/:id/attempts` | ein.document.view | - |
-| 8 | GET | `/documents/:id/qr` | ein.document.view | `qr_payload` = the text to turn into a QR on the invoice (only when accepted) |
-| 9 | POST | `/documents/:id/actions/retry` | ein.document.retry | send the stored payload again (pending/failed/draft; polls when `submitted`) |
-| 10 | POST | `/documents/:id/actions/resubmit` | ein.document.retry | rebuild from the sale + send (failed/rejected/pending/draft) |
-| 11 | POST | `/documents/:id/actions/cancel` | ein.document.cancel | `reason` (3-500). Not for accepted. |
-| 12 | POST | `/documents/actions/submit-for` | ein.document.submit | `source_type` (pos_invoice/pos_refund/sal_invoice/sal_credit_note), `source_id` -> creates + sends |
-| 13 | POST | `/documents/actions/run-queue` | ein.document.retry | runs one job tick now: `{processed, polled, swept}` |
-| 14 | GET | `/reports/summary` | ein.report.view | `branch_id, from, to` -> counts by country/status, by source, oldest pending, needs_attention |
-| 15 | GET | `/qr` | `ein.document.view` OR `pos.invoice.view` (pos_*) / `sal.invoice.view`, `sal.credit_note.view` (sal_*), checked on the branch of the sale | `source_type`, `source_id` -> `qrFor()`: `{enabled, is_placeholder, qr_payload, status, document_id, authority_reference, country_code}` |
-| 16 | POST | `/documents/:id/actions/report-original` | ein.document.submit | credit note failed with `EIN_ORIGINAL_NOT_FOUND`: queues the ORIGINAL invoice (late report) and puts the credit note back in the queue |
-| 17 | GET (SSE) | `/qr/stream` | same as #15 | same query; sends the state, then an `einvoice_qr` event on every change, ends when the real QR arrived / country off / after 10 min (token in the Authorization header, like `pos/stream/floor`) |
+| #   | Method    | Path                                              | Permission                                                                                                                                | Body / query                                                                                                                                                                                      |
+| --- | --------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | GET       | `/countries`                                      | ein.settings.view                                                                                                                         | - registry: `implemented`, `status` (`implemented` / `interface_ready`), `integration_model`, `required_from_restaurant`, `legal_dates`, `docs_urls`, `notes`, enabled, field specs               |
+| 2   | GET       | `/settings/:country_code`                         | ein.settings.view                                                                                                                         | credentials returned masked (`set`, `masked`)                                                                                                                                                     |
+| 3   | PUT       | `/settings/:country_code`                         | ein.settings.configure                                                                                                                    | `enabled?`, `environment?` (sandbox/production), `credentials?` {key: value, "" removes}, `config?` (merge, null removes)                                                                         |
+| 4   | POST      | `/settings/:country_code/actions/test-connection` | ein.settings.configure                                                                                                                    | -                                                                                                                                                                                                 |
+| 5   | GET       | `/documents`                                      | ein.document.view                                                                                                                         | `status, country_code, branch_id, source_type, source_id, document_kind, local_number, from, to, limit<=200, offset`                                                                              |
+| 6   | GET       | `/documents/:id`                                  | ein.document.view                                                                                                                         | detail incl. `request_payload`, `response_payload`, `attempts`                                                                                                                                    |
+| 7   | GET       | `/documents/:id/attempts`                         | ein.document.view                                                                                                                         | -                                                                                                                                                                                                 |
+| 8   | GET       | `/documents/:id/qr`                               | ein.document.view                                                                                                                         | `qr_payload` = the text to turn into a QR on the invoice (only when accepted)                                                                                                                     |
+| 9   | POST      | `/documents/:id/actions/retry`                    | ein.document.retry                                                                                                                        | send the stored payload again (pending/failed/draft; polls when `submitted`)                                                                                                                      |
+| 10  | POST      | `/documents/:id/actions/resubmit`                 | ein.document.retry                                                                                                                        | rebuild from the sale + send (failed/rejected/pending/draft)                                                                                                                                      |
+| 11  | POST      | `/documents/:id/actions/cancel`                   | ein.document.cancel                                                                                                                       | `reason` (3-500). Not for accepted.                                                                                                                                                               |
+| 12  | POST      | `/documents/actions/submit-for`                   | ein.document.submit                                                                                                                       | `source_type` (pos_invoice/pos_refund/sal_invoice/sal_credit_note), `source_id` -> creates + sends                                                                                                |
+| 13  | POST      | `/documents/actions/run-queue`                    | ein.document.retry                                                                                                                        | runs one job tick now: `{processed, polled, swept}`                                                                                                                                               |
+| 14  | GET       | `/reports/summary`                                | ein.report.view                                                                                                                           | `branch_id, from, to` -> counts by country/status, by source, oldest pending, needs_attention                                                                                                     |
+| 15  | GET       | `/qr`                                             | `ein.document.view` OR `pos.invoice.view` (pos__) / `sal.invoice.view`, `sal.credit_note.view` (sal__), checked on the branch of the sale | `source_type`, `source_id` -> `qrFor()`: `{enabled, is_placeholder, qr_payload, status, document_id, authority_reference, country_code}`                                                          |
+| 16  | POST      | `/documents/:id/actions/report-original`          | ein.document.submit                                                                                                                       | credit note failed with `EIN_ORIGINAL_NOT_FOUND`: queues the ORIGINAL invoice (late report) and puts the credit note back in the queue                                                            |
+| 17  | GET (SSE) | `/qr/stream`                                      | same as #15                                                                                                                               | same query; sends the state, then an `einvoice_qr` event on every change, ends when the real QR arrived / country off / after 10 min (token in the Authorization header, like `pos/stream/floor`) |
 
 Role grants (065): OWNER/GENERAL_MANAGER/CFO all; BRANCH_MANAGER document.view/submit/retry + report.view;
 ACCOUNTANT/HQ_ACCOUNTANT/AUDITOR settings.view + document.view + report.view.
@@ -113,8 +113,8 @@ Jordan validation codes (inside `EIN_VALIDATION_FAILED`): `JO_SELLER_TAX_NUMBER`
 
 ## Environment
 
-* `EIN_SECRET_KEY` (16+ chars) - required to store credentials (own key, not MKT_SECRET_KEY).
-* `EIN_JOBS_DISABLED=true` - do not start the timer.
+- `EIN_SECRET_KEY` (16+ chars) - required to store credentials (own key, not MKT_SECRET_KEY).
+- `EIN_JOBS_DISABLED=true` - do not start the timer.
 
 ## Jobs
 
@@ -144,22 +144,22 @@ Every refund is queued by `RefundsService.create` right after it commits (the on
 `client_generated_id` re-queues harmlessly: `reason: exists`). SAL credit notes are queued by the SAL gateway when they are posted. The sweep covers lost hooks.
 Each credit note is its own document (own uuid, own ICV) and references the ORIGINAL invoice number + UUID + total (`BillingReference`).
 
-| Case | What is sent | Notes |
-|------|--------------|-------|
-| partial refund by lines | `pos_refund_lines`: refunded quantity, net, tax, service charge share | tax split comes from the invoice snapshot |
-| partial refund by AMOUNT only | POS spreads the amount over ALL invoice lines in proportion (tax + service charge follow) and stores those lines; the rounding goes on the last line. EIN sends them as normal lines | if a refund has no stored lines (old data): `proportionalShares()` does the same from the snapshot; if the snapshot has no tax figures: ONE line "Refund adjustment" (net = amount - tax, rate = tax/net snapped to the whole %) |
-| several partial refunds | one credit note each, all pointing at the same original | cumulative guard before building: sum of the other non-cancelled credit notes + this one <= original total + 0.05, otherwise `failed EIN_CREDIT_EXCEEDS_ORIGINAL` (POS and SAL already refuse more than the invoice; this protects against rounding drift and data fixes) |
-| full refund | all lines, quantity and amounts of the invoice | the POS invoice becomes `refunded` |
-| refund with service charge | service charge lines per tax category (as on the invoice) | |
-| refund with tip | tips are not invoiced and a POS refund cannot exceed the invoice grand total, so a tip is never in a credit note | tip refunds stay a cash/accounting matter |
-| refund paid by credit / wallet / points / gift card / on account / cash / card | identical credit note (the sale value is credited, whatever tender gives the money back) | `payment_method` on the document is taken from the original sale |
-| original pending / submitted | credit note waits: `pending`, `EIN_ORIGINAL_NOT_ACCEPTED`, re-checked every 5 min, no attempt used | woken immediately when the original is accepted |
-| original failed / rejected | waits: `pending`, `EIN_ORIGINAL_FAILED`, re-checked hourly | resolve: fix + `resubmit` the invoice (credit note wakes when accepted), OR `cancel` the invoice: its not-accepted credit notes are cancelled with it (pair cancel; audit `cancel`) |
-| original sale newer than 2 h but no document yet | waits: `EIN_ORIGINAL_NOT_QUEUED` (the hook / sweep is about to create it) | |
-| original issued before the country was enabled (no document) | `failed`, `EIN_ORIGINAL_NOT_FOUND`, never retried | manual path: `POST documents/:id/actions/report-original` (queues the original late, the credit note follows once it is accepted), or `actions/cancel` with a reason (the refund stays a POS fact only) |
-| original document cancelled | `failed EIN_ORIGINAL_NOT_FOUND` | cancel the credit note too |
-| SAL credit note | same rules; lines from `sal_credit_note_lines` | SAL credit notes are always line based |
-| SAL invoice voided after issue | `SalInvoicesService.voidInvoice` -> `onSalInvoiceVoided`: invoice document not accepted yet -> it is cancelled (authority never saw it); accepted or being processed -> a full credit note, source type `sal_invoice_void`, number `<invoice no>-V`, all lines, reason = void reason | SAL refuses to void an invoice with payments / credit notes, so there is no partial overlap |
+| Case                                                                           | What is sent                                                                                                                                                                                                                                                                         | Notes                                                                                                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| partial refund by lines                                                        | `pos_refund_lines`: refunded quantity, net, tax, service charge share                                                                                                                                                                                                                | tax split comes from the invoice snapshot                                                                                                                                                                                                                                 |
+| partial refund by AMOUNT only                                                  | POS spreads the amount over ALL invoice lines in proportion (tax + service charge follow) and stores those lines; the rounding goes on the last line. EIN sends them as normal lines                                                                                                 | if a refund has no stored lines (old data): `proportionalShares()` does the same from the snapshot; if the snapshot has no tax figures: ONE line "Refund adjustment" (net = amount - tax, rate = tax/net snapped to the whole %)                                          |
+| several partial refunds                                                        | one credit note each, all pointing at the same original                                                                                                                                                                                                                              | cumulative guard before building: sum of the other non-cancelled credit notes + this one <= original total + 0.05, otherwise `failed EIN_CREDIT_EXCEEDS_ORIGINAL` (POS and SAL already refuse more than the invoice; this protects against rounding drift and data fixes) |
+| full refund                                                                    | all lines, quantity and amounts of the invoice                                                                                                                                                                                                                                       | the POS invoice becomes `refunded`                                                                                                                                                                                                                                        |
+| refund with service charge                                                     | service charge lines per tax category (as on the invoice)                                                                                                                                                                                                                            |                                                                                                                                                                                                                                                                           |
+| refund with tip                                                                | tips are not invoiced and a POS refund cannot exceed the invoice grand total, so a tip is never in a credit note                                                                                                                                                                     | tip refunds stay a cash/accounting matter                                                                                                                                                                                                                                 |
+| refund paid by credit / wallet / points / gift card / on account / cash / card | identical credit note (the sale value is credited, whatever tender gives the money back)                                                                                                                                                                                             | `payment_method` on the document is taken from the original sale                                                                                                                                                                                                          |
+| original pending / submitted                                                   | credit note waits: `pending`, `EIN_ORIGINAL_NOT_ACCEPTED`, re-checked every 5 min, no attempt used                                                                                                                                                                                   | woken immediately when the original is accepted                                                                                                                                                                                                                           |
+| original failed / rejected                                                     | waits: `pending`, `EIN_ORIGINAL_FAILED`, re-checked hourly                                                                                                                                                                                                                           | resolve: fix + `resubmit` the invoice (credit note wakes when accepted), OR `cancel` the invoice: its not-accepted credit notes are cancelled with it (pair cancel; audit `cancel`)                                                                                       |
+| original sale newer than 2 h but no document yet                               | waits: `EIN_ORIGINAL_NOT_QUEUED` (the hook / sweep is about to create it)                                                                                                                                                                                                            |                                                                                                                                                                                                                                                                           |
+| original issued before the country was enabled (no document)                   | `failed`, `EIN_ORIGINAL_NOT_FOUND`, never retried                                                                                                                                                                                                                                    | manual path: `POST documents/:id/actions/report-original` (queues the original late, the credit note follows once it is accepted), or `actions/cancel` with a reason (the refund stays a POS fact only)                                                                   |
+| original document cancelled                                                    | `failed EIN_ORIGINAL_NOT_FOUND`                                                                                                                                                                                                                                                      | cancel the credit note too                                                                                                                                                                                                                                                |
+| SAL credit note                                                                | same rules; lines from `sal_credit_note_lines`                                                                                                                                                                                                                                       | SAL credit notes are always line based                                                                                                                                                                                                                                    |
+| SAL invoice voided after issue                                                 | `SalInvoicesService.voidInvoice` -> `onSalInvoiceVoided`: invoice document not accepted yet -> it is cancelled (authority never saw it); accepted or being processed -> a full credit note, source type `sal_invoice_void`, number `<invoice no>-V`, all lines, reason = void reason | SAL refuses to void an invoice with payments / credit notes, so there is no partial overlap                                                                                                                                                                               |
 
 Decision on payment void / invoice cancel in POS: `reversePayment` is only allowed while the order is still editable (no invoice exists yet), and POS has no
 "cancel invoice after issue" - every post-issue correction is a refund. So nothing is sent to the authority for a payment reversal; the only reversal of an issued
@@ -170,15 +170,15 @@ for an authority with a cancel call the adapter's `cancel()` is used only for do
 
 `EinvoiceService.qrFor(sourceType, sourceId)` (never throws, answers `enabled:false` on any problem):
 
-* country has no e-invoicing (not implemented / not enabled / sale older than `enabled_at`) and no document: `{enabled:false, is_placeholder:false, qr_payload:'', status:null}`.
-* otherwise `enabled:true`. A sale with no document yet is already `status:'pending'` with a placeholder, so the cashier can print immediately.
-* **placeholder**: `PENDING-EINV|<country>|<local number>|<document uuid, else sale id>` (constants `QR_PLACEHOLDER_PREFIX/SEPARATOR`, builder `placeholderQr()` in `documents/ein-qr.ts`;
+- country has no e-invoicing (not implemented / not enabled / sale older than `enabled_at`) and no document: `{enabled:false, is_placeholder:false, qr_payload:'', status:null}`.
+- otherwise `enabled:true`. A sale with no document yet is already `status:'pending'` with a placeholder, so the cashier can print immediately.
+- **placeholder**: `PENDING-EINV|<country>|<local number>|<document uuid, else sale id>` (constants `QR_PLACEHOLDER_PREFIX/SEPARATOR`, builder `placeholderQr()` in `documents/ein-qr.ts`;
   `|` and spaces inside a field become `_`). Deterministic and obviously not a legal QR. `is_placeholder:true` for every status except accepted and except an adapter-final QR.
-* **final**: `ein_documents.qr_payload` + `qr_is_final=true`. Set (a) on acceptance (authority QR; if the answer has none, the QR the adapter computed before submission is kept),
+- **final**: `ein_documents.qr_payload` + `qr_is_final=true`. Set (a) on acceptance (authority QR; if the answer has none, the QR the adapter computed before submission is kept),
   (b) when the adapter marks a QR it computed locally as final BEFORE submission (Saudi simplified invoices): `buildDocument()` result may carry optional `qr_payload` and `qr_is_final`
   (the core reads them from the returned object; a `pending` submit result may also carry `qr_is_final`). Rows accepted before the column existed count as final.
-* accepted by an authority that returns no QR at all: `qr_payload:''`, `is_placeholder:false` (print nothing - never a fake code on a legally accepted invoice).
-* the flip placeholder -> final writes the audit line `einvoice_qr_final` (ein_audit) and, for a POS invoice / refund, the same event type in the order trail
+- accepted by an authority that returns no QR at all: `qr_payload:''`, `is_placeholder:false` (print nothing - never a fake code on a legally accepted invoice).
+- the flip placeholder -> final writes the audit line `einvoice_qr_final` (ein_audit) and, for a POS invoice / refund, the same event type in the order trail
   (`pos_order_events`, hash chained, actor = cashier who issued it). The cashier screen refreshes from `GET /einvoicing/qr/stream` (SSE), the order-trail event, or by polling `GET /einvoicing/qr`.
 
 Where it is exposed: POS `GET pos/orders/:id/invoice`, `GET pos/invoices/:id`, invoice reprint response, `GET pos/refunds/:id` and the refund create response; SAL `GET sales/invoices/:id` and
@@ -200,18 +200,18 @@ Settings (`PUT /settings/JO`): credentials `client_id`, `secret_key`; config `ta
 (otherwise the restaurant profile `tax_number` / `legal_name`), `base_url`, `timeout_ms`, `buyer_required_threshold` (10000),
 `max_attempts`, `service_charge_label`, test switches `mock` / `mock_reject`.
 
-* UBL 2.1 `Invoice` exactly like the official samples: invoice (388) and credit note (381) for income / general sales / special sales;
+- UBL 2.1 `Invoice` exactly like the official samples: invoice (388) and credit note (381) for income / general sales / special sales;
   type code `name` = scope(0/1/2) + payment(1 cash/2 receivable) + taxpayer(1/2/3).
-* Appendix formulas with ROUND 9 (`jo-calc.ts`): line extension, line tax, RoundingAmount, TaxExclusive, TaxInclusive, allowance, special tax base.
-* Categories: standard `S` (1,2,3,4,5,7,8,10,16 %), exempt `Z`, zero-rated `O` (as the guide defines them). Credit notes add per-category
+- Appendix formulas with ROUND 9 (`jo-calc.ts`): line extension, line tax, RoundingAmount, TaxExclusive, TaxInclusive, allowance, special tax base.
+- Categories: standard `S` (1,2,3,4,5,7,8,10,16 %), exempt `Z`, zero-rated `O` (as the guide defines them). Credit notes add per-category
   `TaxSubtotal`s, `BillingReference` (original number, UUID, total), `PaymentMeans 10` + reason, `PrepaidAmount 0`.
-* ICV = gapless counter `ein_sequences('JO','icv')`, allocated in the building transaction.
-* Submission: `POST {base_url}` headers `Client-Id`, `Secret-Key`, body `{"invoice": base64(XML)}`; response `EINV_RESULTS`
+- ICV = gapless counter `ein_sequences('JO','icv')`, allocated in the building transaction.
+- Submission: `POST {base_url}` headers `Client-Id`, `Secret-Key`, body `{"invoice": base64(XML)}`; response `EINV_RESULTS`
   (`status`, `ERRORS[]`), `EINV_QR`, `EINV_NUM` -> `accepted`/`rejected`; 401/403/408/425/429/5xx and network errors are transient.
-* Restaurant specifics (engine-lines.ts): the service charge becomes a synthetic line per tax category (its tax is split from the item tax),
+- Restaurant specifics (engine-lines.ts): the service charge becomes a synthetic line per tax category (its tax is split from the item tax),
   prices include-tax sales are converted to net unit prices, discounts are converted to net, invoice exemptions become category `Z`,
   payment `on_account` -> receivable, tips are not invoiced.
-* Test mode `config.mock=true` (+ `mock_reject=true`): the adapter plays JoFotara with a canned answer, nothing is sent (see EIN_TESTPLAN.md).
+- Test mode `config.mock=true` (+ `mock_reject=true`): the adapter plays JoFotara with a canned answer, nothing is sent (see EIN_TESTPLAN.md).
 
 ## Adapter-authoring guide (next countries) - step by step
 
@@ -243,31 +243,31 @@ Settings (`PUT /settings/JO`): credentials `client_id`, `secret_key`; config `ta
 
 ## Gaps and assumptions (be honest)
 
-* **Not compiled with the real project** (no npm). Strict tsc against stubs passes; eslint was not run. Jest was not run: the spec was executed with a
+- **Not compiled with the real project** (no npm). Strict tsc against stubs passes; eslint was not run. Jest was not run: the spec was executed with a
   small harness + a BigInt stand-in for decimal.js (21/21). Run `npm run build && npm run lint && npx jest einvoicing` first.
-* JoFotara **response layout** (`EINV_RESULTS`, `EINV_QR`, `EINV_NUM`) is not in the guide v1.4 (it only says "a JSON with messages and a QR");
+- JoFotara **response layout** (`EINV_RESULTS`, `EINV_QR`, `EINV_NUM`) is not in the guide v1.4 (it only says "a JSON with messages and a QR");
   it is the layout the production service is known to use. The parser is tolerant but must be confirmed against the sandbox.
-* **Sandbox URL is not in the guide** (only `https://backend.jofotara.gov.jo/core/invoices/`); the default sandbox URL
+- **Sandbox URL is not in the guide** (only `https://backend.jofotara.gov.jo/core/invoices/`); the default sandbox URL
   (`https://sandbox.jofotara.gov.jo/core/invoices/`) is a guess - set `config.base_url` if different.
-* `currencyID` is `JO` for JOD (as in every official sample), the ISO code for other currencies (guide does not say).
-* The e-invoice is built from the tax-engine figures (net, rate); JoFotara recomputes tax = net x rate with 9 digits, so the e-invoice total can differ
+- `currencyID` is `JO` for JOD (as in every official sample), the ISO code for other currencies (guide does not say).
+- The e-invoice is built from the tax-engine figures (net, rate); JoFotara recomputes tax = net x rate with 9 digits, so the e-invoice total can differ
   from the printed POS total by the engine's single 2-decimal rounding (<= 0.005). Authority tolerance is unknown.
-* Seller address is only the country (the guide asks for nothing else). Buyer: POS uses the CRM customer name/phone only (CRM has no national/tax id), so a
+- Seller address is only the country (the guide asks for nothing else). Buyer: POS uses the CRM customer name/phone only (CRM has no national/tax id), so a
   receivable (`on_account`) POS sale without a named customer, or a cash sale above 10,000, fails validation (`JO_BUYER_NAME`). SAL buyers send `TN` = tax registration no.
-* A retry after an **ambiguous timeout** (request reached JoFotara, answer lost) will probably be rejected as a duplicate; the operator reconciles by hand.
+- A retry after an **ambiguous timeout** (request reached JoFotara, answer lost) will probably be rejected as a duplicate; the operator reconciles by hand.
   There is no status query in the guide.
-* JoFotara has no cancel call: an accepted invoice is corrected by a credit note (the API refuses to cancel accepted documents). `cancel` only cancels documents
+- JoFotara has no cancel call: an accepted invoice is corrected by a credit note (the API refuses to cancel accepted documents). `cancel` only cancels documents
   the authority never accepted (the sale itself is not touched).
-* Special-tax lines are supported by the builder (`special_tax_amount`) but no sale source fills it yet.
-* Export / development-area invoices are produced from `invoice_scope`, but export-specific fields are not in the guide.
-* Refunds of invoices that were issued before the country was enabled fail with `EIN_ORIGINAL_NOT_FOUND` (nothing to credit at the authority); see the matrix for the manual path.
-* QR push: own SSE endpoint (`/qr/stream`, polls the document every 2 s inside the stream, like `pos/stream/floor`) + the order-trail event. A push through the notification bus
+- Special-tax lines are supported by the builder (`special_tax_amount`) but no sale source fills it yet.
+- Export / development-area invoices are produced from `invoice_scope`, but export-specific fields are not in the guide.
+- Refunds of invoices that were issued before the country was enabled fail with `EIN_ORIGINAL_NOT_FOUND` (nothing to credit at the authority); see the matrix for the manual path.
+- QR push: own SSE endpoint (`/qr/stream`, polls the document every 2 s inside the stream, like `pos/stream/floor`) + the order-trail event. A push through the notification bus
   (`NotificationsStreamBus`) would need a new `StreamSignal` kind in the NTF module (not done: outside this module).
-* `BuiltDocument.qr_payload` / `qr_is_final` exist now and the Saudi adapter fills them (simplified invoices: final QR before submission).
-* The cumulative credit guard compares with the e-invoice totals stored on the documents (authority rounding), tolerance `CREDIT_TOLERANCE` = 0.05.
-* `sal_invoice_void` is a source type of its own: `POST documents/actions/submit-for` accepts it (the invoice must be `reversed`).
-* Per-line unit code is always `PCE`. Item names are the sale line names (modifiers appended, max 200 chars), no translation.
-* Multi-instance deployment: the claim column protects against double sends, but run the timer on one instance (`EIN_JOBS_DISABLED=true` on the others).
+- `BuiltDocument.qr_payload` / `qr_is_final` exist now and the Saudi adapter fills them (simplified invoices: final QR before submission).
+- The cumulative credit guard compares with the e-invoice totals stored on the documents (authority rounding), tolerance `CREDIT_TOLERANCE` = 0.05.
+- `sal_invoice_void` is a source type of its own: `POST documents/actions/submit-for` accepts it (the invoice must be `reversed`).
+- Per-line unit code is always `PCE`. Item names are the sale line names (modifiers appended, max 200 chars), no translation.
+- Multi-instance deployment: the claim column protects against double sends, but run the timer on one instance (`EIN_JOBS_DISABLED=true` on the others).
 
 ## SAUDI ARABIA (ZATCA Fatoora phase 2) - what is implemented
 
@@ -293,12 +293,12 @@ A rejected document keeps its place in the chain (ZATCA saw it); `resubmit` of a
 
 ### New endpoints (permission `ein.settings.configure`, scope any, all `POST`, answer 200)
 
-| Path under `/api/v1/einvoicing/settings/SA/actions` | Body | Does |
-|---|---|---|
-| `/generate-csr` | `{force?}` | creates the device key (kept encrypted) and the CSR; refuses to replace an existing key without `force` |
-| `/compliance-csid` | `{otp}` 6 digits | sends the CSR + OTP, stores the compliance CSID |
-| `/run-compliance-checks` | - | sends 6 signed samples (3 for a simplified-only unit), all must pass |
-| `/production-csid` | - | exchanges the compliance request id for the production CSID, stores it |
+| Path under `/api/v1/einvoicing/settings/SA/actions` | Body             | Does                                                                                                    |
+| --------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------- |
+| `/generate-csr`                                     | `{force?}`       | creates the device key (kept encrypted) and the CSR; refuses to replace an existing key without `force` |
+| `/compliance-csid`                                  | `{otp}` 6 digits | sends the CSR + OTP, stores the compliance CSID                                                         |
+| `/run-compliance-checks`                            | -                | sends 6 signed samples (3 for a simplified-only unit), all must pass                                    |
+| `/production-csid`                                  | -                | exchanges the compliance request id for the production CSID, stores it                                  |
 
 Config keys (plain): `seller_name, seller_vat_number, seller_crn, seller_street, seller_building_number, seller_district, seller_city, seller_postal_code, branch_name, industry, invoice_type_mask (1100/1000/0100), invoice_mode (auto|simplified_only), key_curve, zatca_stage, base_url, csr_template_name, egs_solution_name, egs_model, egs_uuid, accept_language, utc_offset_minutes, use_utc_timestamps, zero_rated_reason_code, exempt_reason_code, timeout_ms, mock, mock_result`. Credentials (one encrypted blob): `private_key, csid_certificate, csid_secret, csid_request_id,
 production_certificate, production_secret, production_request_id`.
@@ -310,7 +310,7 @@ production_certificate, production_secret, production_request_id`.
 3. In the portal: "Onboard new solution unit / device", choose the invoice types, copy the **6-digit OTP** (valid about 1 hour).
 4. Call `generate-csr`, then `compliance-csid` with the OTP, then `run-compliance-checks`, then `production-csid`. Each call answers what was stored; none returns the secrets.
 5. `PUT settings/SA` with `enabled=true`. New sales are then signed, chained and reported.
-Use `zatca_stage=developer-portal` or `simulation` first (the portal gives a separate OTP per stage); `core` is production.
+   Use `zatca_stage=developer-portal` or `simulation` first (the portal gives a separate OTP per stage); `core` is production.
 
 ### Mock mode
 
@@ -332,47 +332,47 @@ the sandbox CSR template name (`TSTZATCA-Code-Signing`) is a guess (override wit
 
 ### SA gaps
 
-* One EGS unit per country (one certificate for all branches); per-branch units would need per-branch settings.
-* Buyer building number / district come from the SAL billing address JSON (`building_number`, `district`); POS walk-in sales are simplified so need no buyer.
-* No certificate renewal (PATCH production csid); production CSIDs expire (about 5 years) and must be re-onboarded.
-* Credit/debit notes use the `Invoice` root with codes 381/383 (as in the SDK samples); debit notes are only produced in compliance checks.
-* Per-line rounding can differ from the POS totals by a few halalas; the ZATCA totals are the ones sent.
-* VATEX exemption/zero-rate reason codes must be set in config (`zero_rated_reason_code`, `exempt_reason_code`), otherwise such lines fail validation.
-* For an immediate printed QR the POS should call `process()` right after enqueue; otherwise the placeholder QR is shown until the 30 s job runs.
-
+- One EGS unit per country (one certificate for all branches); per-branch units would need per-branch settings.
+- Buyer building number / district come from the SAL billing address JSON (`building_number`, `district`); POS walk-in sales are simplified so need no buyer.
+- No certificate renewal (PATCH production csid); production CSIDs expire (about 5 years) and must be re-onboarded.
+- Credit/debit notes use the `Invoice` root with codes 381/383 (as in the SDK samples); debit notes are only produced in compliance checks.
+- Per-line rounding can differ from the POS totals by a few halalas; the ZATCA totals are the ones sent.
+- VATEX exemption/zero-rate reason codes must be set in config (`zero_rated_reason_code`, `exempt_reason_code`), otherwise such lines fail validation.
+- For an immediate printed QR the POS should call `process()` right after enqueue; otherwise the placeholder QR is shown until the 30 s job runs.
 
 ## Core changes made for EG (generic, Jordan and Saudi unaffected)
 
-* `NeutralReference.authority_reference?`: what the authority answered for the ORIGINAL document (filled by `ein-mapper.service.ts`). ETA credit/debit
+- `NeutralReference.authority_reference?`: what the authority answered for the ORIGINAL document (filled by `ein-mapper.service.ts`). ETA credit/debit
   notes and return receipts reference the ETA id, not our uuid.
-* `StatusContext` = `Omit<SubmitContext,'built'> & { reason? }`; `einvoice.service.ts` passes the operator reason to `adapter.cancel()` (ETA needs it).
-* `AdapterListItem.status` is now `'implemented' | 'interface_ready'` (was `'planned'`), plus the metadata fields. `PLANNED_COUNTRIES` was replaced by `COUNTRY_PROFILES`.
+- `StatusContext` = `Omit<SubmitContext,'built'> & { reason? }`; `einvoice.service.ts` passes the operator reason to `adapter.cancel()` (ETA needs it).
+- `AdapterListItem.status` is now `'implemented' | 'interface_ready'` (was `'planned'`), plus the metadata fields. `PLANNED_COUNTRIES` was replaced by `COUNTRY_PROFILES`.
 
 ## EGYPT (ETA e-invoice v1.0 + e-receipt v1.2) - what is implemented
 
 Adapter `adapters/egypt/eta.adapter.ts` (`EtaAdapter`, country `EG`, `usesIcv`, `hashChain`, `newIdentityOnResubmit`). Specs: `egypt.spec.ts` (47 cases).
 
 **Two document families, chosen by `config.document_mode`** (`auto` default, `invoice`, `receipt`):
-* `auto`: a sale with a buyer that has a tax registration number, or any SAL sale, becomes an e-invoice; a POS walk-in sale becomes an e-receipt. A credit
+
+- `auto`: a sale with a buyer that has a tax registration number, or any SAL sale, becomes an e-invoice; a POS walk-in sale becomes an e-receipt. A credit
   note follows the kind of the document it credits (decided from the stored `authority_reference`: 26 chars = invoice, 64 hex = receipt).
-* **E-invoice** (B2B): JSON document v1.0, `documentType` I / C / D, issuer, receiver (B business / P person / F foreign), `taxpayerActivityCode`,
+- **E-invoice** (B2B): JSON document v1.0, `documentType` I / C / D, issuer, receiver (B business / P person / F foreign), `taxpayerActivityCode`,
   `internalID` (our local number), `dateTimeIssued` (UTC), `invoiceLines` (`unitValue.amountEGP`, `discount`, `taxableItems`), totals, `references[]` for C/D = the
   ETA uuid of the original. Submitted with `POST {api}/api/v1.0/documentsubmissions {documents:[...]}`. Answer 202 -> `pending` (the ETA uuid is stored in
   `authority_reference`), `rejectedDocuments` -> `rejected` with the error details, then `GET /api/v1.0/documents/{uuid}/details` (job polling): `Valid` -> `accepted`
   with `qr_payload` = `{portal}/documents/{uuid}/share/{longId}`, `Invalid`/`Rejected`/`Cancelled` -> `rejected`, otherwise `pending`.
   Cancel: `PUT /api/v1.0/documents/state/{uuid}/state {status:'cancelled', reason}` (only for e-invoices, and the core calls it only while the document is `submitted`;
   an `accepted` document is refused by the core with `EIN_DOCUMENT_ACCEPTED_IMMUTABLE`, so a valid ETA invoice is corrected with a credit note).
-* **E-receipt** (B2C POS): receipt JSON v1.2 (`SC` sale, `RC` return with `header.referenceUUID`), `header.uuid` = SHA-256 hex of the canonical text with `uuid` = "",
+- **E-receipt** (B2C POS): receipt JSON v1.2 (`SC` sale, `RC` return with `header.referenceUUID`), `header.uuid` = SHA-256 hex of the canonical text with `uuid` = "",
   `header.previousUUID` = uuid of the previous receipt of the same POS (the core's `ein_hash_chain` row; the chain value of an e-invoice passes through unchanged),
   `seller.deviceSerialNumber` = `config.pos_serial`. Submitted with `POST {receipt_api}/api/v1/receiptsubmissions {receipts:[...], signatures?}`; status by
   `GET .../receiptsubmissions/{submission}/details`. `authority_reference` = `{receiptUuid}:{submissionUuid}`. QR = `{portal}/receipts/search/{uuid}/share/{time}#Total:..,IssuerRIN:..`
   (final immediately: `qr_is_final`). Deadline 24 h (`deadline_at`). Receipts cannot be cancelled: issue a return receipt (credit note).
-* **Taxes**: T1 VAT only (default rate 14 = V009, 5 = V010, zero rated V001, exempt V003; the subtypes are configurable), `special_tax_amount` is refused (`EG_SPECIAL_TAX`).
+- **Taxes**: T1 VAT only (default rate 14 = V009, 5 = V010, zero rated V001, exempt V003; the subtypes are configurable), `special_tax_amount` is refused (`EG_SPECIAL_TAX`).
   Amounts have 5 decimals on invoices, receipt tax 2 decimals.
-* **Auth**: OAuth2 client credentials against `{id}/connect/token`; e-invoice = Basic client id/secret (+ `onbehalfof` header when `on_behalf_of_rin` is set, intermediary mode);
+- **Auth**: OAuth2 client credentials against `{id}/connect/token`; e-invoice = Basic client id/secret (+ `onbehalfof` header when `on_behalf_of_rin` is set, intermediary mode);
   receipt = POS headers (`posserial`, `pososversion`, `posmodelframework`, `presharedkey`) with the POS client id/secret. Tokens are cached until shortly before expiry.
   401/403/429/5xx and the 10-minute `DuplicateSubmission` window are `transient_error` (retried by the core with its backoff).
-* **Credentials** (encrypted): `client_id`, `client_secret`, `pos_client_id`, `pos_client_secret`, `pos_preshared_key`, `signer_private_key_pem`, `signer_certificate_pem`,
+- **Credentials** (encrypted): `client_id`, `client_secret`, `pos_client_id`, `pos_client_secret`, `pos_preshared_key`, `signer_private_key_pem`, `signer_certificate_pem`,
   `signer_key_passphrase`, `signer_api_key`. **Config**: see `EG_CONFIG_FIELDS` in `eg-config.ts` (seller_rin, activity_code, issuer address, branch_id, item code, VAT subtypes, pos_serial, signer_mode ...).
 
 ### Signing (the production path) - IMPORTANT
@@ -383,11 +383,11 @@ hands the canonical **string** to a `SignerProvider` (`signCanonical(serialized)
 (`signatureType` I). The CMS is detached, SHA-256 + RSA, with signing-certificate-v2 and signing-time as signed attributes (built in `eg-cms.ts` with the Saudi DER writer; no library).
 `config.signer_mode` picks the implementation:
 
-| mode | class | use |
-|---|---|---|
-| `pem` | `PemKeySigner` (node:crypto only) | the eSeal key + certificate exist as PEM files / from an HSM export. Put them in credentials `signer_private_key_pem`, `signer_certificate_pem` (+ `signer_key_passphrase`). Checks that the key matches the certificate and is RSA. Fine for a software certificate; an HSM that cannot export keys cannot use it. |
-| `external` | `ExternalSignerHttp` | **recommended for a USB token / HSM**: a small signer service next to the token (owner operated) exposes `POST config.signer_url` with `{serialized, format:'CAdES-BES', hash:'SHA-256', encoding:'utf-8'}` (header `Authorization: Bearer <signer_api_key>`) and answers `{signature_base64}` (also accepted: `signature`, `value`). The service signs the string with the token (for example ETA's own signing tool or an OpenSSL/PKCS#11 script). |
-| `none` | - | only valid for e-receipts with `sign_receipts=false` (receipt signature is optional [SEC]) |
+| mode       | class                             | use                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ---------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pem`      | `PemKeySigner` (node:crypto only) | the eSeal key + certificate exist as PEM files / from an HSM export. Put them in credentials `signer_private_key_pem`, `signer_certificate_pem` (+ `signer_key_passphrase`). Checks that the key matches the certificate and is RSA. Fine for a software certificate; an HSM that cannot export keys cannot use it.                                                                                                                                  |
+| `external` | `ExternalSignerHttp`              | **recommended for a USB token / HSM**: a small signer service next to the token (owner operated) exposes `POST config.signer_url` with `{serialized, format:'CAdES-BES', hash:'SHA-256', encoding:'utf-8'}` (header `Authorization: Bearer <signer_api_key>`) and answers `{signature_base64}` (also accepted: `signature`, `value`). The service signs the string with the token (for example ETA's own signing tool or an OpenSSL/PKCS#11 script). |
+| `none`     | -                                 | only valid for e-receipts with `sign_receipts=false` (receipt signature is optional [SEC])                                                                                                                                                                                                                                                                                                                                                           |
 
 Signer failures are `transient_error` (the document stays queued); the secret never leaves the backend except to the owner's signer URL.
 
@@ -407,13 +407,13 @@ whether restaurants are on the e-receipt list (then `document_mode=invoice` is t
 
 ### EG gaps
 
-* One generic item code (`default_item_code`, EGS or GS1) for all lines: no per-item code registry (ETA wants registered codes; unregistered ones are rejected with a code error).
-* A rejected receipt breaks the previous-UUID chain on ETA's side; `ReferenceOldUUID` handling is not implemented (resubmit issues a new identity and continues the chain).
-* After a lost response, ETA's `DuplicateSubmission` window (10 min) can block a retry; the core retries later with backoff.
-* A receipt older than 24 h needs an ETA late-submission request (not automated).
-* No debit-note kind in the core: `D` is reachable only through the builder option `doc_type: 'D'` (specs), not from the POS/SAL flows.
-* The receipt QR total prints 3 decimals as in the ETA example.
-* Foreign currency documents are refused (`EG_CURRENCY`), only EGP.
+- One generic item code (`default_item_code`, EGS or GS1) for all lines: no per-item code registry (ETA wants registered codes; unregistered ones are rejected with a code error).
+- A rejected receipt breaks the previous-UUID chain on ETA's side; `ReferenceOldUUID` handling is not implemented (resubmit issues a new identity and continues the chain).
+- After a lost response, ETA's `DuplicateSubmission` window (10 min) can block a retry; the core retries later with backoff.
+- A receipt older than 24 h needs an ETA late-submission request (not automated).
+- No debit-note kind in the core: `D` is reachable only through the builder option `doc_type: 'D'` (specs), not from the POS/SAL flows.
+- The receipt QR total prints 3 decimals as in the ETA example.
+- Foreign currency documents are refused (`EG_CURRENCY`), only EGP.
 
 ## INTERFACE-READY COUNTRIES (DE, ES, PT, IT, FR, TR, AE, CN)
 
@@ -427,16 +427,16 @@ Behaviour of `PUT /settings/:country`: credentials and config can be **saved** (
 
 Source tags: `[OFF]` official source read, `[SEC]` secondary (vendor/press/law firm), `[MEM]` memory, `[CONFLICT]` sources disagree.
 
-| Code | Model | Restaurant must obtain | Key fields | Dates (tag) | Uncertainty |
-|---|---|---|---|---|---|
-| DE | certified_hardware_or_software | BSI-certified TSE, register at tax office | `tse_serial`, `tse_type`, cloud-TSE key | receive 1.1.2025, issue 1.1.2027 / 1.1.2028 [SEC] | official sites not reachable; 250 EUR rule open [MEM] |
-| ES | direct_api | qualified certificate (personal / representative / seal) | `certificate_pem`, `certificate_key_pem`, `nif`, `regime` | VERI*FACTU 1.1.2027 / 1.7.2027 [SEC], postponement note to Oct 2028 [CONFLICT] | AEAT PDF read [OFF]; production URLs/QR to re-check; SaaS certificate delegation |
-| PT | certified_hardware_or_software | AT-certified software, series registered at AT, WS sub-user | `at_subuser`, `at_password`, `atcud_series` | ATCUD/QR since 2023 [SEC], Portaria 195/2020 [OFF] | AT endpoints/auth/hash chain from memory [MEM] |
-| IT | accredited_intermediary | SDI accreditation or intermediary, RT device | `sdi_channel_code`, `partita_iva`, channel certificate / intermediary key | SDI since 2019 [SEC] | Agenzia Entrate pages not reachable; specs 1.9.1 not read |
-| FR | accredited_intermediary | contract with a PA/PDP, NF525 till compliance | `pa_id`, `pa_base_url`, OAuth client id/secret, `siren` | receive 1.9.2026, issue 1.9.2026 / 1.9.2027 [SEC] | restaurant e-reporting model, AFNOR version [CONFLICT] |
-| TR | accredited_intermediary | Mali Muhur, private integrator, YN OKC device | `integrator_username/password`, `integrator_base_url`, `vkn` | e-Arsiv for all 1.1.2027 [SEC] | weakest evidence, no standard integrator API |
-| AE | accredited_intermediary | ASP appointed in EmaraTax, TRN | `asp_api_key`, `asp_base_url`, `trn`, `peppol_participant_id` | pilot 1.7.2026, 1.1.2027, 1.7.2027 [OFF] | ASP accreditation rule MD 64/2025 vs 168/2026 [CONFLICT]; PINT-AE dictionary not read |
-| CN | no_open_api | tax-bureau account, Leqi-connected provider | `provider_name`, `provider_base_url`, app key/secret, `taxpayer_id` | nationwide 1.12.2024 [OFF] | Leqi spec not public; B2C only on request |
+| Code | Model                          | Restaurant must obtain                                      | Key fields                                                                | Dates (tag)                                                                    | Uncertainty                                                                           |
+| ---- | ------------------------------ | ----------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| DE   | certified_hardware_or_software | BSI-certified TSE, register at tax office                   | `tse_serial`, `tse_type`, cloud-TSE key                                   | receive 1.1.2025, issue 1.1.2027 / 1.1.2028 [SEC]                              | official sites not reachable; 250 EUR rule open [MEM]                                 |
+| ES   | direct_api                     | qualified certificate (personal / representative / seal)    | `certificate_pem`, `certificate_key_pem`, `nif`, `regime`                 | VERI*FACTU 1.1.2027 / 1.7.2027 [SEC], postponement note to Oct 2028 [CONFLICT] | AEAT PDF read [OFF]; production URLs/QR to re-check; SaaS certificate delegation      |
+| PT   | certified_hardware_or_software | AT-certified software, series registered at AT, WS sub-user | `at_subuser`, `at_password`, `atcud_series`                               | ATCUD/QR since 2023 [SEC], Portaria 195/2020 [OFF]                             | AT endpoints/auth/hash chain from memory [MEM]                                        |
+| IT   | accredited_intermediary        | SDI accreditation or intermediary, RT device                | `sdi_channel_code`, `partita_iva`, channel certificate / intermediary key | SDI since 2019 [SEC]                                                           | Agenzia Entrate pages not reachable; specs 1.9.1 not read                             |
+| FR   | accredited_intermediary        | contract with a PA/PDP, NF525 till compliance               | `pa_id`, `pa_base_url`, OAuth client id/secret, `siren`                   | receive 1.9.2026, issue 1.9.2026 / 1.9.2027 [SEC]                              | restaurant e-reporting model, AFNOR version [CONFLICT]                                |
+| TR   | accredited_intermediary        | Mali Muhur, private integrator, YN OKC device               | `integrator_username/password`, `integrator_base_url`, `vkn`              | e-Arsiv for all 1.1.2027 [SEC]                                                 | weakest evidence, no standard integrator API                                          |
+| AE   | accredited_intermediary        | ASP appointed in EmaraTax, TRN                              | `asp_api_key`, `asp_base_url`, `trn`, `peppol_participant_id`             | pilot 1.7.2026, 1.1.2027, 1.7.2027 [OFF]                                       | ASP accreditation rule MD 64/2025 vs 168/2026 [CONFLICT]; PINT-AE dictionary not read |
+| CN   | no_open_api                    | tax-bureau account, Leqi-connected provider                 | `provider_name`, `provider_base_url`, app key/secret, `taxpayer_id`       | nationwide 1.12.2024 [OFF]                                                     | Leqi spec not public; B2C only on request                                             |
 
 ### IntermediaryAdapterBase - what a future accredited-provider adapter must implement
 

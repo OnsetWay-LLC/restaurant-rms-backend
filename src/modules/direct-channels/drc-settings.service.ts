@@ -40,6 +40,7 @@ export function defaultSettings(branchId: string): BranchSettingsRow {
     pos_terminal_id: null,
     pos_user_id: null,
     auto_send_to_kitchen: true,
+    address: null,
     updated_at: null,
     updated_by: null,
   };

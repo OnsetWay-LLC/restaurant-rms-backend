@@ -43,7 +43,13 @@ export class DepartmentsRepository {
     filters: DepartmentListFilters,
     scope: DataScope,
   ): Promise<OrgDepartmentView[]> {
-    const query = this.viewQuery().whereNull('d.archived_at');
+    const query = this.viewQuery();
+
+    if (filters.status === 'archived') {
+      query.whereNotNull('d.archived_at');
+    } else if (filters.status !== 'all') {
+      query.whereNull('d.archived_at');
+    }
 
     if (filters.branch_id) {
       const branchId = filters.branch_id;
@@ -244,6 +250,14 @@ export class DepartmentsRepository {
       archived_at: trx.fn.now(),
       updated_at: trx.fn.now(),
     });
+  }
+
+  async restore(id: string): Promise<void> {
+    await this.databaseService
+      .getConnection()(TABLE_NAME)
+      .withSchema(APP_SCHEMA)
+      .where({ id })
+      .update({ archived_at: null, updated_at: new Date() });
   }
 
   private viewQuery(): Knex.QueryBuilder {

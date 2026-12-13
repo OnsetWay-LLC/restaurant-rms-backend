@@ -2,7 +2,9 @@ import { Module } from '@nestjs/common';
 
 import { DatabaseModule } from '../../../database/database.module';
 import { CrmModule } from '../../crm/crm.module';
+import { TaxModule } from '../../tax/tax.module';
 
+import { QrBillFiguresService } from './qr-bill-figures.service';
 import { QrHooksService } from './qr-hooks.service';
 import { QrIdentityService } from './qr-identity.service';
 import { QrNotifyService } from './qr-notify.service';
@@ -25,7 +27,7 @@ import { QR_NOTIFICATION_PROVIDER, QR_WEB_PUSH_PROVIDER } from './qr.constants';
  * To enable Web Push / a real SMS gateway, replace the two useClass lines.
  */
 @Module({
-  imports: [DatabaseModule, CrmModule],
+  imports: [DatabaseModule, CrmModule, TaxModule],
   providers: [
     QrSettingsService,
     QrRateLimiter,
@@ -34,6 +36,7 @@ import { QR_NOTIFICATION_PROVIDER, QR_WEB_PUSH_PROVIDER } from './qr.constants';
     QrVisitsService,
     QrSessionService,
     QrTrackerService,
+    QrBillFiguresService,
     QrHooksService,
     { provide: QR_WEB_PUSH_PROVIDER, useClass: DisabledWebPushProvider },
     { provide: QR_NOTIFICATION_PROVIDER, useClass: LogNotificationProvider },
@@ -47,6 +50,7 @@ import { QR_NOTIFICATION_PROVIDER, QR_WEB_PUSH_PROVIDER } from './qr.constants';
     QrVisitsService,
     QrSessionService,
     QrTrackerService,
+    QrBillFiguresService,
   ],
 })
 export class QrCoreModule {}

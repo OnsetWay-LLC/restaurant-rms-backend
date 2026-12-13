@@ -466,6 +466,10 @@ export class SupplierPaymentsService {
       where.push('v.party_id = ?');
       bindings.push(query.supplier_id);
     }
+    if (query.payment_method) {
+      where.push('v.payment_method = ?');
+      bindings.push(query.payment_method);
+    }
     if (query.from) {
       where.push('v.voucher_date >= ?');
       bindings.push(query.from);
@@ -698,10 +702,13 @@ export class SupplierPaymentsService {
       `SELECT v.id AS voucher_id, v.voucher_number, v.voucher_date::text AS voucher_date,
               v.book_branch_id, v.party_id AS supplier_id, s.name AS supplier_name,
               v.amount::text AS amount, v.payment_method, v.reference,
+              CASE WHEN ca.id IS NULL THEN NULL
+                   ELSE json_build_object('id', ca.id, 'code', ca.code, 'name', ca.name) END AS cash_account,
               CASE WHEN je.status = 'reversed' THEN 'voided' ELSE 'posted' END AS status
          FROM ${APP}.acc_cash_vouchers v
          JOIN ${APP}.acc_journal_entries je ON je.id = v.journal_entry_id
          LEFT JOIN ${APP}.pur_suppliers s ON s.id = v.party_id
+         LEFT JOIN ${APP}.acc_accounts ca ON ca.id = v.cash_account_id
         WHERE v.id IN (${marks})`,
       ids,
     );

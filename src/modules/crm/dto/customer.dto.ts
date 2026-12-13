@@ -7,6 +7,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Max,
   MaxLength,
   Min,
@@ -132,6 +133,11 @@ export class ListCustomersQueryDto {
   @Transform(({ value }) => value === 'true' || value === true)
   @IsBoolean()
   blacklisted?: boolean;
+
+  /* B14: only customers currently on this VIP tier */
+  @IsOptional()
+  @IsUUID()
+  vip_tier_id?: string;
 
   @IsOptional()
   @Type(() => Number)

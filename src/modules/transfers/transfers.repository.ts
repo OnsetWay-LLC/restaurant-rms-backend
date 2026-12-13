@@ -679,6 +679,8 @@ export class TransfersRepository {
     const rows: unknown = await this.knex
       .from(`${APP_SCHEMA}.${LINES} as tl`)
       .join(`${APP_SCHEMA}.inv_items as i`, 'i.id', 'tl.item_id')
+      .leftJoin(`${APP_SCHEMA}.uom_units as bu`, 'bu.id', 'i.base_uom_id')
+      .leftJoin(`${APP_SCHEMA}.uom_units as eu`, 'eu.id', 'tl.uom_entered_id')
       .leftJoin(`${APP_SCHEMA}.inv_batches as b`, 'b.id', 'tl.batch_id')
       .leftJoin(
         `${APP_SCHEMA}.whs_locations as l`,
@@ -691,6 +693,10 @@ export class TransfersRepository {
         'i.sku as item_sku',
         'i.name as item_name',
         'i.base_uom_id',
+        'bu.code as base_uom_code',
+        'bu.name as base_uom_name',
+        'eu.code as uom_entered_code',
+        'eu.name as uom_entered_name',
         'b.batch_no',
         'l.code as from_location_code',
       )

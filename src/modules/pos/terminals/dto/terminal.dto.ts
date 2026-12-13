@@ -62,3 +62,25 @@ export class ListTerminalsQueryDto {
   @Max(100)
   limit?: number;
 }
+
+/* C16 */
+export class RenameTerminalDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  name!: string;
+}
+
+/* C20 */
+export class PairingCodeDto {
+  @IsOptional()
+  @IsString()
+  @Matches(/^[a-z]{2}(-[A-Za-z]{2})?$/)
+  locale?: string;
+}
+
+export class PairDto {
+  @IsString()
+  @Matches(/^[0-9 ]{6,12}$/)
+  code!: string;
+}

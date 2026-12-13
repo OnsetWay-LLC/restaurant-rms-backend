@@ -134,6 +134,23 @@ export class CreatePaymentDto {
   @MinLength(3)
   @MaxLength(20)
   gift_card_pin?: string;
+
+  /* B25: on_account for a corporate customer (SAL id) and its purchase order number */
+  @IsOptional()
+  @IsUUID()
+  sales_customer_id?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  po_number?: string;
+
+  /* B19: short alias of gift_card_pin used by the till */
+  @IsOptional()
+  @IsString()
+  @MinLength(3)
+  @MaxLength(20)
+  pin?: string;
 }
 
 /* preview of a points redemption for the till */
@@ -215,4 +232,12 @@ export class ListInvoicesQueryDto {
 export class SetRevenueClassDto {
   @IsIn(['food', 'beverage'])
   revenue_class!: 'food' | 'beverage';
+}
+
+/* B4: GET /pos/revenue-classes/items?ids=a,b,c (at most 200 ids) */
+export class RevenueClassItemsQueryDto {
+  @Matches(/^[0-9a-fA-F-]{36}(,[0-9a-fA-F-]{36}){0,199}$/, {
+    message: 'ids must be up to 200 comma-separated UUIDs',
+  })
+  ids!: string;
 }

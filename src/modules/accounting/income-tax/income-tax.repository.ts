@@ -21,7 +21,7 @@ const RETURN_COLUMNS = `
   taxable_before_losses, loss_carried_forward, loss_used, taxable_profit,
   loss_for_year, loss_to_carry, income_tax_rate, income_tax,
   national_contribution_rate, national_contribution, total_tax,
-  advance_payments, net_payable, notes, journal_entry_id, reversal_entry_id,
+  advance_payments, net_payable, net_payable AS net_due, notes, journal_entry_id, reversal_entry_id,
   created_by, created_at, approved_by, approved_at, voided_by, voided_at,
   void_reason`;
 

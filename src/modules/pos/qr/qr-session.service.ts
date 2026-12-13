@@ -12,7 +12,7 @@ import { PosGuardsService } from '../../glue/pos-guards.service';
 import { ACTIVE_STATUSES } from '../orders/orders.types';
 
 import { QrIdentityService } from './qr-identity.service';
-import { QrSettingsService } from './qr-settings.service';
+import { QrSettingsService, qrGuestRules } from './qr-settings.service';
 import { QrVisitsService } from './qr-visits.service';
 import {
   APP,
@@ -257,7 +257,7 @@ export class QrSessionService {
       branch_id: row.branch_id,
       order_mode: settings.order_mode,
       allow_phone_entry: settings.allow_phone_entry,
-      can_order: order !== null,
+      ...qrGuestRules(settings, order !== null),
       restaurant_name: identity.restaurant_name,
       branding: identity.branding,
       reserved_soon: hold !== null,
@@ -337,6 +337,34 @@ export class QrSessionService {
     }
 
     return { session: ctx.session, table: ctx.table, order: ctx.order };
+  }
+
+  /*
+   * C2 / C3: the guest endpoints that build and send a draft. Menu-and-call
+   * branches refuse them (403); an empty table is refused unless the branch
+   * lets the guest order any time (409 QR_TABLE_NOT_OCCUPIED).
+   */
+  async requireForDraft(sessionToken: string): Promise<LooseSessionContext> {
+    const ctx = await this.requireLoose(sessionToken);
+    const settings = await this.settings.get(ctx.session.branch_id);
+    const rules = qrGuestRules(settings, ctx.order !== null);
+
+    if (rules.table_qr_mode === 'menu_and_call') {
+      throw new ForbiddenException({
+        code: 'QR_ORDERING_DISABLED',
+        message:
+          'Ordering from the phone is off at this branch. Please ask the waiter.',
+      });
+    }
+
+    if (!ctx.order && rules.order_start !== 'anytime') {
+      throw new ConflictException({
+        code: 'QR_TABLE_NOT_OCCUPIED',
+        message: 'The table is not open yet. Please ask the waiter to open it.',
+      });
+    }
+
+    return ctx;
   }
 
   /* every guest endpoint that needs the order (drafts, DRC service calls) */

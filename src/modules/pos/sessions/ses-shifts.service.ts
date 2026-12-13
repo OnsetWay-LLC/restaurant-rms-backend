@@ -245,7 +245,32 @@ export class SesShiftsService {
       .select<CashSessionRow[]>('*')
       .orderBy('opened_at', 'asc');
 
-    return { ...shift, cash_sessions: sessions };
+    /* F1: the same count the close check uses, so the screen need not page through the order list */
+    const open = await this.db()('pos_orders as o')
+      .withSchema(APP)
+      .where('o.shift_id', id)
+      .where((qb) => {
+        qb.whereIn('o.status', [
+          'confirmed',
+          'in_kitchen',
+          'ready',
+          'served',
+          'parked',
+        ]).orWhere((draft) => {
+          draft.where('o.status', 'draft').whereRaw(
+            `EXISTS (SELECT 1 FROM ${APP}.pos_order_lines l
+                        WHERE l.order_id = o.id AND l.status = 'active')`,
+          );
+        });
+      })
+      .count<{ n: string }[]>({ n: '*' })
+      .first();
+
+    return {
+      ...shift,
+      cash_sessions: sessions,
+      open_orders_count: Number(open?.n ?? 0),
+    };
   }
 
   async requireShift(id: string): Promise<ShiftRow> {
@@ -322,6 +347,40 @@ export class SesShiftsService {
           code: 'SES_VARIANCE_UNRESOLVED',
           message: 'A cash variance must be approved before closing.',
           cash_session_ids: flagged.map((s) => s.id),
+        });
+      }
+
+      /*
+       * F1: a shift cannot close while it still has live orders (an
+       * empty draft does not count). The cashier must pay, void or
+       * finish them first.
+       */
+      const openOrders = await trx('pos_orders as o')
+        .withSchema(APP)
+        .where('o.shift_id', id)
+        .where((qb) => {
+          qb.whereIn('o.status', [
+            'confirmed',
+            'in_kitchen',
+            'ready',
+            'served',
+            'parked',
+          ]).orWhere((draft) => {
+            draft.where('o.status', 'draft').whereRaw(
+              `EXISTS (SELECT 1 FROM ${APP}.pos_order_lines l
+                          WHERE l.order_id = o.id AND l.status = 'active')`,
+            );
+          });
+        })
+        .select<{ id: string }[]>('o.id');
+
+      if (openOrders.length > 0) {
+        throw new ConflictException({
+          code: 'POS_SHIFT_HAS_OPEN_ORDERS',
+          message:
+            'The work period still has open orders. Pay, void or finish them before closing.',
+          open_orders: openOrders.length,
+          order_ids: openOrders.map((o) => o.id),
         });
       }
 

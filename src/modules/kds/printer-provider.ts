@@ -6,6 +6,16 @@ export interface PrintItemLine {
   course: number;
   notes: string | null;
   modifiers: string[];
+  /* routing: the station of the item, bold (highlight mode), checkbox (expo sheet) */
+  station_id?: string | null;
+  station_name?: string | null;
+  highlight?: boolean;
+  check?: boolean;
+  /* a void sheet line */
+  void?: boolean;
+  /* E10: the meal the item belongs to ("inside meal X — no. 1") */
+  meal_name?: string | null;
+  meal_seq?: number | null;
 }
 
 /* what a kitchen printer receives (FR-KDS-007) */
@@ -19,6 +29,21 @@ export interface PrintDocument {
   station_name: string | null;
   fired_at: string | null;
   items: PrintItemLine[];
+  /* routing: what the sheet is and where it came from */
+  kind?: string;
+  part_no?: number | null;
+  part_count?: number | null;
+  source?: string | null;
+  service_type?: string | null;
+  table_label?: string | null;
+  scheduled_for?: string | null;
+  show_source?: boolean;
+  /* "instead of the grill printer" after a failover */
+  instead_of_name?: string | null;
+  /* a test sheet: "TEST - not an order" on top and bottom */
+  test?: boolean;
+  /* test only: the first attempt fails (shows the failover sheet) */
+  simulate_fault?: boolean;
   /* from the printer settings: paper width and copies per print */
   paper_width?: string;
   copies?: number;
@@ -36,6 +61,8 @@ export interface PrinterTarget {
 
 export interface PrintResult {
   ok: boolean;
+  /* true when no paper came out (the mock driver): the job is "simulated", never "printed" */
+  simulated?: boolean;
   error_code?: string;
   error?: string;
 }
@@ -85,7 +112,7 @@ export class MockPrinterProvider implements PrinterProvider {
 
     if (this.printed.length > 200) this.printed.shift();
 
-    return Promise.resolve({ ok: true });
+    return Promise.resolve({ ok: true, simulated: true });
   }
 }
 

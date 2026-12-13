@@ -6,8 +6,11 @@ import { RestaurantModule } from '../organization/restaurant/restaurant.module';
 
 import { MapAddressesService } from './addresses/map-addresses.service';
 import { MapRateLimiter } from './common/map-rate-limiter.service';
+import { GeoGeocodeController } from './geocode/geo-geocode.controller';
 import { GeocodeService } from './geocode/geocode.service';
 import { MapJobsService } from './jobs/map-jobs.service';
+import { MapLinkController } from './map-link/map-link.controller';
+import { MapLinkService } from './map-link/map-link.service';
 import { MapAdminController } from './map-admin.controller';
 import { MapGeoController } from './map-geo.controller';
 import { MapPodController } from './map-pod.controller';
@@ -38,6 +41,8 @@ import { TrackingService } from './tracking/tracking.service';
     MapTrackingController,
     MapPodController,
     MapPublicController,
+    MapLinkController,
+    GeoGeocodeController,
   ],
   providers: [
     MockMapProvider,
@@ -61,6 +66,7 @@ import { TrackingService } from './tracking/tracking.service';
     PodService,
     MapRateLimiter,
     MapJobsService,
+    MapLinkService,
   ],
   exports: [
     MapSettingsService,
