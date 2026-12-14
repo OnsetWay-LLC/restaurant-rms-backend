@@ -376,6 +376,10 @@ export class SecurityAccessService {
     }
 
     return this.repository.transaction(async (trx) => {
+      if (statusChanged && dto.status === 'active') {
+        await this.repository.assertUserSeatAvailable(trx);
+      }
+
       const updated = await this.repository.updateUser(userId, record, trx);
 
       if (!updated) {

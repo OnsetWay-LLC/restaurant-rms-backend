@@ -69,6 +69,7 @@ import { GeoMarketingModule } from './modules/geo-marketing/geo-marketing.module
 import { RatingsModule } from './modules/ratings/ratings.module';
 import { ReportsExtraModule } from './modules/accounting/reports-extra/reports-extra.module';
 import { DocumentNumberingModule } from './modules/document-numbering/document-numbering.module';
+import { CentralActivationModule } from './modules/central-activation/central-activation.module';
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -154,6 +155,7 @@ import { DocumentNumberingModule } from './modules/document-numbering/document-n
     RatingsModule,
     ReportsExtraModule,
     DocumentNumberingModule,
+    CentralActivationModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_GUARD, useClass: ThrottlerGuard }],

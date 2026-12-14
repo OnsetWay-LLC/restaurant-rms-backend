@@ -170,6 +170,8 @@ export const NOTIFICATION_TYPES: Record<string, TypeDef> = {
   'security.account_locked': t('security', 'urgent'),
   'security.user_created': t('security', 'info'),
   'security.role_changed': t('security', 'info'),
+  /* Central Activation: limit-request quotes, renewals, ... */
+  'subscription.notice': t('announcements', 'info'),
   'announcement.published': t('announcements', 'info'),
 };
 

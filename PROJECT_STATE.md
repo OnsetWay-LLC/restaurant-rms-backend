@@ -558,3 +558,15 @@ The next backend module is not hard-coded in this snapshot.
 Choose the next module from the approved SRS/current user priority after repository review.
 
 Do not invent a next module solely from this file.
+
+---
+
+## Central Activation integration (2026-12-14)
+Module `src/modules/central-activation` (product side of Central Activation, product code `RESTAURANT`; Central repo is read-only, never modified). `ACTIVATION_MODE=local|central` (default local).
+- Migrations: `20261213120000_central_activation_core`, `20261213130000_central_license_limits_zero`. Seed `110_subscription_permissions` (`subscription.manage` -> OWNER).
+- Product API (HMAC, `/api/v1/internal/v1`): health, mode, catalog (empty), tenants (provisioning, idempotent), tenants/:ref/provisioning, license (PUT), limits preview/enforce, usage, storage-usage, notifications, handoff/exchange (public, JWS typ `ow-handoff+jwt`, single-use jti, owner only, MFA kept).
+- Outbound: CentralClient (OUT keys), CentralSyncService (license pull + usage report every ~5 min), SubscriptionController (`/subscription/*`).
+- Global LicenseReadOnlyGuard (423 LICENSE_READ_ONLY, central+enforce only). User seat limit enforced (`ENTITLEMENT_EXCEEDED`).
+- Auth: `AuthService.loginByHandoff`, `POST /auth/set-initial-password` (only when no password).
+- Known: Central `actor.tenant_user_id` is integer, RMS ids are UUID -> derived integer sent. First branch not auto-created. Product not yet registered at a real Central (needs `activation:product` + 4 ACTIVATION_* keys); tested with simulated signed requests (provisioning, handoff, limits, usage, license push all OK).
+- Frontend contract: `docs/Central_Activation_Frontend_Contract_AR.md`.

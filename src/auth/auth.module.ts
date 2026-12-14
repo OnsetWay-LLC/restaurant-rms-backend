@@ -112,6 +112,8 @@ import { TokenService } from './services/token.service';
   ],
 
   exports: [
+    AuthService,
+
     /*
      * Guards
      */

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, UnprocessableEntityException } from '@nestjs/common';
 import type { Knex } from 'knex';
 
 import { DatabaseService } from '../../database/database.service';
@@ -953,21 +953,56 @@ export class SecurityAccessRepository {
     return rows.length > 0;
   }
 
+  /*
+   * users_limit (license entitlement). Locks the instance_limits row so two
+   * concurrent requests cannot both take the last seat. No limits row =
+   * no limit (local installs).
+   */
+  async assertUserSeatAvailable(trx: Knex.Transaction): Promise<void> {
+    const limits = await trx('instance_limits')
+      .withSchema(APP_SCHEMA)
+      .select('users_limit')
+      .forUpdate()
+      .first<{ users_limit: number } | undefined>();
+
+    if (!limits) {
+      return;
+    }
+
+    const row = await trx('sec_users')
+      .withSchema(APP_SCHEMA)
+      .where('status', 'active')
+      .whereNull('archived_at')
+      .count<{ count: string }>({ count: '*' })
+      .first();
+
+    if (Number(row?.count ?? 0) >= limits.users_limit) {
+      throw new UnprocessableEntityException({
+        code: 'ENTITLEMENT_EXCEEDED',
+        message: 'User limit has been reached.',
+      });
+    }
+  }
+
   async createUser(
     data: CreateSecurityUserRecord,
   ): Promise<SecurityUserProfile> {
     const knex = this.databaseService.getConnection();
 
-    const [user] = await knex('sec_users')
-      .withSchema(APP_SCHEMA)
-      .insert(data)
-      .returning<SecurityUserProfile[]>([...USER_PROFILE_COLUMNS]);
+    return knex.transaction(async (trx) => {
+      await this.assertUserSeatAvailable(trx);
 
-    if (!user) {
-      throw new Error('Failed to create user.');
-    }
+      const [user] = await trx('sec_users')
+        .withSchema(APP_SCHEMA)
+        .insert(data)
+        .returning<SecurityUserProfile[]>([...USER_PROFILE_COLUMNS]);
 
-    return user;
+      if (!user) {
+        throw new Error('Failed to create user.');
+      }
+
+      return user;
+    });
   }
 
   async updateUser(

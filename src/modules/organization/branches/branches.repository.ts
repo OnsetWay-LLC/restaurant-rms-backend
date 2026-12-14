@@ -41,6 +41,10 @@ export class BranchesRepository {
       .first();
   }
 
+  /*
+   * Branches that count toward the plan limit: the head office (the
+   * restaurant itself) is free, only the branches created under it count.
+   */
   async countByRestaurant(
     restaurantProfileId: string,
     trx?: Knex.Transaction,
@@ -51,6 +55,7 @@ export class BranchesRepository {
       .withSchema('app')
       .where({
         restaurant_profile_id: restaurantProfileId,
+        is_head_office: false,
       })
       .whereNull('archived_at')
       .count<{ count: string }[]>('* as count');

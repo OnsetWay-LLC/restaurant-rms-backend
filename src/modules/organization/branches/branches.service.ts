@@ -103,12 +103,16 @@ export class BranchesService {
       /*
        * Current rule:
        *
-       * active + inactive branches are both counted.
+       * active + inactive branches are both counted; the head office
+       * is free (it is the restaurant itself) and never counted.
        *
        * We keep this behavior until product requirements
        * explicitly define otherwise.
        */
-      if (currentBranchCount >= limits.branches_limit) {
+      if (
+        createBranchDto.is_head_office !== true &&
+        currentBranchCount >= limits.branches_limit
+      ) {
         throw new ForbiddenException({
           code: 'ENTITLEMENT_EXCEEDED',
 
@@ -369,7 +373,11 @@ export class BranchesService {
         trx,
       );
 
-      if (limits && current >= limits.branches_limit) {
+      if (
+        limits &&
+        !branch.is_head_office &&
+        current >= limits.branches_limit
+      ) {
         throw new UnprocessableEntityException({
           code: 'ENTITLEMENT_EXCEEDED',
           message: 'Branch limit has been reached.',

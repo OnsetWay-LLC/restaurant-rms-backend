@@ -9,6 +9,8 @@ import {
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 
+import { SetInitialPasswordDto } from './dto/set-initial-password.dto';
+
 import type { AuthenticatedUserContext } from './authenticated-user.types';
 
 import { AuthService } from './auth.service';
@@ -124,5 +126,22 @@ export class AuthController {
     currentUser: AuthenticatedUserContext,
   ) {
     return this.authService.logoutAll(currentUser.claims.sub);
+  }
+
+  /* First password of an owner who arrived from Central (has no password). */
+  @Post('set-initial-password')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  setInitialPassword(
+    @CurrentUser()
+    currentUser: AuthenticatedUserContext,
+
+    @Body()
+    dto: SetInitialPasswordDto,
+  ) {
+    return this.authService.setInitialPassword(
+      currentUser.claims.sub,
+      dto.new_password,
+    );
   }
 }

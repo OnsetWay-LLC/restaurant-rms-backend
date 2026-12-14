@@ -708,4 +708,158 @@ export class AuthService {
       success: true,
     };
   }
+
+  /*
+   * Sign-in of the restaurant owner coming from Central Activation (the
+   * hand-off token was already verified by the caller). Same session and MFA
+   * rules as a password login, but no password: Central vouched for the
+   * email. The owner is not allowed to skip MFA.
+   */
+  async loginByHandoff(
+    userId: string,
+    clientIp?: string,
+  ): Promise<LoginResponse> {
+    const restaurant = await this.restaurantService.getProfile();
+
+    const result = await this.databaseService
+      .getConnection()
+      .transaction<LoginTransactionResult>(async (trx) => {
+        const now = new Date();
+
+        const user = await this.authUsersRepository.findByIdForUpdate(
+          userId,
+          trx,
+        );
+
+        if (!user || user.status !== 'active' || !user.email_verified_at) {
+          return { status: 'invalid_credentials' };
+        }
+
+        const authorizationContext =
+          await this.authorizationContextService.getContext(user.id, trx);
+
+        if (user.mfa_enabled || authorizationContext.requires_mfa) {
+          return { status: 'mfa_required', user, deviceId: null };
+        }
+
+        const sessionId = randomUUID();
+
+        const refreshToken = this.tokenService.generateRefreshToken(sessionId);
+
+        const currentBranchId =
+          user.default_branch_id &&
+          authorizationContext.allowed_branches.includes(user.default_branch_id)
+            ? user.default_branch_id
+            : null;
+
+        const accessToken = await this.tokenService.generateAccessToken({
+          sub: user.id,
+          sid: sessionId,
+          rid: restaurant.id,
+          branch_id: currentBranchId,
+          allowed_branches: authorizationContext.allowed_branches,
+          roles: authorizationContext.roles,
+          perm_hash: authorizationContext.perm_hash,
+          mfa: false,
+        });
+
+        const session = await this.authSessionsRepository.create(
+          {
+            id: sessionId,
+            user_id: user.id,
+            device_id: null,
+            refresh_token_hash:
+              this.tokenService.hashRefreshToken(refreshToken),
+            expires_at: this.tokenService.getRefreshTokenExpiresAt(now),
+            ip_address: clientIp ?? null,
+            mfa_satisfied_at: null,
+          },
+          trx,
+        );
+
+        await this.authUsersRepository.markLoginSuccessful(user.id, trx);
+
+        return {
+          status: 'authenticated',
+          response: {
+            access_token: accessToken.token,
+            refresh_token: refreshToken,
+            expires_at: accessToken.expires_at.toISOString(),
+            session_id: session.id,
+            user: {
+              id: user.id,
+              email: user.email,
+              full_name: user.full_name,
+              default_branch_id: user.default_branch_id,
+              must_change_password: user.must_change_password,
+              mfa_enabled: user.mfa_enabled,
+            },
+          },
+        };
+      });
+
+    if (result.status === 'mfa_required') {
+      const emailChallenge = await this.emailMfaService.issueCode(result.user);
+
+      const challenge = await this.tokenService.generateMfaChallengeToken({
+        sub: result.user.id,
+        rid: restaurant.id,
+        device_id: null,
+        challenge_id: emailChallenge.challenge_id,
+        action: 'verify',
+      });
+
+      return {
+        mfa_required: true,
+        mfa_action: 'verify',
+        method: 'email',
+        destination: emailChallenge.destination,
+        challenge_token: challenge.token,
+        challenge_expires_at: challenge.expires_at.toISOString(),
+        code_expires_at: emailChallenge.expires_at,
+      };
+    }
+
+    if (result.status !== 'authenticated') {
+      throw new UnauthorizedException({
+        statusCode: HttpStatus.UNAUTHORIZED,
+        code: 'INVALID_CREDENTIALS',
+        message: 'Sign-in is not allowed for this user.',
+      });
+    }
+
+    return result.response;
+  }
+
+  /*
+   * First password of an owner created by Central (no password yet). Only
+   * works while there is no password, so it can never replace a real one.
+   */
+  async setInitialPassword(
+    userId: string,
+    newPassword: string,
+  ): Promise<{ success: true }> {
+    const hash = await this.passwordService.hash(newPassword);
+
+    const updated = await this.databaseService
+      .getConnection()('sec_users')
+      .withSchema('app')
+      .where({ id: userId })
+      .whereNull('password_hash')
+      .update({
+        password_hash: hash,
+        password_changed_at: new Date(),
+        must_change_password: false,
+      });
+
+    if (updated === 0) {
+      throw new ForbiddenException({
+        statusCode: HttpStatus.FORBIDDEN,
+        code: 'PASSWORD_ALREADY_SET',
+        message: 'A password is already set. Use change password.',
+      });
+    }
+
+    return { success: true };
+  }
 }
